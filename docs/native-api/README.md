@@ -18,6 +18,12 @@ Each reference contains the native ABI, dispatch/return and wait contracts, shar
 | KiriKiri / TJS2 / KAG | [krkr](krkr.md) | 1025 | 479 |
 | N-System | [nsystem](nsystem.md) | 134 | 128 |
 | CMVS | [cmvs](cmvs.md) | 1547 | 1415 |
+| Pasture (Prison / cabi) | [pasture](pasture.md) | — | — |
+
+The Pasture row is hand-synced: `tools/native_api_inventory.py` fails at the
+upstream baseline (CMVS dispatcher assertion), so no regenerated row exists
+(Ω ruling 2026-12-05). The format layer keeps no native dispatch table of its
+own; the title archive's tables live in `crates/crysirror-pasture`.
 
 ## Status
 
@@ -35,6 +41,10 @@ Each reference contains the native ABI, dispatch/return and wait contracts, shar
 | Parameterized | Native registration accepts a caller-supplied name; this is an open name pattern, not one fixed builtin. |
 | Guard / allowlist | A native dispatch predicate; execution belongs to the caller. |
 | Return only | The branch returns a boolean/optional result; its caller defines pending/forward semantics. |
+
+Pasture titles have no script carrier (the implemented `Prison` archive has
+none), so its reference carries no opcode or selector table: the porting
+inventory there is the behaviour list in §4 (27 rows), not a dispatch census.
 
 Counts are table entries, not an upstream completeness percentage. Modules, class receivers, profiles and subcommands have separate namespaces. Unknown native totals remain unknown.
 
