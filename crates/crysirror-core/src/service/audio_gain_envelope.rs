@@ -7,6 +7,10 @@ pub struct AudioGainEnvelopeSpec {
     pub steps: u32,
     pub start_db100: i32,
     pub end_db100: i32,
+    /// Absolute integer increment per tick, with a shorter final increment.
+    /// Omit to interpolate across the authored number of ticks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub increment_db100: Option<u32>,
     /// Resume a partially completed envelope without reconstructing its PCM.
     #[serde(default)]
     pub elapsed_steps: u32,
@@ -33,6 +37,8 @@ impl AudioGainEnvelopeSpec {
             || self.phase_ms >= self.interval_ms
             || !(-10000..=0).contains(&self.start_db100)
             || !(-10000..=0).contains(&self.end_db100)
+            || self.increment_db100.is_some_and(|inc| inc == 0
+                || self.start_db100.abs_diff(self.end_db100).div_ceil(inc) != self.steps)
         {
             return Err(crate::Error::Invalid("stepped audio gain envelope"));
         }
@@ -43,6 +49,12 @@ impl AudioGainEnvelopeSpec {
     /// ramp's exact complementary weights rather than signed-division bias.
     pub fn db100_at(self, step: u32) -> i32 {
         let count = u64::from(step.min(self.steps));
+        if let Some(increment) = self.increment_db100 {
+            let distance = self.start_db100.abs_diff(self.end_db100);
+            let offset = (count * u64::from(increment)).min(u64::from(distance)) as i64;
+            let start = i64::from(self.start_db100);
+            return (start + (i64::from(self.end_db100) - start).signum() * offset) as i32;
+        }
         let total = u64::from(self.steps.max(1));
         let start = i128::from(self.start_db100) + 10000;
         let end = i128::from(self.end_db100) + 10000;
@@ -57,4 +69,31 @@ pub struct AudioGainEnvelopeInfo {
     pub phase_ms: u32,
     pub current_db100: i32,
     pub active: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_increments_clamp_at_the_endpoint_and_interpolation_remains_the_default() {
+        let mut ramp = AudioGainEnvelopeSpec {
+            interval_ms: 15, steps: 65, start_db100: -5000, end_db100: -1775,
+            increment_db100: Some(50), elapsed_steps: 0, phase_ms: 0,
+            apply_initial: true, stop_at_end: false,
+        };
+        // A non-divisible delta distinguishes quantized increments from interpolation.
+        assert!(ramp.validate().is_ok());
+        assert_eq!([0, 1, 32, 64, 65, 100].map(|i| ramp.db100_at(i)),
+            [-5000, -4950, -3400, -1800, -1775, -1775]);
+        std::mem::swap(&mut ramp.start_db100, &mut ramp.end_db100);
+        assert_eq!([1, 64, 65].map(|i| ramp.db100_at(i)), [-1825, -4975, -5000]);
+        ramp.steps = 64;
+        assert!(ramp.validate().is_err());
+        ramp.increment_db100 = Some(0);
+        assert!(ramp.validate().is_err());
+        ramp.increment_db100 = None;
+        assert!(ramp.validate().is_ok());
+        assert_eq!(ramp.db100_at(32), -3388);
+    }
 }

@@ -13,10 +13,23 @@ pub enum VmYield {
     Halted,
 }
 
+/// Live, single-client window scheduling after a completed VM step. Deadlines
+/// use the simulation clock. Input, restore and unfinished host work can wake
+/// the window earlier. Fixed-step hosts continue to own their stepping policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameSchedule {
+    pub next_tick_ms: u64,
+    pub redraw: bool,
+}
+
 /// A port each original VM must implement inside its own source tree.
 /// The data VM and independent original Siglus interpreter implement this port.
 /// Device handles remain outside private logical state.
 pub trait VmAdapter {
+    /// A task-driven scene can retain its last picture between native callbacks.
+    fn frame_schedule(&self) -> Option<FrameSchedule> {
+        None
+    }
     /// A native drawing callback has yielded before publishing its complete
     /// visual result. Internal resource captures may still use current logical
     /// state; a live presenter must retain its last completed frame meanwhile.

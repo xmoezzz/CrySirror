@@ -129,9 +129,78 @@ impl WaveSpec {
         Ok(out)
     }
 }
+/// Read the first forward, whole-frame sampler loop without decoding or
+/// copying the data chunk. RIFF sampler loop endpoints are inclusive.
+pub fn wave_forward_loop(
+    reader: &dyn crysirror_core::service::AssetReader,
+) -> Result<Option<WaveLoop>> {
+    use crate::read_exact_at;
+    let len = reader.len()?;
+    if len < 12 {
+        return Ok(None);
+    }
+    let mut header = [0; 12];
+    read_exact_at(reader, 0, &mut header)?;
+    if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
+        return Ok(None);
+    }
+    let extent = 8 + u64::from(u32::from_le_bytes(header[4..8].try_into()?));
+    ensure!((12..=len).contains(&extent), "invalid WAVE RIFF extent");
+    let mut pos = 12;
+    while pos < extent {
+        ensure!(extent - pos >= 8, "truncated WAVE chunk header");
+        let mut chunk = [0; 8];
+        read_exact_at(reader, pos, &mut chunk)?;
+        let size = u64::from(u32::from_le_bytes(chunk[4..].try_into()?));
+        let data = pos + 8;
+        pos = data + size + (size & 1);
+        ensure!(pos <= extent, "WAVE chunk exceeds RIFF extent");
+        if &chunk[..4] != b"smpl" {
+            continue;
+        }
+        ensure!(size >= 36, "truncated WAVE sampler header");
+        let mut count = [0; 4];
+        read_exact_at(reader, data + 28, &mut count)?;
+        let count = u64::from(u32::from_le_bytes(count));
+        ensure!(
+            count <= (size - 36) / 24,
+            "truncated WAVE sampler loop table"
+        );
+        for i in 0..count {
+            let mut row = [0; 24];
+            read_exact_at(reader, data + 36 + i * 24, &mut row)?;
+            if row[4..8] != [0; 4] || row[16..20] != [0; 4] {
+                continue;
+            }
+            let start = u32::from_le_bytes(row[8..12].try_into()?);
+            let end = u32::from_le_bytes(row[12..16].try_into()?);
+            ensure!(start <= end, "inverted WAVE sampler loop");
+            return Ok(Some(WaveLoop {
+                start,
+                end,
+                play_count: u32::from_le_bytes(row[20..].try_into()?),
+            }));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sampler_after_pcm_round_trips_inclusive_markers_and_checks_chunk_bounds() -> Result<()> {
+        use crysirror_core::service::MemoryAssetReader;
+        let spec = WaveSpec { loops: vec![WaveLoop { start: 2, end: 6, play_count: 0 }], ..Default::default() };
+        let bytes = spec.encode(&[0; 40])?;
+        let read = |bytes: Vec<u8>| wave_forward_loop(&MemoryAssetReader(bytes.into()));
+        assert_eq!(read(bytes.clone())?, Some(spec.loops[0].clone()));
+        assert_eq!(read(WaveSpec::default().encode(&[0; 40])?)?, None);
+        let mut truncated = bytes;
+        truncated.pop();
+        assert!(read(truncated).is_err());
+        Ok(())
+    }
     #[test]
     fn wave_retains_format_and_loops_without_output_device() {
         let spec = WaveSpec {

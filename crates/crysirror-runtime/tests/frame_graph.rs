@@ -13,6 +13,25 @@ fn runtime() -> (tempfile::TempDir, Runtime) {
     let r = Runtime::load(&p, &t.path().join("state")).unwrap();
     (t, r)
 }
+#[test]
+fn presentation_clock_is_optional_and_resets_only_after_a_successful_restore() {
+    use crysirror_core::service::HostServices;
+    let (_dir, mut rt) = runtime();
+    rt.tick(16, InputFrame::default()).unwrap();
+    let saved = rt.snapshot().unwrap();
+    assert_eq!(rt.host.presentation_time_ms(), 16);
+
+    rt.host.presentation_clock_ms = Some(841);
+    rt.tick(250, InputFrame::default()).unwrap();
+    assert_eq!(rt.now_ms(), 266);
+    assert_eq!(rt.host.presentation_time_ms(), 841);
+    assert!(rt.restore(b"invalid").is_err());
+    assert_eq!(rt.host.presentation_time_ms(), 841);
+    rt.restore(&saved).unwrap();
+    assert_eq!(rt.now_ms(), 16);
+    assert_eq!(rt.host.presentation_time_ms(), 16);
+}
+
 struct Release(Arc<(Mutex<bool>, Condvar)>);
 impl Drop for Release {
     fn drop(&mut self) {
