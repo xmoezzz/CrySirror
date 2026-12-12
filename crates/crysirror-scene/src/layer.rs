@@ -459,6 +459,11 @@ pub struct LayerMask {
     /// Multiply the selected mask byte by each original source alpha byte.
     #[serde(default)]
     pub preserve_source_alpha:bool,
+    /// Combine each source texel's stored alpha with the selected mask byte
+    /// before sampling. An absent value uses the existing replacement or
+    /// multiplication behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_operation: Option<MaskAlphaOperation>,
     /// Address mask pixels in source-image coordinates; outside pixels keep
     /// their original alpha instead of stretching or clamping the mask.
     #[serde(default)]
@@ -481,6 +486,13 @@ pub struct MaskCoverage {
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
 pub enum MaskChannel {#[default] Rgba,Red,Green,Blue,Alpha}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskAlphaOperation {
+    Limit,
+    Subtract,
+}
 /// Source-sampling effects (Siglus wipe modes 1–6), in texture UV space.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -564,6 +576,10 @@ impl LayerFilter {
             VfsPath::new(Mount::Asset, &m.asset).map_err(|e| anyhow::anyhow!("{e}"))?;
             ensure!(m.offset.is_finite()&&(-65535.0..=65535.0).contains(&m.offset),"invalid mask byte offset");
             ensure!(m.scale.is_finite()&&(-256.0..=256.0).contains(&m.scale),"invalid mask byte scale");
+            if m.alpha_operation.is_some() {
+                ensure!(m.channel != MaskChannel::Rgba && !m.gray_alpha && !m.preserve_source_alpha
+                    && m.coverage.is_none(), "alpha operation requires a single byte mask");
+            }
             ensure!(m.channel!=MaskChannel::Rgba||m.scale==1.,"RGBA multiplication has no scalar alpha scale");
             ensure!(m.channel!=MaskChannel::Rgba||m.offset==0.,"RGBA multiplication has no scalar alpha offset");
             ensure!(!m.gray_alpha||m.channel==MaskChannel::Rgba,"mask alpha channel conflicts with gray alpha");
@@ -3909,5 +3925,26 @@ mod snapshot_nesting_tests {
             .snapshot_subtree_specs(ClientId(1), 10)
             .expect_err("overflow must not bypass the snapshot bound");
         assert!(format!("{error:#}").contains("snapshot nesting budget"));
+    }
+}
+
+#[cfg(test)]
+mod mask_operation_tests {
+    use super::*;
+
+    #[test]
+    fn old_masks_round_trip_and_only_scalar_masks_accept_alpha_operations() {
+        let mut mask: LayerMask = serde_json::from_str(r#"{"asset":"mask.png"}"#).unwrap();
+        assert_eq!(mask.alpha_operation, None);
+        assert!(serde_json::to_value(&mask).unwrap().get("alpha_operation").is_none());
+        let valid = |mask| LayerFilter { mask: Some(mask), ..Default::default() }.validate().is_ok();
+        assert!(valid(mask.clone()));
+        for op in [MaskAlphaOperation::Limit, MaskAlphaOperation::Subtract] {
+            mask.alpha_operation = Some(op);
+            assert!(!valid(mask.clone()));
+            let scalar = LayerMask { channel: MaskChannel::Red, ..mask.clone() };
+            assert!(valid(scalar.clone()));
+            assert!(!valid(LayerMask { preserve_source_alpha: true, ..scalar }));
+        }
     }
 }
