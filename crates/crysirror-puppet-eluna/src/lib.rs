@@ -23,6 +23,7 @@ use crysirror_puppet::{FramePart, MotionInfo, ParameterInfo, PartBlend, PlayOpti
 use eluna::{EmoteDrawPass, EmoteStaticScene, EmoteStaticSprite, TimelinePlayMode};
 pub mod player_runtime;
 use player_runtime::EmoteRuntime;
+pub use player_runtime::ElunaModel;
 use std::collections::{HashMap, HashSet};
 
 /// E-mote ticks per second (the player runs on a 60 Hz tick clock).
@@ -59,7 +60,18 @@ pub struct ElunaPuppet {
     parameter_batch_dirty: bool,
 }
 
+impl ElunaModel {
+    /// Start at the authored neutral pose with independent timelines, physics and output.
+    pub fn instantiate(&self) -> Result<ElunaPuppet> {
+        ElunaPuppet::from_runtime(self.new_runtime()?)
+    }
+}
+
 impl ElunaPuppet {
+    pub fn model(&self) -> ElunaModel {
+        self.runtime.model()
+    }
+
     /// Fade the previous action out and the selected action in on the SDK clock.
     pub fn crossfade_indexed_action(&mut self, previous: Option<&str>, index: usize, ticks: f32, easing: f32) -> Result<String> {
         let name = self.runtime.indexed_timeline(index, false)
@@ -106,7 +118,10 @@ impl ElunaPuppet {
     }
     /// Loads PSB sources (main file first) with an optional decryption key.
     pub fn from_psb(sources: &[&[u8]], key: Option<u32>) -> Result<Self> {
-        let runtime = EmoteRuntime::from_psb_sources(sources, key)?;
+        Self::from_runtime(EmoteRuntime::from_psb_sources(sources, key)?)
+    }
+
+    fn from_runtime(runtime: EmoteRuntime) -> Result<Self> {
         let mut textures: Vec<u32> = runtime.decoded_textures().keys().copied().collect();
         textures.sort_unstable();
         let mut this = Self {

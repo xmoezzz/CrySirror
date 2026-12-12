@@ -303,6 +303,10 @@ pub struct ElunaPlayer {
     active_timelines: BTreeMap<String, TimelinePlayMode>,
     active_timeline_states: BTreeMap<String, ActiveTimelineState>,
     timeline_diff_variables: BTreeMap<String, BTreeMap<String, EmoteVariableState>>,
+    // Last Difference output of a timeline removed by its blend stop flag.
+    // A replay seeks fresh transitions, but Update(0) still draws this output.
+    // Entries move here on retirement and expire on the next positive replay step.
+    faded_difference_output: BTreeMap<String, BTreeMap<String, EmoteVariableState>>,
     /// Values of physics-output variables immediately before the native
     /// post-control physics stage ran on the most recent Progress/Pass.  The
     /// DLL applies Difference -> controller chain -> Mirror/Clamp -> physics;
@@ -817,6 +821,7 @@ impl ElunaPlayer {
         // later overwrite their output reference, so an earlier difference
         // contribution to those labels must not be re-added after the fact.
         for (timeline_name, diff_values) in &self.timeline_diff_variables {
+            let diff_values = self.faded_difference_output.get(timeline_name).unwrap_or(diff_values);
             let blend = self.timeline_blend_ratio(timeline_name);
             if blend.abs() <= f32::EPSILON {
                 continue;
@@ -1203,6 +1208,7 @@ impl ElunaPlayer {
             active_timelines,
             active_timeline_states,
             timeline_diff_variables: BTreeMap::new(),
+            faded_difference_output: BTreeMap::new(),
             pre_physics_output_values: BTreeMap::new(),
             runtime_pipeline,
             eye_states,
@@ -1334,7 +1340,9 @@ impl ElunaPlayer {
             .map(|state| state.mode)
             .or_else(|| self.active_timelines.get(name).copied())
             .unwrap_or(TimelinePlayMode::Once);
-        self.active_timelines.insert(name.to_owned(), mode);
+        if self.active_timelines.insert(name.to_owned(), mode).is_none() {
+            self.faded_difference_output.remove(name);
+        }
 
         // Seeking an already-active native timeline does not reconstruct its
         // EPTransitionControl. In particular, a running FadeIn/FadeOut keeps
@@ -2013,6 +2021,7 @@ impl ElunaPlayer {
         let mut finished = Vec::new();
 
         for name in names {
+            self.faded_difference_output.remove(&name);
             let Some(timeline) = self.timelines.get(&name).cloned() else {
                 finished.push(name);
                 continue;
@@ -2118,8 +2127,13 @@ impl ElunaPlayer {
 
         for name in finished {
             self.active_timelines.remove(&name);
-            self.active_timeline_states.remove(&name);
-            self.timeline_diff_variables.remove(&name);
+            let state = self.active_timeline_states.remove(&name);
+            let difference = self.timeline_diff_variables.remove(&name);
+            if let Some(values) = difference
+                && state.is_some_and(|s| s.stop_when_blend_idle && timeline_blend_transition_idle(&s))
+            {
+                self.faded_difference_output.insert(name, values);
+            }
         }
     }
 
@@ -2639,10 +2653,13 @@ impl EmotePlayerControl for ElunaPlayer {
                 self.active_timelines.remove(&old);
                 self.active_timeline_states.remove(&old);
                 self.timeline_diff_variables.remove(&old);
+                self.faded_difference_output.remove(&old);
             }
         }
 
-        self.active_timelines.insert(name.to_owned(), mode);
+        if self.active_timelines.insert(name.to_owned(), mode).is_some() || !mode.is_difference() {
+            self.faded_difference_output.remove(name);
+        }
         let variable_count = self
             .timelines
             .get(name)
@@ -2679,10 +2696,12 @@ impl EmotePlayerControl for ElunaPlayer {
             self.active_timelines.clear();
             self.active_timeline_states.clear();
             self.timeline_diff_variables.clear();
+            self.faded_difference_output.clear();
         } else {
             self.active_timelines.remove(name);
             self.active_timeline_states.remove(name);
             self.timeline_diff_variables.remove(name);
+            self.faded_difference_output.remove(name);
         }
         // Native StopTimeline removes runtime state; it does not reset every
         // variable touched by any timeline back to metadata defaults.
@@ -6792,6 +6811,48 @@ mod reverse_parity_tests {
         assert!(player.is_timeline_playing("diff"));
         player.progress_ticks_without_physics(1.0);
         assert!(!player.is_timeline_playing("diff"));
+    }
+
+    #[test]
+    fn a_restarted_faded_difference_keeps_its_draw_output_until_positive_time() {
+        let key = |time_ticks, value| EmoteTimelineFrame {
+            time_ticks, value, hold: false, easing: 0.,
+        };
+        let timeline = EmoteTimeline {
+            name: "track".into(), path: None, loop_begin_ticks: -1., loop_end_ticks: -1.,
+            last_time_ticks: 100., duration_ticks: 100., is_difference: true,
+            variables: vec![EmoteTimelineVariable {
+                name: "pose".into(), frames: vec![key(0., 2.), key(2., 9.)],
+            }],
+        };
+        let mut player = ElunaPlayer::from_scene_variables_timelines(
+            empty_test_scene(), vec![], vec![timeline],
+        );
+        let draw = |p: &ElunaPlayer| p.evaluated_variable_values()["pose"];
+        let mode = TimelinePlayMode::PARALLEL_DIFFERENCE;
+        player.play_timeline("track", mode);
+        player.progress_ticks_without_physics(0.);
+        assert_eq!(draw(&player), 0.);
+        player.progress_ticks_without_physics(4.);
+        assert_eq!(draw(&player), 9.);
+        player.fade_out_timeline("track", 1., 0.);
+        player.progress_ticks_without_physics(1.);
+        assert!(!player.is_timeline_playing("track"));
+        assert_eq!(draw(&player), 0.);
+
+        player.play_timeline("track", mode);
+        for _ in 0..2 {
+            player.progress_ticks_without_physics(0.);
+            assert_eq!(player.timeline_elapsed_ticks("track"), 0.);
+            assert_eq!(player.variable_value("pose"), Some(0.));
+            assert_eq!(draw(&player), 9.);
+        }
+        player.progress_ticks_without_physics(1.);
+        assert_eq!(draw(&player), 2.);
+        player.progress_ticks_without_physics(3.);
+        player.stop_timeline("track");
+        player.play_timeline("track", mode);
+        assert_eq!(draw(&player), 0.);
     }
 
     #[test]

@@ -140,6 +140,20 @@ struct PresentedPose {
     player_rgb: [u8; 3],
 }
 
+/// Immutable PSB resources from which independent puppet players can be created.
+#[derive(Clone)]
+pub struct ElunaModel {
+    model: Arc<player::Model>,
+    textures: Arc<HashMap<u32, EmoteDecodedTexture>>,
+}
+
+impl ElunaModel {
+    pub(super) fn new_runtime(&self) -> Result<EmoteRuntime> {
+        let player = player::Player::instantiate(Arc::clone(&self.model))?;
+        Ok(EmoteRuntime::new_player(player, Arc::clone(&self.textures)))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EmoteRuntime {
     runtime: player::Player,
@@ -177,15 +191,26 @@ impl EmoteRuntime {
             decoded.insert(source.resource_index, tex);
         }
 
-        Ok(Self {
+        Ok(Self::new_player(runtime, Arc::new(decoded)))
+    }
+
+    fn new_player(runtime: player::Player, decoded_textures: Arc<HashMap<u32, EmoteDecodedTexture>>) -> Self {
+        Self {
             runtime,
             presented: None,
             player_rgb: [128; 3],
-            decoded_textures: Arc::new(decoded),
+            decoded_textures,
             render_id: next_render_id(),
             version: 1,
             hit_surface: Arc::new(RwLock::new(None)),
-        })
+        }
+    }
+
+    pub(super) fn model(&self) -> ElunaModel {
+        ElunaModel {
+            model: Arc::clone(&self.runtime.model),
+            textures: Arc::clone(&self.decoded_textures),
+        }
     }
 
     pub fn clone_for_object(&self) -> Self {
@@ -522,4 +547,38 @@ fn decode_rl(bytes: &[u8], align: usize, expected: usize) -> Result<Vec<u8>> {
         );
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod resident_model_tests {
+    use super::*;
+    use crate::ElunaPuppet;
+
+    #[test]
+    #[ignore = "requires installed dynamic CG models in KIMATEN_CG_MODELS"]
+    fn independent_players_share_decoded_textures_and_reset_all_playback_state() -> Result<()> {
+        let directory = std::env::var_os("KIMATEN_CG_MODELS").context("local CG models")?;
+        let bytes = std::fs::read(std::path::PathBuf::from(directory).join("HG010800_1.PSB"))?;
+        let mut outgoing = ElunaPuppet::from_psb(&[&bytes], crate::emote_key_from_header(&bytes))?;
+        let old_action = outgoing.crossfade_indexed_action(None, 1, 0., 0.)?;
+        outgoing.set_windows_player_rgb([60, 90, 120]);
+        outgoing.advance_windows_sdk_ms(917)?;
+        let recipe = outgoing.model();
+        let mut incoming = recipe.instantiate()?;
+        assert!(Arc::ptr_eq(&outgoing.runtime.runtime.model, &incoming.runtime.runtime.model));
+        assert!(Arc::ptr_eq(&outgoing.runtime.decoded_textures, &incoming.runtime.decoded_textures));
+        assert!(!Arc::ptr_eq(&outgoing.runtime.hit_surface, &incoming.runtime.hit_surface));
+        assert_ne!(outgoing.runtime.render_id, incoming.runtime.render_id);
+        assert_eq!(incoming.runtime.player_rgb, [128; 3]);
+        assert!(!incoming.is_sdk_timeline_playing(&old_action));
+        let outgoing_frame = outgoing.frame_on_canvas([1280., 720.])?;
+        incoming.crossfade_indexed_action(None, 0, 0., 0.)?;
+        incoming.play_indexed_overlay(3)?;
+        incoming.advance_windows_sdk_ms(0)?;
+        incoming.advance_windows_sdk_ms(233)?;
+        assert_eq!(outgoing.frame_on_canvas([1280., 720.])?, outgoing_frame);
+        drop(outgoing);
+        incoming.frame_on_canvas([1280., 720.])?.validate()?;
+        Ok(())
+    }
 }
