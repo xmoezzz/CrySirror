@@ -15,7 +15,7 @@ use eluna::{
 };
 
 #[derive(Debug, Clone)]
-struct Model {
+pub(super) struct Model {
     data: Vec<u8>,
     psb: PsbFile,
     schema: EmoteModelSchema,
@@ -25,7 +25,7 @@ struct Model {
 
 #[derive(Debug, Clone)]
 pub(super) struct Player {
-    model: Arc<Model>,
+    pub(super) model: Arc<Model>,
     pub(super) inner: ElunaPlayer,
 }
 
@@ -49,43 +49,44 @@ impl Player {
         }
         let schema = EmoteModelSchema::from_psb(&psb)?;
         let motion = entry_motion(&psb, &schema)?;
-        let variables = collect_emote_variables(&psb);
-        let initial_values = variables
-            .iter()
-            .map(|variable| (variable.name.clone(), variable.default_value))
-            .collect::<BTreeMap<_, _>>();
-        let scene = match motion.as_deref() {
-            Some(motion) => schema.build_motion_scene_at_with_resources_and_variables(
-                &psb,
-                &data,
-                motion,
-                0.0,
-                &initial_values,
-            )?,
-            None => schema.build_static_scene(&psb)?,
-        };
-        // CreatePlayer does not autoplay; the script starts shared timelines.
         let timelines = collect_emote_timelines(&psb);
         let mut timeline_names: [Vec<String>; 2] = Default::default();
         for timeline in &timelines {
             timeline_names[usize::from(timeline.is_difference)].push(timeline.name.clone());
         }
+        let model = Arc::new(Model { data, psb, schema, motion, timeline_names });
+        Self::from_model(model, timelines)
+    }
+
+    pub(super) fn instantiate(model: Arc<Model>) -> Result<Self> {
+        let timelines = collect_emote_timelines(&model.psb);
+        Self::from_model(model, timelines)
+    }
+
+    fn from_model(model: Arc<Model>, timelines: Vec<eluna::EmoteTimeline>) -> Result<Self> {
+        let variables = collect_emote_variables(&model.psb);
+        let initial_values = variables
+            .iter()
+            .map(|variable| (variable.name.clone(), variable.default_value))
+            .collect::<BTreeMap<_, _>>();
+        let scene = match model.motion.as_deref() {
+            Some(motion) => model.schema.build_motion_scene_at_with_resources_and_variables(
+                &model.psb,
+                &model.data,
+                motion,
+                0.0,
+                &initial_values,
+            )?,
+            None => model.schema.build_static_scene(&model.psb)?,
+        };
+        // CreatePlayer does not autoplay; the script starts shared timelines.
         let inner = ElunaPlayer::from_scene_variables_timelines_runtime(
             scene,
             variables,
             timelines,
-            collect_emote_runtime_pipeline(&psb),
+            collect_emote_runtime_pipeline(&model.psb),
         );
-        let mut player = Self {
-            model: Arc::new(Model {
-                data,
-                psb,
-                schema,
-                motion,
-                timeline_names,
-            }),
-            inner,
-        };
+        let mut player = Self { model, inner };
         player.rebuild_scene(0.0)?;
         Ok(player)
     }

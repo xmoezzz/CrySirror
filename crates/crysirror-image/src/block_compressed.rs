@@ -72,6 +72,40 @@ fn decode_bc2(data: &[u8], w: usize, h: usize, out: &mut [u32]) {
     }
 }
 
+/// Decode straight into the output rows. Adjacent tiles in an atlas often share
+/// all sixteen encoded bytes. Only an all-zero RGBA tile can skip the row writes.
+fn decode_bc3_rgba(width: usize, height: usize, data: &[u8]) -> Vec<u8> {
+    let stride = width * 4;
+    let blocks_per_row = width.div_ceil(4);
+    let mut rgba = vec![0; stride * height];
+    let mut previous: Option<&[u8]> = None;
+    let mut tile = [[0u8; 4]; 16];
+    let mut empty = false;
+    for (band, encoded) in rgba.chunks_mut(stride * 4).zip(data.chunks(blocks_per_row * 16)) {
+        for (column, block) in encoded.chunks_exact(16).enumerate() {
+            if previous != Some(block) {
+                let mut pixels = [0u32; 16];
+                texture2ddecoder::decode_bc3_block(block, &mut pixels);
+                tile = pixels.map(|pixel| {
+                    let [b, g, r, a] = pixel.to_le_bytes();
+                    [r, g, b, a]
+                });
+                empty = tile == [[0; 4]; 16];
+                previous = Some(block);
+            }
+            if empty {
+                continue;
+            }
+            let left = column * 16;
+            let count = (stride - left).min(16);
+            for (row, colors) in band.chunks_exact_mut(stride).zip(tile.chunks_exact(4)) {
+                row[left..left + count].copy_from_slice(&colors.as_flattened()[..count]);
+            }
+        }
+    }
+    rgba
+}
+
 /// Decode one level.
 pub fn decode(kind: Block, width: u32, height: u32, data: &[u8]) -> Result<ImageSurface> {
     ensure!(width > 0 && height > 0, "empty block-compressed texture");
@@ -79,25 +113,25 @@ pub fn decode(kind: Block, width: u32, height: u32, data: &[u8]) -> Result<Image
     ensure!(pixels <= MAX_DECODED_BYTES / 4, "block-compressed texture exceeds the decode limit");
     let need = kind.level_bytes(width, height);
     ensure!(data.len() >= need, "truncated {kind:?} data: {} of {need} bytes", data.len());
-    let mut out = vec![0u32; pixels];
     let (w, h) = (width as usize, height as usize);
     let data = &data[..need];
-    let r = match kind {
-        Block::Bc1 => texture2ddecoder::decode_bc1(data, w, h, &mut out),
-        Block::Bc2 => {
-            decode_bc2(data, w, h, &mut out);
+    let decode_bgra: fn(&[u8], usize, usize, &mut [u32]) -> Result<(), &'static str> = match kind {
+        Block::Bc1 => texture2ddecoder::decode_bc1,
+        Block::Bc2 => |data, w, h, out| {
+            decode_bc2(data, w, h, out);
             Ok(())
-        }
-        Block::Bc3 => texture2ddecoder::decode_bc3(data, w, h, &mut out),
-        Block::Bc4 => texture2ddecoder::decode_bc4(data, w, h, &mut out),
-        Block::Bc5 => texture2ddecoder::decode_bc5(data, w, h, &mut out),
-        Block::Bc6hUnsigned => texture2ddecoder::decode_bc6_unsigned(data, w, h, &mut out),
-        Block::Bc7 => texture2ddecoder::decode_bc7(data, w, h, &mut out),
-        Block::Pvrtc2 => texture2ddecoder::decode_pvrtc_2bpp(data, w, h, &mut out),
-        Block::Pvrtc4 => texture2ddecoder::decode_pvrtc_4bpp(data, w, h, &mut out),
-        Block::Etc1 => texture2ddecoder::decode_etc1(data, w, h, &mut out),
+        },
+        Block::Bc3 => return Ok(ImageSurface { width, height, rgba: decode_bc3_rgba(w, h, data) }),
+        Block::Bc4 => texture2ddecoder::decode_bc4,
+        Block::Bc5 => texture2ddecoder::decode_bc5,
+        Block::Bc6hUnsigned => texture2ddecoder::decode_bc6_unsigned,
+        Block::Bc7 => texture2ddecoder::decode_bc7,
+        Block::Pvrtc2 => texture2ddecoder::decode_pvrtc_2bpp,
+        Block::Pvrtc4 => texture2ddecoder::decode_pvrtc_4bpp,
+        Block::Etc1 => texture2ddecoder::decode_etc1,
     };
-    r.map_err(|e| anyhow::anyhow!("{kind:?} decode: {e}"))?;
+    let mut out = vec![0u32; pixels];
+    decode_bgra(data, w, h, &mut out).map_err(|e| anyhow::anyhow!("{kind:?} decode: {e}"))?;
     // texture2ddecoder writes BGRA packed in u32 (B in the low byte).
     let mut rgba = Vec::with_capacity(pixels * 4);
     for p in out {
@@ -117,6 +151,30 @@ mod tests {
         let block = [0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0];
         let s = decode(Block::Bc1, 4, 4, &block).unwrap();
         assert_eq!(&s.rgba[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn bc3_publication_matches_the_reference_for_repeated_and_cropped_blocks() {
+        let blocks = [
+            [0; 16],
+            [0, 255, 0x88, 0xc6, 0xfa, 0x28, 0x60, 0xa1, 0, 0xf8, 0xe0, 7, 0xe4, 0x1b, 0x4e, 0x39],
+            [255, 64, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0xe0, 7, 0, 0xf8, 0x1b, 0xe4, 0x39, 0x4e],
+            // Transparent texels can still carry stored RGB.
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf8, 0, 0xf8, 0, 0, 0, 0],
+        ];
+        for (width, height) in [(1, 1), (17, 3), (7, 13), (16, 8), (37, 19)] {
+            let size = Block::Bc3.level_bytes(width, height);
+            let data: Vec<_> = (0..size / 16)
+                .flat_map(|i| blocks[(i / 2 + 1) % blocks.len()])
+                .collect();
+            let mut reference = vec![0; (width * height) as usize];
+            texture2ddecoder::decode_bc3(&data, width as usize, height as usize, &mut reference).unwrap();
+            let expected: Vec<_> = reference.into_iter().flat_map(|pixel| {
+                let [b, g, r, a] = pixel.to_le_bytes();
+                [r, g, b, a]
+            }).collect();
+            assert_eq!(decode(Block::Bc3, width, height, &data).unwrap().rgba, expected);
+        }
     }
 
     #[test]
