@@ -22247,6 +22247,18 @@
       "doc": "",
       "fields": [
         {
+          "default": false,
+          "doc": "Resolve unshadowed spherical irradiance and sun visibility into a screen attachment before opaque materials sample it. Opt in only when the client has authored screen-light receivers.",
+          "name": "screen_surface_lighting",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "depth_of_field",
+          "rust_type": "Option<DepthOfField>"
+        },
+        {
           "default": null,
           "doc": "Sparse projection of authored detail normals onto visible receiver positions.",
           "name": "projected_normals",
@@ -22335,6 +22347,54 @@
           "doc": "Scene multiplier for diffuse irradiance carried by baked vertex colours.",
           "name": "baked_vertex_scale",
           "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "Optional host directional radiance for materials that explicitly read a separate light database. It is not another lamp and does not affect ambient, fog, shadows, particles or ordinary PBR sunlight.",
+          "name": "material_directional_radiance",
+          "rust_type": "Option<[f32;3]>"
+        },
+        {
+          "default": null,
+          "doc": "Linear rim and scatter tints (RGB) plus signed in/out cosines for authored snow materials. Not irradiance or an adjustment to the whole scene.",
+          "name": "snow_sheen",
+          "rust_type": "Option<SnowSheen>"
+        },
+        {
+          "default": null,
+          "doc": "Linear multiplier for authored vertex colours, independent from irradiance.",
+          "name": "particle_tint",
+          "rust_type": "Option<[f32;3]>"
+        },
+        {
+          "default": null,
+          "doc": "Scene ambient RGB times the particle vertex tint for explicitly ambient-lit effects only.",
+          "name": "particle_ambient_tint",
+          "rust_type": "Option<[f32;3]>"
+        },
+        {
+          "default": null,
+          "doc": "Forward-lit particle inputs, independent of sky/post fog and of a visibility term already multiplied into the generic particle tint.",
+          "name": "particle_field_lighting",
+          "rust_type": "Option<ParticleFieldLighting>"
+        },
+        {
+          "default": null,
+          "doc": "Radial distances separating authored world particle layers, never guessed on missing data.",
+          "name": "particle_layer_distances",
+          "rust_type": "Option<[f32;2]>"
+        },
+        {
+          "default": null,
+          "doc": "Opt-in fog + reduced world particle layer. None keeps the forward route.",
+          "name": "reduced_particle_edge",
+          "rust_type": "Option<f32>"
+        },
+        {
+          "default": null,
+          "doc": "Authored screen resolve bank. Never apply together with per-surface fog.",
+          "name": "post_fog_layers",
+          "rust_type": "Option<PostFogLayers>"
         },
         {
           "default": 0.04,
@@ -22535,6 +22595,12 @@
           "doc": "`smoothstep`: view depth where the fog reaches `max_opacity`.",
           "name": "end_distance",
           "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "Optional authored, world-anchored modulation of the inscattered light. It never changes fog opacity or the underlying surface albedo.",
+          "name": "texture_modulation",
+          "rust_type": "Option<FogTextureModulation>"
         }
       ],
       "name": "Fog",
@@ -23026,6 +23092,12 @@
           "doc": "Opaque, mask (cutout) or one of the transparent blend modes.",
           "name": "alpha_mode",
           "rust_type": "AlphaMode"
+        },
+        {
+          "default": null,
+          "doc": "This source subset is an invisible lighting proxy, even on an otherwise visible model.",
+          "name": "shadow_only",
+          "rust_type": "bool"
         },
         {
           "default": null,
@@ -23568,7 +23640,7 @@
           "default": null,
           "doc": "Baked diffuse irradiance from the primitive's `_AUX` vertex stream (linear RGB, scaled by `intensity`) replaces the environment and GI-volume irradiance; direct lights still apply. Primitives without `_AUX` receive white irradiance × `intensity`.",
           "name": "baked_vertex_irradiance",
-          "rust_type": "resolved_diffuse: bool, back_transmission: Option<[f32;4]>, intensity: f32, slope_layer: Option<[f32; 3]>, mask_layer: Option<MaskLayer>"
+          "rust_type": "resolved_diffuse: bool, back_transmission: Option<[f32;4]>, intensity: f32, slope_layer: Option<[f32; 3]>, slope_response: Option<SlopeResponse>, mask_layer: Option<MaskLayer>"
         },
         {
           "default": null,
@@ -23581,6 +23653,24 @@
           "doc": "Foreground albedo multiplied by direct + ambient light buffers; the two authored Blinn lobes are masked by the *red albedo* channel.",
           "name": "directional_probe_blinn",
           "rust_type": "strength: f32, exponent: f32"
+        },
+        {
+          "default": null,
+          "doc": "Legacy foreground pass multiplies accumulated local diffuse by the base colour. This changes only the local diffuse response; the imported sky, sunlight and the independent specular lobe stay on their paths.",
+          "name": "screen_local_diffuse",
+          "rust_type": "normal_exponent: f32"
+        },
+        {
+          "default": null,
+          "doc": "Foreground diffuse texture, local directional ambience and a vertex ambient accessibility value with its authored occluded color.",
+          "name": "foreground_diffuse",
+          "rust_type": "occluded: [f32;3]"
+        },
+        {
+          "default": null,
+          "doc": "Static colored, masked material reflection and paired direct/ambient Blinn highlights (legacy metalness tints specular, not diffuse).",
+          "name": "placed_cube_blinn",
+          "rust_type": "tint: [f32;3], scale: f32, exponent: f32, metalness: f32, cube_scale: f32"
         },
         {
           "default": null,
@@ -23628,7 +23718,7 @@
           "default": null,
           "doc": "Two albedo layers by surface slope: the base texture on walls, the emissive-slot texture (white when unbound) × `tint` on upward-facing surfaces, mixed as `mix(top, base, saturate(1 − n.y))` with `n` the interpolated world normal; the emissive slot then contributes no emission.",
           "name": "slope_layer_blend",
-          "rust_type": "tint: [f32; 3]"
+          "rust_type": "tint: [f32; 3], slope_response: Option<SlopeResponse>"
         },
         {
           "default": null,
@@ -24731,6 +24821,7 @@
           "default": [
             {
               "capacity": 1024,
+              "draw_stage": "auto",
               "drifting_atlas": null,
               "enabled": true,
               "enabled_parameter": null,
@@ -24867,6 +24958,18 @@
           "doc": "",
           "name": "id",
           "rust_type": "String"
+        },
+        {
+          "default": "auto",
+          "doc": "",
+          "name": "draw_stage",
+          "rust_type": "ParticleDrawStage"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "root_priority",
+          "rust_type": "Option<ParticleRootPriority>"
         },
         {
           "default": 0,
@@ -25867,6 +25970,12 @@
         },
         {
           "default": null,
+          "doc": "",
+          "name": "volume_motion",
+          "rust_type": "Option<VolumeMotion>"
+        },
+        {
+          "default": null,
           "doc": "Optional typed user color binding sampled at birth.",
           "name": "color_parameter",
           "rust_type": "Option<String>"
@@ -25889,6 +25998,12 @@
           "doc": "",
           "name": "point",
           "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Emitter-local birth bounds for a finite, baked schedule. Offsets are sampled at the actual birth time, not applied to already-live particles.",
+          "name": "scheduled_boxes",
+          "rust_type": "births: Vec<BirthBox>"
         },
         {
           "default": null,
@@ -26336,7 +26451,7 @@
           "default": null,
           "doc": "",
           "name": "sprite",
-          "rust_type": "texture: Option<String>, columns: u32, rows: u32, frames: u32, fps: f32, soft_distance: f32, triplanar_coverage: Option<VfxTriplanarCoverage>, blend: VfxBlendMode, facing: VfxFacingMode"
+          "rust_type": "texture: Option<String>, columns: u32, rows: u32, frames: u32, fps: f32, soft_distance: f32, triplanar_coverage: Option<SpriteCoverage>, blend: VfxBlendMode, facing: VfxFacingMode"
         },
         {
           "default": null,
@@ -28321,6 +28436,12 @@
           "doc": "Multiply the selected mask byte by each original source alpha byte.",
           "name": "preserve_source_alpha",
           "rust_type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "Combine each source texel's stored alpha with the selected mask byte before sampling. An absent value uses the existing replacement or multiplication behavior.",
+          "name": "alpha_operation",
+          "rust_type": "Option<MaskAlphaOperation>"
         },
         {
           "default": null,
@@ -31390,7 +31511,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "81d6303f60b434a7",
+  "fingerprint": "a1e992376e7f34ef",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

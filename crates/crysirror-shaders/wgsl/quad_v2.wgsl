@@ -248,6 +248,8 @@ fn source_mask_texel(point: vec2<i32>, channel: u32, f: LayerFilter) -> f32 {
         if any(mask_point<vec2<i32>(0)) || any(mask_point>=mask_dims) {return original;}
     }
     let alpha=selected_mask_alpha(mask_point,channel,f.g.y,f.h.x);
+    if f.g.z>2.5 {return max(original-alpha,0.0);}
+    if f.g.z>1.5 {return min(original,alpha);}
     if f.g.z>0.5 {return floor(round(original*255.0)*alpha)/255.0;}
     return alpha;
 }

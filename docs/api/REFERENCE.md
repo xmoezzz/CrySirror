@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `81d6303f60b434a7`
+API fingerprint: `a1e992376e7f34ef`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -6020,6 +6020,8 @@ Used by: `World.setEnvironment`, `world.set_environment`.
 
 | Field | Rust type | Default | Description |
 |---|---|---|---|
+| `screen_surface_lighting` | `bool` | `false` | Resolve unshadowed spherical irradiance and sun visibility into a screen attachment before opaque materials sample it. Opt in only when the client has authored screen-light receivers. |
+| `depth_of_field` | `Option<DepthOfField>` | — | — |
 | `projected_normals` | `Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>` | — | Sparse projection of authored detail normals onto visible receiver positions. |
 | `drawable_uv_mask` | `Option<std::sync::Arc<Vec<u32>>>` | — | Shared 64×64 R8 UV mask, four texels per word, x first. |
 | `planar_reflection` | `Option<[f32;4]>` | — | World-space mirror plane (n·x+w=0) for surfaces requesting the camera-projected reflection buffer; never a global environment reflection. |
@@ -6035,6 +6037,14 @@ Used by: `World.setEnvironment`, `world.set_environment`.
 | `toon_light_camera` | `bool` | — | `toon_light.direction` is in camera space (x right, y up, z toward the viewer): a key light attached to the camera, e.g. a Unity light parented to it. The renderer applies the camera rotation each frame. |
 | `ambient` | `Option<[f32; 3]>` | — | Uniform ambient radiance (linear RGB) replacing the environment's diffuse spherical harmonics, e.g. a flat `RenderSettings.ambientLight`. Scaled by `intensity` like the environment it replaces. |
 | `baked_vertex_scale` | `f32` | `1.0` | Scene multiplier for diffuse irradiance carried by baked vertex colours. |
+| `material_directional_radiance` | `Option<[f32;3]>` | — | Optional host directional radiance for materials that explicitly read a separate light database. It is not another lamp and does not affect ambient, fog, shadows, particles or ordinary PBR sunlight. |
+| `snow_sheen` | `Option<SnowSheen>` | — | Linear rim and scatter tints (RGB) plus signed in/out cosines for authored snow materials. Not irradiance or an adjustment to the whole scene. |
+| `particle_tint` | `Option<[f32;3]>` | — | Linear multiplier for authored vertex colours, independent from irradiance. |
+| `particle_ambient_tint` | `Option<[f32;3]>` | — | Scene ambient RGB times the particle vertex tint for explicitly ambient-lit effects only. |
+| `particle_field_lighting` | `Option<ParticleFieldLighting>` | — | Forward-lit particle inputs, independent of sky/post fog and of a visibility term already multiplied into the generic particle tint. |
+| `particle_layer_distances` | `Option<[f32;2]>` | — | Radial distances separating authored world particle layers, never guessed on missing data. |
+| `reduced_particle_edge` | `Option<f32>` | — | Opt-in fog + reduced world particle layer. None keeps the forward route. |
+| `post_fog_layers` | `Option<PostFogLayers>` | — | Authored screen resolve bank. Never apply together with per-surface fog. |
 | `bloom` | `f32` | `0.04` | Bloom mix strength (0 disables). |
 | `ambient_occlusion` | `f32` | `1.0` | Screen-space ambient occlusion strength (0 disables). |
 | `temporal_aa` | `bool` | `true` | Temporal anti-aliasing (jittered projection + reprojection). |
@@ -6080,6 +6090,7 @@ Height fog. The default model is exponential height fog (the UE "ExponentialHeig
 | `sun_exponent` | `f32` | `8.0` | Sharpness of the inscattering lobe toward the sun (1..256). |
 | `model` | `FogModel` | `"exponential"` | How opacity grows with distance and height. |
 | `end_distance` | `f32` | `0.0` | `smoothstep`: view depth where the fog reaches `max_opacity`. |
+| `texture_modulation` | `Option<FogTextureModulation>` | `null` | Optional authored, world-anchored modulation of the inscattered light. It never changes fog opacity or the underlying surface albedo. |
 
 ### AutoExposure
 
@@ -6216,6 +6227,7 @@ Used by: `EntitySpec.material`, `Entity.setMaterial`.
 | `indirect_light_scale` | `f32` | — | Multiplier of this drawable's indirect illumination only; never scales its key light. |
 | `uv_mask_diffuse` | `Option<f32>` | — | At a value of one in the runtime UV mask, multiply linear albedo by this value. |
 | `alpha_mode` | `AlphaMode` | `"opaque"` | Opaque, mask (cutout) or one of the transparent blend modes. |
+| `shadow_only` | `bool` | — | This source subset is an invisible lighting proxy, even on an otherwise visible model. |
 | `raster_queue` | `Option<RasterQueue>` | `null` | Explicit raster queue and forward depth state. Omission keeps the alpha mode's default passes. |
 | `alpha_cutoff` | `f32` | `0.5` | Alpha threshold for `mask`. |
 | `blend_alpha_test` | `f32` | `0.0` | Transparent modes: fragments whose alpha is below this are discarded before blending (an alpha test on a blended material, as WebGL engines combine them); 0 disables it. |
@@ -6318,9 +6330,12 @@ Variants are tagged by `"kind"`.
 | `vertex_color` | — | Base colour and alpha multiplied by the `_AUX` stream as linear RGBA (per-vertex colours, `vertexColors` of WebGL materials). Primitives without `_AUX` are unchanged. |
 | `view_normal` | `display_referred: bool` | Unlit materials: the view-space normal packed to RGB (`n·0.5 + 0.5`, WebGL `MeshNormalMaterial`), never tone mapped. `display_referred` writes the packed values to the display as they are under sRGB output. |
 | `toon_step` | — | Lit materials: two-tone direct diffuse (0.7 where `n·l·0.5 + 0.5 < 0.7`, else 1; no specular), WebGL `MeshToonMaterial` without a gradient map. |
-| `baked_vertex_irradiance` | `resolved_diffuse: bool, back_transmission: Option<[f32;4]>, intensity: f32, slope_layer: Option<[f32; 3]>, mask_layer: Option<MaskLayer>` | Baked diffuse irradiance from the primitive's `_AUX` vertex stream (linear RGB, scaled by `intensity`) replaces the environment and GI-volume irradiance; direct lights still apply. Primitives without `_AUX` receive white irradiance × `intensity`. |
+| `baked_vertex_irradiance` | `resolved_diffuse: bool, back_transmission: Option<[f32;4]>, intensity: f32, slope_layer: Option<[f32; 3]>, slope_response: Option<SlopeResponse>, mask_layer: Option<MaskLayer>` | Baked diffuse irradiance from the primitive's `_AUX` vertex stream (linear RGB, scaled by `intensity`) replaces the environment and GI-volume irradiance; direct lights still apply. Primitives without `_AUX` receive white irradiance × `intensity`. |
 | `layered_blinn` | `intensity: f32, softness: f32, mask_power: f32, specular_scale: f32, specular_exponent: f32` | Two opaque albedo layers lit by a directional Blinn lobe and a second Blinn lobe from per-vertex irradiance (`_AUX.rgb`). The occlusion texture's green channel and vertex mask (`_AUX.w`) mix the base and emissive-slot albedos, and the green specular masks in the metallic-roughness (base) and opacity (upper layer) slots. |
 | `directional_probe_blinn` | `strength: f32, exponent: f32` | Foreground albedo multiplied by direct + ambient light buffers; the two authored Blinn lobes are masked by the *red albedo* channel. |
+| `screen_local_diffuse` | `normal_exponent: f32` | Legacy foreground pass multiplies accumulated local diffuse by the base colour. This changes only the local diffuse response; the imported sky, sunlight and the independent specular lobe stay on their paths. |
+| `foreground_diffuse` | `occluded: [f32;3]` | Foreground diffuse texture, local directional ambience and a vertex ambient accessibility value with its authored occluded color. |
+| `placed_cube_blinn` | `tint: [f32;3], scale: f32, exponent: f32, metalness: f32, cube_scale: f32` | Static colored, masked material reflection and paired direct/ambient Blinn highlights (legacy metalness tints specular, not diffuse). |
 | `window_glass` | `env: f32, gloss: [f32;2], exponent: f32, clamp: [f32;2], incidence: [f32;2], sun: bool` | Translucent late-pass glass with authored local cubemap and opacity mask. |
 | `leaf_blinn` | `specular_color: [f32; 3], strength: f32, exponent: f32, translucency: [f32; 4], vertex_light: bool` | Two-sided foliage with a masked, tinted Blinn highlight, not a reflection from the global scene environment. |
 | `hair_strands` | `lobe1: [f32;4], lobe2: [f32;4], shift: [f32;2], exponent: [f32;2], noise_repeat: f32, noise_scale: f32, env_scale: f32, spec_saturation: f32` | Shifted strand lobes; optional material-local reflection cube (packed in the emissive atlas) is lit and tinted by the hair albedo, not emissive. |
@@ -6328,7 +6343,7 @@ Variants are tagged by `"kind"`.
 | `actor_contact_frost` | `slope: [f32;4], snow_in: [f32;3], snow_out: [f32;3], diffuse: [f32;3]` | A material-local second UV connects the actor contact atlas to its original slope map, bump and the two diffuse snow colors. Other lighting remains in the host forward pass (not a full RSX shader emulation). |
 | `planar_water` | `brightness: f32, exponent: f32, clamp: [f32;2], incidence: [f32;2]` | Original projective water reflection lobe. The primary scene behind the transparent receiver remains available as transmitted light. |
 | `authored_eye_reflection` | `env_scale: f32, pupil_size: f32, diffuse_scale: f32, highlight_scale: f32, highlight_exponent: f32` | Material-local authored reflection plus a direct eye highlight. |
-| `slope_layer_blend` | `tint: [f32; 3]` | Two albedo layers by surface slope: the base texture on walls, the emissive-slot texture (white when unbound) × `tint` on upward-facing surfaces, mixed as `mix(top, base, saturate(1 − n.y))` with `n` the interpolated world normal; the emissive slot then contributes no emission. |
+| `slope_layer_blend` | `tint: [f32; 3], slope_response: Option<SlopeResponse>` | Two albedo layers by surface slope: the base texture on walls, the emissive-slot texture (white when unbound) × `tint` on upward-facing surfaces, mixed as `mix(top, base, saturate(1 − n.y))` with `n` the interpolated world normal; the emissive slot then contributes no emission. |
 | `custom` | `asset: String, parameters: [[f32; 4]; 4]` | — |
 
 ### RasterQueue
@@ -6681,7 +6696,7 @@ A scoped multi-emitter effect with typed parameters and a fixed simulation clock
 | `sequence_rng` | `Option<VfxSequenceRng>` | `null` | Initial single-stream random state; changing it restarts this revision. |
 | `sequence_exchange` | `Option<VfxSequenceExchange>` | `null` | Fenced stream replacement without particle-pool reinitialization. |
 | `revision` | `u64` | `0` | Explicit restart epoch; parameter/control changes do not increment it. |
-| `emitters` | `Vec<VfxEmitterSpec>` | `[{"capacity":1024,"drifting_atlas":null,"enabled":true,"enabled_parameter":null,"events":[],"falling_atlas":null,"id":"emitter","initialize":{"color":[1.0,1.0,1.0,1.0],"color_max":null,"color_parameter":null,"direction":[0.0,1.0,0.0],"lifetime":[1.0,2.0],"radial":false,"ribbon_id":0,"rotation":[0.0,0.0],"shape":{"kind":"point"},"size":[0.1,0.1],"size_max":null,"size_parameter":null,"speed":[1.0,2.0],"spread_degrees":20.0},"orbit_atlas":null,"overflow":"drop_new","paused":false,"render":{"blend":"additive","columns":1,"facing":{"kind":"camera"},"fps":0.0,"frames":1,"kind":"sprite","rows":1,"soft_distance":0.0,"texture":null},"revision":0,"screen":null,"seed":1,"space":"world","spawn":{"auto_start":true,"burst_looping":true,"bursts":[],"delay":0.0,"duration":5.0,"looping":true,"rate":20.0},"target":"cpu","update":[]}]` | — |
+| `emitters` | `Vec<VfxEmitterSpec>` | `[{"capacity":1024,"draw_stage":"auto","drifting_atlas":null,"enabled":true,"enabled_parameter":null,"events":[],"falling_atlas":null,"id":"emitter","initialize":{"color":[1.0,1.0,1.0,1.0],"color_max":null,"color_parameter":null,"direction":[0.0,1.0,0.0],"lifetime":[1.0,2.0],"radial":false,"ribbon_id":0,"rotation":[0.0,0.0],"shape":{"kind":"point"},"size":[0.1,0.1],"size_max":null,"size_parameter":null,"speed":[1.0,2.0],"spread_degrees":20.0},"orbit_atlas":null,"overflow":"drop_new","paused":false,"render":{"blend":"additive","columns":1,"facing":{"kind":"camera"},"fps":0.0,"frames":1,"kind":"sprite","rows":1,"soft_distance":0.0,"texture":null},"revision":0,"screen":null,"seed":1,"space":"world","spawn":{"auto_start":true,"burst_looping":true,"bursts":[],"delay":0.0,"duration":5.0,"looping":true,"rate":20.0},"target":"cpu","update":[]}]` | — |
 | `parameters` | `BTreeMap<String, VfxParameterValue>` | `{}` | — |
 | `fixed_step_hz` | `u32` | `60` | — |
 | `warmup_seconds` | `f32` | `0.0` | — |
@@ -6699,6 +6714,8 @@ Named data-driven emitter: schedule, initialization, typed module stack and rend
 | Field | Rust type | Default | Description |
 |---|---|---|---|
 | `id` | `String` | `"emitter"` | — |
+| `draw_stage` | `ParticleDrawStage` | `"auto"` | — |
+| `root_priority` | `Option<ParticleRootPriority>` | — | — |
 | `revision` | `u64` | `0` | Explicit monotonic pool restart epoch. A higher value can replace this emitter while preserving other pools and their shared sequence stream. |
 | `enabled` | `bool` | `true` | — |
 | `paused` | `bool` | `false` | Freeze and hide existing particles without updating or consuming RNG draws. |
@@ -7014,6 +7031,7 @@ Birth attributes. Size is full world width/height; rotation is radians.
 | `color_max` | `Option<[f32; 4]>` | `null` | Birth color is uniformly mixed between `color` and this color. |
 | `size_max` | `Option<[f32; 2]>` | `null` | Birth size is uniformly mixed between `size` and this size. |
 | `radial` | `bool` | `false` | Emit away from the shape origin through the spawn position (sphere and disc shells); `direction` and spread apply at the origin only. |
+| `volume_motion` | `Option<VolumeMotion>` | — | — |
 | `color_parameter` | `Option<String>` | `null` | Optional typed user color binding sampled at birth. |
 | `size_parameter` | `Option<String>` | `null` | Optional vector parameter whose XY components define full birth width/height. |
 
@@ -7026,6 +7044,7 @@ Birth positions in emitter-local coordinates before simulation-space conversion.
 | Variant | Fields | Description |
 |---|---|---|
 | `point` | — | — |
+| `scheduled_boxes` | `births: Vec<BirthBox>` | Emitter-local birth bounds for a finite, baked schedule. Offsets are sampled at the actual birth time, not applied to already-live particles. |
 | `sphere` | `radius: f32, surface: bool` | — |
 | `box` | `half_extent: [f32; 3]` | — |
 | `cone` | `radius: f32, height: f32` | — |
@@ -7193,7 +7212,7 @@ Device-independent renderer configuration. Ribbon width is explicit full width. 
 
 | Variant | Fields | Description |
 |---|---|---|
-| `sprite` | `texture: Option<String>, columns: u32, rows: u32, frames: u32, fps: f32, soft_distance: f32, triplanar_coverage: Option<VfxTriplanarCoverage>, blend: VfxBlendMode, facing: VfxFacingMode` | — |
+| `sprite` | `texture: Option<String>, columns: u32, rows: u32, frames: u32, fps: f32, soft_distance: f32, triplanar_coverage: Option<SpriteCoverage>, blend: VfxBlendMode, facing: VfxFacingMode` | — |
 | `mesh` | `mesh: VfxMeshShape, texture: Option<String>, blend: VfxBlendMode` | — |
 | `ribbon` | `width: f32, texture: Option<String>, uv_scale: f32, max_segments: u32, blend: VfxBlendMode` | — |
 
@@ -7817,6 +7836,7 @@ Used by: `LayerFilter.mask`.
 | `offset` | `f32` | — | — |
 | `scale` | `f32` | — | Signed multiplier of the selected encoded byte, before `offset` and saturation. Negative values implement inverted rule-image wipes. |
 | `preserve_source_alpha` | `bool` | — | Multiply the selected mask byte by each original source alpha byte. |
+| `alpha_operation` | `Option<MaskAlphaOperation>` | — | Combine each source texel's stored alpha with the selected mask byte before sampling. An absent value uses the existing replacement or multiplication behavior. |
 | `source_space` | `bool` | — | Address mask pixels in source-image coordinates; outside pixels keep their original alpha instead of stretching or clamping the mask. |
 | `coverage` | `Option<MaskCoverage>` | — | Continuous coverage computed after interpolating mask bytes. None keeps the existing per-texel integer mask profile unchanged. |
 

@@ -141,6 +141,7 @@ impl N2SystemVm {
                     offset: 0.,
                     scale: 1.,
                     preserve_source_alpha: true,
+                    alpha_operation: None,
                     source_space: false,
                     coverage: Some(crysirror_scene::layer::MaskCoverage {
                         progress,

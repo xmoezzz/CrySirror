@@ -1,5 +1,15 @@
 # API change log
 
+## `a1e992376e7f34ef` (2026-12-12) — Per-texel source alpha for rule masks
+
+`LayerMask.alpha_operation` accepts `"limit"` or `"subtract"` on a
+single-channel byte mask. For each source texel, `limit` takes the smaller
+of its alpha and the transformed mask byte. `subtract` removes that byte
+from source alpha with saturation at zero. Both operations precede texture
+filtering. Omit the field to keep the existing mask behavior. Rust struct
+literals can add `alpha_operation: None`. The previous fingerprint was
+`81d6303f60b434a7`.
+
 ## `81d6303f60b434a7` (2026-12-10) — Cubism blends, puppet layers and screen colours
 
 `PartBlend::Cubism { color, alpha }` adds the Cubism 5.3 shader blends

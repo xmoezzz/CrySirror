@@ -300,8 +300,13 @@ fn filter_gpu(f: &crysirror_scene::layer::LayerFilter,_viewport:[f32;4]) -> Filt
         e: [p[1], p[2], p[3], p[4]],
         f: {let weights=f.luma_weights.unwrap_or([0.2989,0.5886,0.1145]);[weights[0],weights[1],weights[2],f.rgb_alpha_power]},
         g: f.mask.as_ref().map_or([0.;4],|mask|{
-            use crysirror_scene::layer::MaskChannel;
-            [match mask.channel{MaskChannel::Rgba=>0.,MaskChannel::Red=>1.,MaskChannel::Green=>2.,MaskChannel::Blue=>3.,MaskChannel::Alpha=>4.},mask.offset,if mask.preserve_source_alpha {1.}else{0.},if mask.source_space {1.}else{0.}]
+            use crysirror_scene::layer::{MaskAlphaOperation, MaskChannel};
+            let operation = match mask.alpha_operation {
+                Some(MaskAlphaOperation::Limit) => 2.,
+                Some(MaskAlphaOperation::Subtract) => 3.,
+                None => if mask.preserve_source_alpha { 1. } else { 0. },
+            };
+            [match mask.channel{MaskChannel::Rgba=>0.,MaskChannel::Red=>1.,MaskChannel::Green=>2.,MaskChannel::Blue=>3.,MaskChannel::Alpha=>4.},mask.offset,operation,if mask.source_space {1.}else{0.}]
         }),
         h: [f.mask.as_ref().map_or(1.,|mask|mask.scale),f.multiply[0],f.multiply[1],f.multiply[2]],
         i: [0.;4],

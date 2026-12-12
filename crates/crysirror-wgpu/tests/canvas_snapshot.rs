@@ -82,6 +82,38 @@ fn submit(rt: &mut Runtime, value: serde_json::Value) {
     let batch: ServiceBatch = serde_json::from_value(value).unwrap();
     rt.host.engine.submit(ClientId(1), &batch).unwrap();
 }
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn a_rule_limits_or_removes_existing_alpha_before_sampling() {
+    let (dir, mut rt, mut renderer) = fixture();
+    let assets = dir.path().join("assets");
+    let source = image::RgbaImage::from_fn(16, 16, |_, y| {
+        image::Rgba([255, 0, 0, [0, 40, 128, 255][y as usize / 4]])
+    });
+    source.save(assets.join("partial.png")).unwrap();
+    image::RgbaImage::from_fn(16, 16, |x, _| {
+        image::Rgba([[0, 64, 128, 255][x as usize / 4], 0, 0, 255])
+    }).save(assets.join("rule.png")).unwrap();
+    for phase in [0, 102, 204, 307, 409, 512] {
+        for operation in ["limit", "subtract"] {
+            submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+                "id":1,"rect":[0,0,16,16],"paint":{"kind":"image","asset":"partial.png"},
+                "filter":{"mask":{"asset":"rule.png","channel":"red","scale":-1.0,
+                    "offset":phase,"alpha_operation":operation}},
+                "blend":{"stored_byte":{"mode":"alpha_over255"}}
+            }}]}));
+            let image = capture(&mut rt, &mut renderer);
+            for (x, rule) in [(1,0), (5,64), (9,128), (13,255)] {
+                let mask = (phase - rule).clamp(0i32, 255) as u8;
+                for (y, alpha) in [(1,0u8), (5,40), (9,128), (13,255)] {
+                    let expected = if operation == "limit" { alpha.min(mask) } else { alpha.saturating_sub(mask) };
+                    assert_eq!(image.get_pixel(x,y).0, [expected, 0, 0, expected], "{operation} at phase {phase}");
+                }
+            }
+        }
+    }
+}
 fn capture(rt: &mut Runtime, r: &mut Renderer) -> image::RgbaImage {
     r.set_engine_frame(rt.host.engine.frame([16, 16]).unwrap())
         .unwrap();
@@ -92,6 +124,87 @@ fn bakes(r: &mut Renderer) -> u64 {
     r.profile_report().unwrap()["snapshot_rasterizations"]
         .as_u64()
         .unwrap()
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn timed_sprites_use_sampled_alpha_and_release_the_previous_generation() {
+    use crysirror_vfx::{screen::ScreenSpriteOptions, sprite_reveal::{RevealSprite, pack}};
+    let (dir, mut rt, mut renderer) = fixture();
+    let opts = ScreenSpriteOptions { canvas: [16, 16], anchor: [0.5, 0.5] };
+    let sprite = RevealSprite { position: [5., 4.], scale: [1.; 2], radians: 0.,
+        start_tick: 0, fade_ticks: 4 };
+    let sprites = [sprite, RevealSprite { position: [11., 8.], radians: std::f32::consts::FRAC_PI_2,
+        scale: [2., 1.], start_tick: 2, ..sprite }];
+    for color in [[220u8, 19, 52, 128], [28, 109, 231, 128]] {
+        let name = format!("reveal-{}.png", color[0]);
+        image::RgbaImage::from_pixel(4, 2, image::Rgba(color))
+            .save(dir.path().join("assets").join(&name)).unwrap();
+        for tick in [0, 2, 4, 6, 6] {
+            let frame = pack(&name, [4, 2], &opts, &sprites, tick).unwrap();
+            submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+                "id":1,"rect":[0,0,16,16],"paint":{"kind":"mesh","frame":frame},
+                "blend":{"stored_byte":{"mode":"alpha_over255"}}
+            }}]}));
+            renderer.set_engine_frame(rt.host.engine.frame([16, 16]).unwrap()).unwrap();
+            for clear in [[0u8; 4], [255; 4]] {
+                let image = renderer.capture(&rt.host.scene, &mut rt.assets, [16, 16], clear).unwrap();
+                for (index, x, y) in [(0, 4, 4), (1, 11, 10)] {
+                    let pixel = image.get_pixel(x, y).0;
+                    let alpha = (u32::from(sprites[index].opacity(tick)) * 128 + 127) / 255;
+                    let over = |src: u8, dst: u8| {
+                        ((u32::from(src) * alpha + u32::from(dst) * (255 - alpha) + 127) / 255) as u8
+                    };
+                    let expected = [over(color[0], clear[0]), over(color[1], clear[1]),
+                        over(color[2], clear[2]), over(255, clear[3])];
+                    assert!(pixel.iter().zip(expected).all(|(a,b)| a.abs_diff(b) <= 1),
+                        "tick {tick}, sprite {index}, clear {clear:?}: got {pixel:?}, expected {expected:?}");
+                }
+                assert_eq!(image.get_pixel(14, 8).0, clear);
+            }
+        }
+        submit(&mut rt, json!({"layers":[{"op":"remove","id":1}]}));
+        assert!(capture(&mut rt, &mut renderer).pixels().all(|p| p.0 == [0; 4]));
+    }
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn displaced_rows_sample_the_source_on_restart_and_leave_clipped_edges_clear() {
+    let (dir, mut rt, mut renderer) = fixture();
+    let offsets = [0, -2, -1, 0, 3, 3, -20, 20, -8, 4, -5, 2, -3, 1, 1, 0];
+    for generation in [0u8, 73] {
+        let name = format!("rows-{generation}.png");
+        let source = image::RgbaImage::from_fn(16, 16, |x, y| {
+            image::Rgba([generation + x as u8 * 8, 200 - y as u8 * 5, (x * y) as u8, 255])
+        });
+        source.save(dir.path().join("assets").join(&name)).unwrap();
+        let frame = crysirror_vfx::scanline_copy::pack_rows(&name, [16, 16], &offsets).unwrap();
+        submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+            "id":1,"rect":[0,0,16,16],"paint":{"kind":"mesh","frame":frame},
+            "blend":{"stored_byte":{"mode":"alpha_over255"}}
+        }}]}));
+        let result = capture(&mut rt, &mut renderer);
+        for (x, y, pixel) in result.enumerate_pixels() {
+            let sx = x as i32 - offsets[y as usize];
+            let expected = if (0..16).contains(&sx) {
+                source.get_pixel(sx as u32, y).0
+            } else {
+                [0; 4]
+            };
+            assert_eq!(pixel.0, expected, "generation {generation}, pixel {x},{y}");
+        }
+        // The logical canvas stays 16x16 when the presentation target doubles.
+        // Two whole clipped rows and the uncovered left of the +3 band must
+        // remain transparent away from the resampled band boundaries.
+        let scaled = renderer.capture_scaled(&rt.host.scene, &mut rt.assets, [16, 16], [0; 4], 2).unwrap();
+        assert_eq!(scaled.dimensions(), (32, 32));
+        assert_eq!(scaled.get_pixel(15, 13).0, [0; 4]);
+        assert_eq!(scaled.get_pixel(1, 9).0, [0; 4]);
+        assert_eq!(scaled.get_pixel(15, 9).0[3], 255);
+        submit(&mut rt, json!({"layers":[{"op":"remove","id":1}]}));
+        assert!(capture(&mut rt, &mut renderer).pixels().all(|p| p.0 == [0; 4]));
+    }
 }
 
 #[test]

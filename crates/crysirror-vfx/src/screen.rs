@@ -175,21 +175,13 @@ pub fn pack_screen_emitter(
                 && uv[1] < uv[3],
             "VFX screen source UV rectangle"
         );
-        let [width, height] = particle.size;
-        let left = -options.anchor[0] * width;
-        let top = -options.anchor[1] * height;
-        let (sin, cos) = particle.rotation.sin_cos();
-        let positions = [
-            [left, top],
-            [left + width, top],
-            [left, top + height],
-            [left + width, top + height],
-        ]
+        let positions = sprite_corners([particle.position[0], particle.position[1]],
+            particle.size, options.anchor, particle.rotation)
         .into_iter()
         .map(|[x, y]| {
             let p = matrix.transform_point3(Vec3::new(
-                particle.position[0] + cos * x - sin * y,
-                particle.position[1] + sin * x + cos * y,
+                x,
+                y,
                 particle.position[2],
             ));
             [p.x, p.y]
@@ -223,6 +215,15 @@ pub fn pack_screen_emitter(
     }
     output.validate()?;
     Ok(output)
+}
+
+pub(crate) fn sprite_corners(position: [f32; 2], size: [f32; 2], anchor: [f32; 2], radians: f32) -> [[f32; 2]; 4] {
+    let [width, height] = size;
+    let left = -anchor[0] * width;
+    let top = -anchor[1] * height;
+    let (sin, cos) = radians.sin_cos();
+    [[left, top], [left + width, top], [left, top + height], [left + width, top + height]]
+        .map(|[x, y]| [position[0] + cos * x - sin * y, position[1] + sin * x + cos * y])
 }
 #[cfg(test)]
 mod tests {
