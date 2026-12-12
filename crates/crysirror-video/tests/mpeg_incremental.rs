@@ -44,6 +44,78 @@ fn oracle_video(bytes: &[u8], limit: usize) -> Vec<VideoFrame> {
 fn fixture() -> Vec<u8> {
     include_bytes!("fixtures/red_blue.mpg").to_vec()
 }
+
+#[test]
+fn one_timestamped_pes_with_twenty_pictures_advances_from_its_nonzero_origin() {
+    // The 25 Hz synthetic fixture has a single video PES with PTS 48600.
+    // Check the actual 90 kHz clock independently of the reference helper.
+    let mut pts = Vec::new();
+    mpeg::decode_video(
+        Cursor::new(fixture()),
+        || false,
+        |frame| {
+            pts.push(frame.pts_ms);
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(pts, (0..20).map(|i| 540 + 40 * i).collect::<Vec<_>>());
+}
+
+#[test]
+fn split_picture_prefixes_and_reordered_b_frames_consume_each_pes_timestamp_once() {
+    // Synthetic MPEG-1 sequence (16x16, 30 Hz). Only the sequence and
+    // picture headers are needed for the decoder's timestamp queue.
+    let sequence = b"\0\0\x01\xb3\x01\0\x10\x15\xff\xff\xe0\x18";
+    let picture = |index: u64, kind: u64| {
+        let mut header = vec![0, 0, 1, 0];
+        let code = match kind {
+            2 => 1 << 7,
+            3 => (1 << 7) | (1 << 3),
+            _ => 0,
+        };
+        let bits = (index << 30) | (kind << 27) | (0xffff << 11) | code;
+        header.extend_from_slice(&bits.to_be_bytes()[3..]);
+        header
+    };
+    let end = b"\0\0\x01\xb7\0\0\x01\xb7";
+    let i = picture(0, 1);
+    let p = picture(3, 2);
+    let bs = [picture(1, 3), picture(2, 3)].concat();
+    for split in 1..=i.len() {
+        let mut decoder = na_mpeg2_decoder::Decoder::new();
+        let mut frames = Vec::new();
+        // The second timestamp belongs to P even if part of I is still
+        // buffered. The second B has no PTS and follows the first B in
+        // display order. Deliberately nonuniform explicit times must survive.
+        for (data, pts) in [
+            ([sequence.as_slice(), &i[..split]].concat(), Some(10_000)),
+            ([&i[split..], p.as_slice()].concat(), Some(90_000)),
+            (bs.clone(), Some(20_000)),
+            (end.to_vec(), None),
+        ] {
+            frames.extend(decoder.decode_shared(&data, pts).unwrap());
+        }
+        frames.extend(decoder.flush_shared().unwrap());
+        assert_eq!(
+            frames.iter().map(|f| f.pts_90k).collect::<Vec<_>>(),
+            [Some(10_000), Some(20_000), Some(23_000), Some(90_000)],
+            "split {split}"
+        );
+    }
+    // A later timestamp cannot be assigned retroactively to an open picture.
+    let mut decoder = na_mpeg2_decoder::Decoder::new();
+    let first = [sequence.as_slice(), &i, b"\0\0\x01\xb2"].concat();
+    let second = [p.as_slice(), end.as_slice()].concat();
+    let mut frames = decoder.decode_shared(&first, None).unwrap();
+    frames.extend(decoder.decode_shared(&second, Some(45_000)).unwrap());
+    frames.extend(decoder.flush_shared().unwrap());
+    assert_eq!(
+        frames.iter().map(|f| f.pts_90k).collect::<Vec<_>>(),
+        [None, Some(45_000)]
+    );
+}
+
 #[test]
 fn streaming_video_matches_original_pts_and_pixels_including_delayed_flush() {
     let bytes = fixture();
