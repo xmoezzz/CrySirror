@@ -32,7 +32,11 @@ impl FrameClock {
         &self, now: Instant, remaining_ms: u64, opening: Option<Range<Instant>>,
     ) -> Duration {
         let elapsed = self.active_elapsed(now, opening).min(SIMULATION_STEP_LIMIT);
-        Duration::from_millis(remaining_ms).saturating_sub(elapsed + self.simulation_remainder)
+        // The logical clock advances only when the host admits a step. A
+        // deadline beyond one capped step still needs intermediate ticks.
+        Duration::from_millis(remaining_ms)
+            .min(SIMULATION_STEP_LIMIT)
+            .saturating_sub(elapsed + self.simulation_remainder)
     }
 
     pub(super) fn finish_active_interval(&mut self, now: Instant, opening: Option<Range<Instant>>) {
@@ -164,5 +168,24 @@ mod tests {
             (11, Some(119))
         );
         assert_eq!(clock.sample(at(195), true, Some(setup)), (16, None));
+    }
+
+    #[test]
+    fn distant_tasks_admit_capped_steps_until_the_deadline() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = FrameClock::new(start, 0);
+        let opening = Some(at(10)..at(70));
+        assert_eq!(
+            clock.until_next_tick(at(309), 600, opening.clone()),
+            Duration::from_millis(1)
+        );
+        assert!(clock.until_next_tick(at(310), 600, opening.clone()).is_zero());
+        assert_eq!(clock.sample(at(310), false, opening), (250, Some(250)));
+        assert!(clock.until_next_tick(at(560), 350, None).is_zero());
+        assert_eq!(clock.sample(at(560), false, None), (250, Some(500)));
+        assert_eq!(clock.until_next_tick(at(659), 100, None), Duration::from_millis(1));
+        assert!(clock.until_next_tick(at(660), 100, None).is_zero());
+        assert_eq!(clock.sample(at(660), false, None), (100, Some(600)));
     }
 }
