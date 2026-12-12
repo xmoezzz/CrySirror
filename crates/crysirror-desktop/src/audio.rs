@@ -68,6 +68,17 @@ impl Audio {
             false
         }
     }
+    pub fn device_opening_interval(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<std::ops::Range<std::time::Instant>> {
+        #[cfg(feature = "audio")]
+        if !self.muted && self.capture.is_none() {
+            return self.mixer_output.opening_interval(now);
+        }
+        let _ = now;
+        None
+    }
     pub fn poll_device(&self) -> Result<()> {
         if self.capture.is_some() {
             return Ok(());

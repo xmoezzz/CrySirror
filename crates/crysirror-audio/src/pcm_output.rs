@@ -9,11 +9,11 @@ use serde::Serialize;
 use std::{
     fmt::{self, Write},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 pub const OUTPUT_RATE: u32 = 48_000;
 // Mobile session ticks are bursty; retain two seconds of output to reduce callback underruns.
@@ -116,6 +116,8 @@ struct Shared {
     close_requested: AtomicBool,
     failed: AtomicBool,
     phase: AtomicU8,
+    opening_started: OnceLock<Instant>,
+    opening_finished: OnceLock<Instant>,
     closed: AtomicBool,
     dropped: AtomicU64,
     discarded: AtomicU64,
@@ -135,6 +137,8 @@ impl Shared {
             close_requested: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             phase: AtomicU8::new(0),
+            opening_started: OnceLock::new(),
+            opening_finished: OnceLock::new(),
             closed: AtomicBool::new(false),
             dropped: AtomicU64::new(0),
             discarded: AtomicU64::new(0),
@@ -185,6 +189,7 @@ impl Shared {
         }
     }
     fn fail(&self, error: String) {
+        self.opening_finished.get_or_init(Instant::now);
         *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
         self.failed.store(true, Ordering::Release);
         self.phase.store(5, Ordering::Release);
@@ -423,6 +428,7 @@ fn worker(backend: Arc<dyn OutputBackend>, shared: Arc<Shared>) {
         if !shared.close_requested.load(Ordering::Acquire) && !shared.failed.load(Ordering::Acquire)
         {
             *shared.format.lock().unwrap_or_else(|e| e.into_inner()) = Some(output.format.clone());
+            shared.opening_finished.get_or_init(Instant::now);
             shared.phase.store(2, Ordering::Release);
         }
         while !shared.close_requested.load(Ordering::Acquire)
@@ -489,6 +495,14 @@ impl PcmOutput {
     pub fn status(&self) -> OutputStatus {
         self.shared.status()
     }
+    /// Monotonic setup interval for this session's lazy device open, clipped to
+    /// the host observation. A completed interval remains observable even if
+    /// the host never polled while the worker was opening the device.
+    pub fn opening_interval(&self, now: Instant) -> Option<std::ops::Range<Instant>> {
+        let start = *self.shared.opening_started.get()?;
+        let end = self.shared.opening_finished.get().copied().unwrap_or(now);
+        Some(start..end.min(now))
+    }
     /// Fatal device failures remain visible even on empty/silent host frames.
     pub fn poll(&self) -> Result<OutputStatus> {
         let status = self.status();
@@ -524,6 +538,7 @@ impl PcmOutput {
         if self.worker.is_none() {
             let shared = self.shared.clone();
             let backend = self.backend.clone();
+            self.shared.opening_started.get_or_init(Instant::now);
             self.shared.phase.store(1, Ordering::Release);
             match thread::Builder::new()
                 .name("crysirror-audio-device".into())
@@ -552,6 +567,7 @@ impl PcmOutput {
     /// Nonblocking cancellation. closed becomes true after actual worker resource
     /// destruction. A platform open call can only cancel after returning.
     pub fn begin_close(&mut self) -> OutputWatch {
+        self.shared.opening_finished.get_or_init(Instant::now);
         self.shared.close_requested.store(true, Ordering::Release);
         self.shared.reset();
         if !self.shared.failed.load(Ordering::Acquire)

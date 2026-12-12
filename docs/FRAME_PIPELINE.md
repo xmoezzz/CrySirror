@@ -4,6 +4,21 @@
 budgets, offline fences and remaining synchronous work. Imported models use
 ordinary CrySirror World/resource/render APIs.
 
+## Presentation time
+
+Native visuals can read `HostServices::presentation_time_ms()`. The default is
+the logical VM clock. On the live desktop the presenter publishes active elapsed
+milliseconds before admitting each new frame. Simulation still advances by at
+most 250 ms per frame. A pending frame keeps its presentation sample across
+polls. Fixed-step and headless runs use logical time.
+
+Desktop closes the current simulation sample on resize. It retains elapsed
+presentation time while the window is active, and reanchors on resuming from
+minimize, lifecycle suspend or audio-device reopening to exclude inactive time.
+The published time is transient. A successful framework restore returns to the
+restored logical clock. A long interval during active playback is accounted for
+in full.
+
 ## Resources
 
 The examples use Khronos [DamagedHelmet](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet)

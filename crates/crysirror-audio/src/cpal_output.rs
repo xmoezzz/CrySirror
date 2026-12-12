@@ -17,10 +17,20 @@ struct Stream {
     _stream: cpal::Stream,
 }
 impl OutputStream for Stream {}
+fn preferred_format(config: &SupportedStreamConfig) -> bool {
+    config.channels() == 2 && config.sample_rate() == SampleRate(OUTPUT_RATE)
+        && config.sample_format() == SampleFormat::F32
+}
+
 fn config(device: &cpal::Device) -> Result<SupportedStreamConfig> {
     let default = device
         .default_output_config()
         .context("default output configuration")?;
+    // The default configuration is already supported. On WASAPI a full format
+    // enumeration may take hundreds of milliseconds before the first packet.
+    if preferred_format(&default) {
+        return Ok(default);
+    }
     // Prefer native stereo 48k; retain the device default when that is unavailable.
     if let Ok(configs) = device.supported_output_configs() {
         let mut choices = configs
@@ -101,6 +111,16 @@ impl OutputBackend for CpalBackend {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_highest_ranked_default_skips_enumeration() {
+        use super::*;
+        let config = |channels, rate, format| SupportedStreamConfig::new(
+            channels, SampleRate(rate), cpal::SupportedBufferSize::Unknown, format);
+        assert!(preferred_format(&config(2, 48_000, SampleFormat::F32)));
+        assert!(!preferred_format(&config(2, 48_000, SampleFormat::I16)));
+        assert!(!preferred_format(&config(1, 48_000, SampleFormat::F32)));
+        assert!(!preferred_format(&config(2, 44_100, SampleFormat::F32)));
+    }
     #[test]
     fn device_integer_conversion_retains_silence_and_full_scale_without_io() {
         assert_eq!(<i16 as cpal::Sample>::from_sample(0f32), 0);

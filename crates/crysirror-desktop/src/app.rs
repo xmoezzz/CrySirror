@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #[cfg(feature = "embedded-host")]
 pub mod embedded;
+mod frame_clock;
+use frame_clock::FrameClock;
 pub(crate) use crysirror_launch::core::{Core, load_fonts, materialize_canvases, settle_vm_preparations};
 use crate::audio::Audio;
 use anyhow::{Context, Result, bail, ensure};
@@ -214,6 +216,7 @@ struct WindowState {
     renderer: Renderer,
     config: wgpu::SurfaceConfiguration,
     minimized: bool,
+    repaint: bool,
     window_policy: Option<(bool, bool)>,
     applied_fullscreen_request: Option<(u32, bool)>,
     fps_sample: (Instant, u32),
@@ -233,8 +236,7 @@ pub struct App {
     focused: bool,
     ime_composing: bool,
     text_input: crate::text_input::Presenter,
-    last_tick: Instant,
-    remainder: Duration,
+    frame_clock: FrameClock,
     presented: u64,
     replay_tick: u32,
     error: Option<anyhow::Error>,
@@ -408,7 +410,7 @@ fn capture_ready_with_renderer(
     Ok(stats)
 }
 impl App {
-    pub fn run(core: Core, options: RunOptions) -> Result<()> {
+    pub fn run(mut core: Core, options: RunOptions) -> Result<()> {
         let audio = Audio::new(options.muted);
         #[cfg(feature = "gamepad")]
         let gamepad = match crate::gamepad::Backend::new() {
@@ -435,6 +437,10 @@ impl App {
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let event_loop = EventLoop::new()?;
+        if options.frames.is_none() {
+            core.rt().enable_task_driven_presentation();
+        }
+        let frame_clock = FrameClock::new(Instant::now(), core.rt().now_ms());
         let mut app = Self {
             core,
             options,
@@ -451,8 +457,7 @@ impl App {
             focused: true,
             ime_composing: false,
             text_input: Default::default(),
-            last_tick: Instant::now(),
-            remainder: Duration::ZERO,
+            frame_clock,
             presented: 0,
             replay_tick: 0,
             native_menu: None,
@@ -660,13 +665,13 @@ impl App {
             renderer,
             config,
             minimized: false,
+            repaint: true,
             fps_sample: (Instant::now(), 0),
             window_policy: None,
             applied_fullscreen_request: None,
         });
         self.core.rt().host.note_pointer_activity()?;
-        self.last_tick = Instant::now();
-        self.remainder = Duration::ZERO;
+        self.frame_clock.reanchor(Instant::now());
         self.audio.resume()?;
         Ok(())
     }
@@ -695,9 +700,9 @@ impl App {
         let dir = cap_dir(&self.options.state_dir)?;
         let bytes = vfs::read_limited(&dir, "quick.save").map_err(|e| anyhow::anyhow!("{e}"))?;
         self.core.rt().restore(&bytes)?;
+        if let Some(w) = &mut self.window { w.repaint = true; }
         self.input.buttons_pressed = 0;
-        self.last_tick = Instant::now();
-        self.remainder = Duration::ZERO;
+        self.frame_clock = FrameClock::new(Instant::now(), self.core.rt().now_ms());
         log::info!("restored quick.save; audio restarts at sample zero");
         Ok(())
     }
@@ -712,28 +717,16 @@ impl App {
         }
         self.audio.poll_device()?;
         if self.audio.device_opening() {
-            self.last_tick = Instant::now();
-            self.remainder = Duration::ZERO;
             w.window.request_redraw();
             return Ok(());
         }
         if !self.core.frame_pending(&self.audio) {
             let now = Instant::now();
-            let delta = now
-                .duration_since(self.last_tick)
-                .min(Duration::from_millis(250))
-                + self.remainder;
-            self.last_tick = now;
-            let ms = if self.options.frames.is_some() {
-                16
-            } else {
-                delta.as_millis() as u64
-            };
-            self.remainder = if self.options.frames.is_some() {
-                Duration::ZERO
-            } else {
-                delta - Duration::from_millis(ms)
-            };
+            let (ms, presentation_ms) = self.frame_clock.sample(
+                now,
+                self.options.frames.is_some(),
+                self.audio.device_opening_interval(now),
+            );
             if let Some(menu) = &mut self.native_menu {
                 let selection = menu.drain(&mut self.core.rt().host.engine.ui)?;
                 #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
@@ -793,6 +786,7 @@ impl App {
                 sources=replay.sources_at(self.replay_tick,frame_input);
             }
             self.core.rt().host.publish_input_sources(sources)?;
+            self.core.rt().host.presentation_clock_ms = presentation_ms;
             self.core.begin_tick(
                 &mut self.audio,
                 if self.presented == 0 { 0 } else { ms },
@@ -927,15 +921,20 @@ impl App {
         };
         w.renderer.set_profiler(rt.profiler.clone(), snapshot.frame);
         let acquire_span = profiler.span(profiler.frame(), "desktop.acquire");
+        if !w.repaint && rt.frame_schedule().is_some_and(|hint| !hint.redraw) {
+            return Ok(());
+        }
         let (frame, reconfigure) = match w.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Lost => {
+                w.repaint = true;
                 w.surface = self.instance.create_surface(w.window.clone())?;
                 w.surface.configure(&w.renderer.gpu.device, &w.config);
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
+                w.repaint = true;
                 w.surface.configure(&w.renderer.gpu.device, &w.config);
                 return Ok(());
             }
@@ -978,6 +977,7 @@ impl App {
         {
             let _present_span = profiler.span(profiler.frame(), "desktop.present");
             w.renderer.gpu.queue.present(frame);
+            w.repaint = false;
         }
         if reconfigure {
             w.surface.configure(&w.renderer.gpu.device, &w.config);
@@ -1017,6 +1017,12 @@ impl App {
             el.exit();
             return Ok(());
         }
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Occluded(false) | WindowEvent::Focused(true))
+            && let Some(window) = self.window.as_mut()
+        {
+            window.repaint = true;
+        }
         match event {
             // A running game may confirm or save first; it halts when done.
             WindowEvent::CloseRequested => {
@@ -1026,7 +1032,14 @@ impl App {
             }
             WindowEvent::RedrawRequested => self.redraw(el)?,
             WindowEvent::Resized(size) => {
+                let now = Instant::now();
                 if let Some(w) = self.window.as_mut() {
+                    if w.minimized {
+                        self.frame_clock.reanchor(now);
+                    } else {
+                        self.frame_clock
+                            .finish_active_interval(now, self.audio.device_opening_interval(now));
+                    }
                     w.minimized = size.width == 0 || size.height == 0;
                     if !w.minimized {
                         ensure!(
@@ -1046,8 +1059,6 @@ impl App {
                         );
                     }
                 }
-                self.last_tick = Instant::now();
-                self.remainder = Duration::ZERO;
             }
             WindowEvent::ThemeChanged(theme) => {
                 crysirror_scene::ui::theme::set_dark(theme == winit::window::Theme::Dark);
@@ -1321,6 +1332,11 @@ impl ApplicationHandler for App {
         }
     }
     fn suspended(&mut self, el: &ActiveEventLoop) {
+        if self.window.as_ref().is_some_and(|w| !w.minimized) {
+            let now = Instant::now();
+            self.frame_clock
+                .finish_active_interval(now, self.audio.device_opening_interval(now));
+        }
         self.core.rt().host.text_input.set_presenter_available(false);
         self.text_input.reset();
         self.window = None;
@@ -1385,6 +1401,22 @@ impl ApplicationHandler for App {
         }
         if let Err(error) = self.audio.poll_device() {
             self.fail(el, error);
+            return;
+        }
+        let now = Instant::now();
+        let can_wait = self.window.as_ref().is_some_and(|w| !w.minimized && !w.repaint)
+            && !self.core.frame_pending(&self.audio) && !self.audio.device_opening();
+        if can_wait && let Some(remaining) = {
+            let rt = self.core.rt();
+            rt.frame_schedule().map(|s| s.next_tick_ms.saturating_sub(rt.now_ms()))
+        } {
+            let wait = self.frame_clock.until_next_tick(now, remaining, self.audio.device_opening_interval(now));
+            // Native application tasks share a millisecond poll loop. Only a
+            // due task, an invalidated window or unfinished host work needs a redraw.
+            el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(1)));
+            if wait.is_zero() && let Some(w) = &self.window {
+                w.window.request_redraw();
+            }
             return;
         }
         el.set_control_flow(ControlFlow::WaitUntil(
@@ -1642,9 +1674,13 @@ mod audio_frame_tests {
         let mut audio = Audio::with_output(output);
         let (_dir, rt) = runtime();
         let mut core = Core::Plain(rt);
+        assert!(audio.device_opening_interval(Instant::now()).is_none());
         audio.sync_mixed(&[[0.25; 2]], false, 0).unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(audio.device_opening());
+        let observed = Instant::now();
+        let pending = audio.device_opening_interval(observed).unwrap();
+        assert_eq!(pending.end, observed);
         assert!(
             core.begin_tick(&mut audio, 10, InputFrame::default())
                 .is_err()
@@ -1657,6 +1693,15 @@ mod audio_frame_tests {
             std::thread::yield_now();
         }
         audio.poll_device().unwrap();
+        let completed = audio.device_opening_interval(Instant::now()).unwrap();
+        assert_eq!(completed.start, pending.start);
+        assert!(completed.end >= observed);
+        let after = completed.end + Duration::from_millis(10);
+        let mut clock = FrameClock::new(completed.start, 0);
+        assert_eq!(
+            clock.sample(after, false, audio.device_opening_interval(after)),
+            (10, Some(10))
+        );
         core.begin_tick(&mut audio, 10, InputFrame::default())
             .unwrap();
         while !core.poll_tick(&mut audio).unwrap() {

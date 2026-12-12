@@ -63,7 +63,7 @@ pub use keys::{KeyMaterial, KeyProvider, MemoryKeyProvider};
 pub use lzss::{lzss_decompress, LzssMode, LzssParams};
 pub use registry::{ArchiveMount, FormatRegistry, Probe};
 pub use transforms::{ByteTransform, TransformRegistry, TransformSpec};
-pub use wave::{WaveLoop, WaveSpec};
+pub use wave::{wave_forward_loop, WaveLoop, WaveSpec};
 
 use anyhow::Result;
 use crysirror_core::service::AssetReader;

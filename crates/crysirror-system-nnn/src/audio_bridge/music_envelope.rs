@@ -89,6 +89,7 @@ impl AudioBridge {
             interval_ms: 100,
             steps: fade.ticks_100ms,
             start_db100: fade.target_percent * 100 - 10000,
+            increment_db100: None,
             end_db100: -10000,
             elapsed_steps: initial.min(fade.ticks_100ms),
             phase_ms: phase(host, self.client, channel, current)?,

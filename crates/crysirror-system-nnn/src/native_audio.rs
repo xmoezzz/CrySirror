@@ -674,6 +674,7 @@ impl NativeAudioPlan {
                         interval_ms: 100,
                         steps: fade.ticks_100ms,
                         start_db100: -10000,
+                        increment_db100: None,
                         end_db100: fade.target_percent * 100 - 10000,
                         elapsed_steps: 0,
                         phase_ms: 0,
