@@ -68,12 +68,22 @@ pub(crate) struct Module {
     labels: Vec<u32>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ChoiceIndex {
+    AfterMarker,
+    PrimaryLabel,
+}
+
 impl Module {
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
 
     pub(crate) fn parse(name: &str, bytes: Vec<u8>) -> Result<Self> {
+        Self::checked(name, bytes, ChoiceIndex::AfterMarker)
+    }
+
+    pub(crate) fn checked(name: &str, bytes: Vec<u8>, index: ChoiceIndex) -> Result<Self> {
         ensure!(
             bytes.len() <= 2 << 20,
             "{name}: module exceeds profile limit"
@@ -99,7 +109,7 @@ impl Module {
             let op = cursor[0];
             ensure!(
                 matches!(op, 0x00..=0x06 | 0x0a..=0x11 | 0x14..=0x1c |
-                0x32..=0x38 | 0x3a..=0x43),
+                0x32..=0x43),
                 "{name}:{pc:#x}: unsupported MES opcode {op:#04x}"
             );
             let ins = instruction(code, pc, &mut cursor)
@@ -109,7 +119,16 @@ impl Module {
                 0x14..=0x16 | 0x1b => targets.push((pc, ins.op, ins.integer)),
                 0x1a => {
                     let id = ins.integer as usize;
-                    ensure!(secondary.get(id) == Some(&((code.len() - cursor.len()) as u32)),
+                    // 1a identifies a choice, it does not branch. Some compilers
+                    // fill this index from the primary table instead of PC+5.
+                    let target = match index {
+                        ChoiceIndex::AfterMarker => (code.len() - cursor.len()) as u32,
+                        ChoiceIndex::PrimaryLabel => {
+                            ensure!(cursor.first() == Some(&0x19), "{name}:{pc:#x}: expected label after choice");
+                            *labels.get(id).context("choice primary label outside table")?
+                        }
+                    };
+                    ensure!(secondary.get(id) == Some(&target) && !seen_secondary[id],
                         "{name}:{pc:#x}: choice label does not match header");
                     seen_secondary[id] = true;
                 }
@@ -177,6 +196,42 @@ mod tests {
 
     fn script(body: &[u8]) -> Vec<u8> {
         [vec![0; 8], body.to_vec()].concat()
+    }
+
+    #[test]
+    #[ignore = "requires external unpacked Fuyukuru modules"]
+    fn installed_indexed_modules() -> Result<()> {
+        let mut checked = 0;
+        for entry in std::fs::read_dir(std::env::var("FUYUKURU_SCRIPTS")?)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_ascii_uppercase();
+            if name == "_SAMPLE.MES" || !name.ends_with(".MES") && !name.ends_with(".LIB") { continue; }
+            let m = Module::checked(&name, std::fs::read(entry.path())?, ChoiceIndex::PrimaryLabel)?;
+            if name == "LIBLARY.LIB" { machine::Library::load(m)?; }
+            checked += 1;
+        }
+        assert_eq!(checked, 58);
+        Ok(())
+    }
+
+    #[test]
+    fn secondary_indices_have_one_verified_layout_per_profile() {
+        let mut fixture = vec![2,0,0,0, 1,0,0,0, 0,0,0,0, 10,0,0,0, 0,0,0,0,
+                               0x19,0,0,0,0, 0x1a,0,0,0,0, 0x19,0,0,0,1, 0];
+        let indexed = |b| Module::checked("test", b, ChoiceIndex::PrimaryLabel);
+        assert!(indexed(fixture.clone()).is_ok());
+        assert!(Module::parse("test", fixture.clone()).is_err());
+        fixture[16] = 10;
+        assert!(Module::parse("test", fixture.clone()).is_ok());
+        assert!(indexed(fixture.clone()).is_err());
+        for bad in [1, 5, 11, 255] {
+            fixture[16] = bad;
+            assert!(indexed(fixture.clone()).is_err());
+            assert!(Module::parse("test", fixture.clone()).is_err());
+        }
+        fixture[16] = 0;
+        fixture[29] = 2;
+        assert!(indexed(fixture).is_err());
     }
 
     #[test]

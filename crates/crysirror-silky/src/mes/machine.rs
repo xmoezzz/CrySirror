@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 const MAX_STACK: usize = 256;
 const MAX_DEPTH: usize = 32;
 const MAX_SLOT: usize = 16_384;
+const EXTENDED_LIMIT: usize = 65_536;
 const MAX_STRING: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +193,8 @@ pub(crate) struct Machine {
     pub(crate) pc: usize,
     pub(crate) label: Option<i32>,
     pub(crate) vars: Variables,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) random_seed: Option<u32>,
     stack: Vec<Value>,
     frames: Vec<Frame>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -243,6 +246,7 @@ impl Machine {
             pc,
             label: None,
             vars: Variables::default(),
+            random_seed: None,
             stack: Vec::new(),
             frames: Vec::new(),
             pending: None,
@@ -361,8 +365,8 @@ impl Machine {
                     .bytes
                     .keys()
                     .chain(self.vars.words.keys())
-                    .chain(self.vars.extended_bytes.keys())
                     .all(|&i| i < MAX_SLOT)
+                && self.vars.extended_bytes.keys().all(|&i| i < EXTENDED_LIMIT)
                 && self
                     .vars
                     .values
@@ -694,7 +698,13 @@ impl Machine {
                 }));
             }
             0x0c..=0x11 => {
-                let i = self.index()?;
+                let i = if ins.op == 0x11 {
+                    let slot = usize::try_from(self.pop()?.number()?)?;
+                    ensure!(slot < EXTENDED_LIMIT, "extended slot exceeds limit");
+                    slot
+                } else {
+                    self.index()?
+                };
                 let val = self.pop()?;
                 match ins.op {
                     0x0c => {
@@ -768,6 +778,14 @@ impl Machine {
             }
             0x32 => self.push(Value::Int(ins.integer))?,
             0x33 => self.push(Value::Bytes(ins.string.to_vec()))?,
+            0x39 => {
+                // Unsigned DIV of the first tempered word of a fresh MT.
+                let bound = self.pop()?.number()? as u32;
+                ensure!(bound != 0, "zero MES random bound");
+                let seed = self.random_seed.context("missing MES session seed")?;
+                let word = crysirror_core::random::Mt19937::new(seed).next_u32();
+                self.push(Value::Int((word % bound) as i32))?;
+            }
             0x34..=0x38 | 0x3a..=0x43 => {
                 let right = self.pop()?;
                 let left = self.pop()?;

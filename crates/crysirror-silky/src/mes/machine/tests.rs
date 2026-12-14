@@ -47,6 +47,27 @@ fn nested_calls_resume_the_inner_wait_then_restore_both_callers() -> Result<()> 
 }
 
 #[test]
+fn random_bound_is_a_single_stack_operand_without_an_immediate() {
+    let mut body = vec![];
+    op(&mut body, &[42, 9], 0x39);
+    body.push(0);
+    let script = module(body);
+    assert_eq!(script.fetch(10).unwrap().1, 11);
+    let mut vm = Machine::new(0);
+    vm.random_seed = Some(5489);
+    assert_eq!(vm.run(&script, &empty_lib(), &mut 4).unwrap(), Event::End);
+    assert_eq!(vm.arguments(), &[Value::Int(42), Value::Int((3499211612u32 % 9) as i32)]);
+    for args in [vec![], vec![0]] {
+        let mut code = vec![];
+        op(&mut code, &args, 0x39);
+        code.push(0);
+        let mut vm = Machine::new(0);
+        vm.random_seed = Some(5489);
+        assert!(vm.run(&module(code), &empty_lib(), &mut 4).is_err());
+    }
+}
+
+#[test]
 fn scenario_transfer_enters_the_new_code_and_preserves_global_state() {
     let mut old = Vec::new();
     op(&mut old, &[4, 104], 0x0c);
