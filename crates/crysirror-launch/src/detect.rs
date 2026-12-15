@@ -621,7 +621,14 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&st
     // Profiles in order of evidence; the first that opens data.xp3 and
     // finds its startup wins.
     let mut tried = Vec::new();
-    let mut candidates = vec![Protection::ArchiveFilter];
+    let mut candidates = Vec::new();
+    if let Some(profile) = find(names, "crysirror-nana.local.json") {
+        let setup_file = exe.rsplit_once('.')
+            .and_then(|(stem, _)| find(names, &format!("{stem}.key")))
+            .filter(|name| dir.join(name).is_file()).cloned();
+        candidates.push(Protection::Nana { profile: profile.clone(), setup_file });
+    }
+    candidates.push(Protection::ArchiveFilter);
     if !tpm.is_empty() {
         candidates.push(Protection::AdlerXor {
             modules: tpm.clone(),
@@ -809,6 +816,7 @@ mod krkr_probe {
     pub enum Protection {
         ArchiveFilter,
         Hxv4,
+        Nana { profile: String, setup_file: Option<String> },
         Cxdec { modules: Vec<String>, setup: bool },
         AdlerXor { modules: Vec<String> },
         HashFoldXor { key_bias: Option<u8>, zero_key: Option<u8> },
@@ -819,6 +827,7 @@ mod krkr_probe {
             match self {
                 Self::ArchiveFilter => "archive-authenticated XP3 filter",
                 Self::Hxv4 => "HXV4",
+                Self::Nana { .. } => "Nana (local dls profile)",
                 Self::HashFoldXor { .. } => "checksum-authenticated folded Adler XOR",
                 Self::AdlerXor { .. } => "rotating Adler XOR",
                 Self::Cxdec { modules, setup: false } if modules.len() > 1 => "CXDEC (combined modules)",
@@ -851,6 +860,11 @@ mod krkr_probe {
                 let startup = opened.find("startup.tjs").context("missing KiriKiri startup script")?;
                 opened.archive.open(startup, &opened.context)?;
                 return Ok(self.clone());
+            }
+
+            if matches!(self, Self::Nana { setup_file: Some(_), .. }) {
+                ensure!(opened.find("__cxdec/protection.json").is_some(),
+                    "Nana startup input has no matching archive bootstrap");
             }
             if let Self::Cxdec{modules,setup:true}=self {
                 // The format publishes a bootstrap only for setupArchiveData
@@ -888,6 +902,11 @@ mod krkr_probe {
                 } => json!({"cxdec_modules": modules,
                     "cxdec_bootstrap_profile": "__cxdec/protection.json"}),
                 Self::Cxdec { modules, .. } => json!({"cxdec_modules": modules}),
+                Self::Nana { profile, setup_file: Some(setup_file) } => json!({
+                    "cxdec_nana_profile": profile, "cxdec_nana_setup_file": setup_file,
+                    "cxdec_bootstrap_profile": "__cxdec/protection.json",
+                }),
+                Self::Nana { profile, setup_file: None } => json!({"cxdec_nana_profile": profile}),
                 Self::ArchiveFilter | Self::Plain => json!({}),
             }
         }
@@ -1149,7 +1168,7 @@ mod krkr_probe {
                 config["bootstrap_profile"] = "__bootstrap/protection.json".into();
                 config.as_object_mut().unwrap().remove("executable");
             }
-            Protection::Cxdec { setup: true, .. } => {
+            Protection::Cxdec { setup: true, .. } | Protection::Nana { setup_file: Some(_), .. } => {
                 config["startup"] = "startup.tjs".into();
                 config["bootstrap_profile"] = "__cxdec/protection.json".into();
             }
