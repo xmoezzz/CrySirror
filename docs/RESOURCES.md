@@ -44,6 +44,14 @@ native BGI decoding capabilities remain available through their existing APIs.
 
 The independently implemented `sony/psarc` reader mounts the plain PSARC 1.3 zlib profile with 64 KiB blocks. Uncharted 2 uses it for levels, actors, localization and audio. [Installed-data results and supported boundaries](validation/uncharted2.md)
 
+HXV4 verifies each protected stream before exposing it. A mounted catalog can
+reuse verified, uncompressed single-segment streams when the source promises
+immutable bytes and the caller has no extra transform pipeline. The catalog
+retains up to 128 lightweight stream handles, with no cached payload buffers.
+Fresh mounts start with an empty cache. Local Windows XP3 readers try a handle
+that allows file replacement while excluding in-place writes. A source without
+that guarantee, including ordinary remote readers, still verifies on open.
+
 Rust, JS/TS and inspection tools use the same `Resources` class:
 
 ```ts
