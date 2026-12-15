@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 use crate::{
-    assets::Assets,
+    assets::{Assets, ImageFacts, ImagePreparation, shares_image_preparation},
     model::{Action, ClientSpec, Project},
     script::ScriptVm,
     storage::RuntimeStorage,
@@ -155,6 +155,7 @@ pub struct SharedHost {
     image_dimensions: BTreeMap<(ClientId, String), ([u32; 2], bool)>,
     image_tasks: crysirror_tasks::TaskPool,
     image_memory: Arc<std::sync::atomic::AtomicUsize>,
+    image_preparation: ImagePreparation,
     pub(crate) pattern_owner: Arc<()>,
     pub(crate) scene_checkpoint_epochs: BTreeMap<ClientId, Arc<()>>,
     pub(crate) canvas_images: crate::canvas_images::Broker,
@@ -2156,9 +2157,12 @@ impl HostServices for SharedHost {
             decoders: self.decoders.clone(),
             sizes: std::sync::Mutex::new(BTreeMap::new()),
             pending_metadata: std::sync::Mutex::new(None),
+            ui_metadata_job: std::sync::Mutex::new(None),
+            synchronous_image_facts: std::sync::Mutex::new(None),
             owner: client,
             tasks: self.image_tasks.clone(),
             memory: self.image_memory.clone(),
+            prepared: self.image_preparation.clone(),
         }))
     }
     fn text_measurement(
@@ -2711,7 +2715,8 @@ impl Runtime {
                 keyboard_locks: Default::default(),
                 mesh_frame_history: None,
                 image_tasks: assets.cpu_tasks(),
-                image_memory: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                image_memory: assets.image_memory(),
+                image_preparation: assets.image_preparation(),
                 pattern_owner: Arc::new(()),
                 scene_checkpoint_epochs: BTreeMap::new(),
                 canvas_images: crate::canvas_images::Broker::new(assets.store_id()),
@@ -3080,8 +3085,10 @@ impl Runtime {
                 continue;
             }
             let budget = s.vm.instruction_budget().clamp(1, 100_000);
-            s.yielded = core(s.vm.step(&mut self.host, input, budget))
-                .with_context(|| format!("VM {}", s.name))?;
+            s.yielded = self.profiler.scope(profile_frame, || {
+                core(s.vm.step(&mut self.host, input, budget))
+                    .with_context(|| format!("VM {}", s.name))
+            })?;
         }
         if let Some(size) = self.host.pending_canvas_size.take() {
             self.project.canvas = size;
@@ -4413,11 +4420,12 @@ struct SharedImageMetadata {
     memory: Arc<std::sync::atomic::AtomicUsize>,
     storage: Arc<dyn crysirror_core::service::ClientStorage>,
     decoders: crysirror_image::DecoderRegistry,
+    prepared: ImagePreparation,
     sizes: std::sync::Mutex<BTreeMap<String, ImageFacts>>,
     pending_metadata: std::sync::Mutex<Option<(String, crysirror_tasks::Task<ImageFacts>)>>,
+    ui_metadata_job: std::sync::Mutex<Option<crysirror_tasks::Task<Vec<(String, ImageFacts)>>>>,
+    synchronous_image_facts: std::sync::Mutex<Option<(u64, String, ImageFacts)>>,
 }
-type ImageFacts = ([u32; 2], bool, [u8; 32]);
-
 fn read_image_facts(
     asset: &str, storage: &dyn crysirror_core::service::ClientStorage,
     decoders: &crysirror_image::DecoderRegistry, cx: Option<&crysirror_resource::DecodeContext>,
@@ -4438,6 +4446,50 @@ fn read_image_facts(
     Ok(([image.width, image.height], image.rgba.chunks_exact(4).all(|p| p[3] == 255), *blake3::hash(&bytes).as_bytes()))
 }
 impl SharedImageMetadata {
+    fn publish_ui_metadata(&self) -> crysirror_core::Result<()> {
+        let ready = {
+            let mut slot = self.ui_metadata_job.lock().map_err(|_| Error::Io("UI metadata lock".into()))?;
+            let Some(job) = slot.as_mut() else { return Ok(()); };
+            match job.try_take() {
+                Ok(None) => return Ok(()),
+                result => {
+                    *slot = None;
+                    result.ok().flatten()
+                }
+            }
+        };
+        if let Some(ready) = ready {
+            let mut sizes = self.sizes.lock().map_err(|_| Error::Io("image metadata lock".into()))?;
+            for (name, facts) in ready {
+                if sizes.len() >= 4096 { break; }
+                sizes.entry(name).or_insert(facts);
+            }
+        }
+        Ok(())
+    }
+    fn shared_facts(&self, asset: &str) -> crysirror_core::Result<ImageFacts> {
+        match self.prepared.facts(self.owner, asset, &self.decoders, true) {
+            Ok(Some(facts)) => Ok(facts),
+            Ok(None) => Err(Error::Invalid("synchronous image metadata was not ready")),
+            Err(Error::Limit("shared image metadata preparation capacity")) => {
+                // Callbacks that cannot yield still need the original size
+                // lookup when the async asset queue is saturated.
+                let (revision, storage) = self.prepared.scoped_storage(self.owner).ok_or(Error::NotFound)?;
+                let mut cached = self.synchronous_image_facts.lock()
+                    .map_err(|_| Error::Io("image metadata lock".into()))?;
+                if let Some((saved, path, facts)) = &*cached {
+                    if *saved == revision && path == asset {
+                        return Ok(*facts);
+                    }
+                }
+                let facts = read_image_facts(asset, &*storage, &self.decoders, None, &self.memory)?;
+                *cached = Some((revision, asset.to_owned(), facts));
+                Ok(facts)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn cache_facts(&self, name: String, facts: ImageFacts) -> crysirror_core::Result<()> {
         let mut sizes = self.sizes.lock().map_err(|_| Error::Io("image metadata lock".into()))?;
         if sizes.len() >= 4096 { sizes.clear(); }
@@ -4572,6 +4624,9 @@ impl crysirror_core::service::ImageMetadata for SharedImageMetadata {
         )
     }
     fn fingerprint(&self, asset: &str) -> crysirror_core::Result<[u8; 32]> {
+        if shares_image_preparation(asset) {
+            return Ok(self.shared_facts(asset)?.2);
+        }
         self.size(asset)?;
         self.sizes
             .lock()
@@ -4594,10 +4649,14 @@ impl crysirror_core::service::ImageMetadata for SharedImageMetadata {
             self.decoders.clone(),
             self.tasks.clone(),
             self.memory.clone(),
+            Some(self.prepared.clone()),
         )
     }
 
     fn opaque(&self, asset: &str) -> crysirror_core::Result<bool> {
+        if shares_image_preparation(asset) {
+            return Ok(self.shared_facts(asset)?.1);
+        }
         self.size(asset)?;
         self.sizes
             .lock()
@@ -4607,6 +4666,10 @@ impl crysirror_core::service::ImageMetadata for SharedImageMetadata {
             .ok_or(Error::NotFound)
     }
     fn prepare_metadata(&self, asset: &str) -> crysirror_core::Result<bool> {
+        if shares_image_preparation(asset) {
+            return Ok(self.prepared.facts(self.owner, asset, &self.decoders, false)?.is_some());
+        }
+        self.publish_ui_metadata()?;
         if self.sizes.lock().map_err(|_| Error::Io("image metadata lock".into()))?.contains_key(asset) {
             return Ok(true);
         }
@@ -4640,7 +4703,46 @@ impl crysirror_core::service::ImageMetadata for SharedImageMetadata {
         *pending = Some((asset.to_owned(), job));
         Ok(false)
     }
+    fn prefetch_ui_metadata(&self, directories: &[&str]) {
+        const MAX_DIRECTORIES: usize = 64;
+        const MAX_IMAGES: usize = 256;
+        let Ok(mut slot) = self.ui_metadata_job.lock() else { return; };
+        if slot.is_some() || directories.is_empty() { return; }
+        let Ok(permit) = self.tasks.reserve() else { return; };
+        let mut pending: VecDeque<_> = directories.iter().take(MAX_DIRECTORIES)
+            .map(|dir| (*dir).to_owned()).collect();
+        let (storage, decoders, memory, owner) =
+            (self.storage.clone(), self.decoders.clone(), self.memory.clone(), self.owner);
+        *slot = permit.spawn(move |cancel| {
+            let cx = crysirror_resource::DecodeContext::new(owner).with_cancellation(cancel.clone());
+            let mut facts = Vec::new();
+            let mut visited = 0;
+            let mut images = 0;
+            while let Some(dir) = pending.pop_front() {
+                cancel.check()?;
+                visited += 1;
+                let Ok(children) = storage.list(crysirror_core::path::Mount::Asset, &dir) else { continue; };
+                for name in children {
+                    cancel.check()?;
+                    let path = format!("{dir}/{name}");
+                    if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("png")) {
+                        images += 1;
+                        if let Ok(item) = read_image_facts(&path, &*storage, &decoders, Some(&cx), &memory) {
+                            facts.push((path, item));
+                        }
+                        if images >= MAX_IMAGES { return Ok(facts); }
+                    } else if !name.contains('.') && visited + pending.len() < MAX_DIRECTORIES {
+                        pending.push_back(path);
+                    }
+                }
+            }
+            Ok(facts)
+        }).ok();
+    }
     fn size(&self, asset: &str) -> crysirror_core::Result<[u32; 2]> {
+        if shares_image_preparation(asset) {
+            return Ok(self.shared_facts(asset)?.0);
+        }
         if let Some(facts) = self.sizes.lock().map_err(|_| Error::Io("image metadata lock".into()))?.get(asset) {
             return Ok(facts.0);
         }

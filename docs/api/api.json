@@ -364,6 +364,11 @@
           "rust_type": "Option<LauncherOverlay>"
         },
         {
+          "doc": "Optional asset directory containing basename replacements from a local launcher.",
+          "name": "loose_override_directory",
+          "rust_type": "Option<String>"
+        },
+        {
           "doc": "Engine-published protected-bootstrap profile (`hxv4_bootstrap_profile` for `Plugins.linkZ`, or `cxdec_bootstrap_profile` for the startup `Storages.setupArchiveData` facade) the natives must match.",
           "name": "bootstrap_profile",
           "rust_type": "Option<String>"
@@ -377,6 +382,11 @@
           "doc": "User locale reported by getLangName.dll (`ja-JP`, `en-US`). Absent, the process locale environment is used, then `en-US`.",
           "name": "locale",
           "rust_type": "Option<String>"
+        },
+        {
+          "doc": "Local startup API profile selected for a matching installed edition.",
+          "name": "offline_steam_app_id",
+          "rust_type": "Option<u32>"
         }
       ]
     },
@@ -9108,7 +9118,7 @@
           "default": null,
           "doc": "HSL modulate: hue degrees, saturation/luminance percent (-100..100).",
           "name": "hsl_modulate",
-          "rust_type": "hue: i32, saturation: i32, luminance: i32"
+          "rust_type": "hue: i32, saturation: i32, luminance: i32, rect: Option<[u32; 4]>"
         },
         {
           "default": null,
@@ -27112,6 +27122,56 @@
       "used_by": "`LayerSpec.paint`"
     },
     {
+      "doc": "Edge at which the incoming image enters a scroll transition.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "left",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "top",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "right",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "bottom",
+          "rust_type": ""
+        }
+      ],
+      "name": "ScrollEdge",
+      "used_by": "Entering edge of a subtree scroll"
+    },
+    {
+      "doc": "Input that remains stationary as the other slides across it.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "outgoing",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "incoming",
+          "rust_type": ""
+        }
+      ],
+      "name": "ScrollInput",
+      "used_by": "Stationary input of a subtree scroll"
+    },
+    {
       "doc": "A scoped, renderer-owned transition between two isolated subtree inputs. Filters use encoded byte-domain pixels, edge replication and bounded radii. Variants are tagged by `\"kind\"`.",
       "fields": [
         {
@@ -27131,6 +27191,18 @@
           "doc": "Block/line displacement with channel splitting (KiriKiri GlitchEffect `glitch`/`fadeglitch`). Each frame regenerates its field from `seed + elapsed_ms`; inputs are recaptured every frame. A `fade` transition may use its destination as its own source.",
           "name": "glitch",
           "rust_type": "params: GlitchParams, mode: GlitchTransition, seed: u64"
+        },
+        {
+          "default": null,
+          "doc": "Slide two subtrees across a shared rectangle, copying one input per pixel.",
+          "name": "scroll",
+          "rust_type": "from: ScrollEdge, stationary: Option<ScrollInput>"
+        },
+        {
+          "default": null,
+          "doc": "Centered zoom of the old and new subtrees with a byte-domain dissolve.",
+          "name": "zoom_fade",
+          "rust_type": "outgoing_percent: u32, incoming_percent: u32"
         }
       ],
       "name": "SubtreeTransitionEffect",
@@ -31511,7 +31583,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "a1e992376e7f34ef",
+  "fingerprint": "786ffd20ba085ca9",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

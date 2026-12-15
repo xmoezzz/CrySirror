@@ -91,6 +91,7 @@ pub struct Storage {
     // Native TVPGetPlacedPath caches both hits and misses. This bounded index
     // is private to the mounted game and excludes saves and mutable aliases.
     archive_names: std::sync::Mutex<BTreeMap<String, Option<String>>>,
+    pub(crate) loose_override_directory: Option<String>,
     launcher_overlay: Option<MountedOverlay>,
     /// Registered compound media (`arc://`), owned by the shared resource service.
     pub compound: Option<(String, crysirror_resource::compound::CompoundStorage)>,
@@ -223,6 +224,7 @@ impl Storage {
             auto: Vec::new(),
             auto_routes: Default::default(),
             archive_names: Default::default(),
+            loose_override_directory: None,
             launcher_overlay: None,
             compound: None,
             hashed_root: None,
@@ -491,6 +493,9 @@ impl Storage {
     }
     /// Existence of exactly this storage name: no auto-path search.
     pub fn exists_exact(&self, name: &str) -> bool {
+        if self.loose_override(name, &[]).is_some() {
+            return true;
+        }
         let Ok(uri) = self.full_uri(name) else {
             return false;
         };
@@ -559,6 +564,7 @@ impl Storage {
             ensure!(rel?.is_empty() || full.ends_with('/'), "compound default directory");
         }
         self.current_uri = self.full_uri(name)?;
+        self.clear_archive_names();
         Ok(())
     }
     /// An archive auto path whose container file does not exist at all: the
@@ -589,10 +595,9 @@ impl Storage {
         let relative = if self.root.is_empty() || dir.is_empty() {
             format!("{}{}", self.root, dir)
         } else { format!("{}/{dir}", self.root) };
-        let probe_loose = self.compound.is_none() || (!self.full_uri(path)?.contains('>')
-            && !dir.contains("://")
-            && self.files.metadata(Mount::Asset, &relative)
-                .map_or(true, |entry| entry.is_some_and(|e| e.is_directory)));
+        let probe_loose = !self.full_uri(path)?.contains('>') && (self.compound.is_none()
+            || (!dir.contains("://") && self.files.metadata(Mount::Asset, &relative)
+                .map_or(true, |entry| entry.is_some_and(|e| e.is_directory))));
         if let Some(entry) = self.auto.iter_mut().find(|e| e.directory == dir) {
             entry.probe_loose = probe_loose;
         } else {
@@ -611,9 +616,36 @@ impl Storage {
         Ok(())
     }
 
+    // Some language launchers look up the basename in a flat asset directory.
+    // Resolve only ordinary file requests or members of a mounted archive.
+    fn loose_override(&self, name: &str, extensions: &[&str]) -> Option<String> {
+        let directory = self.loose_override_directory.as_ref()?;
+        let uri = self.full_uri(name).ok()?;
+        let body = uri.strip_prefix("file://./")?;
+        let member = if let Some((container, member)) = archive_uri_member(&uri) {
+            self.container_point(container).ok()??;
+            member
+        } else {
+            body
+        };
+        if member.ends_with('/') || member.contains('>') {
+            return None;
+        }
+        let path = VfsPath::new(Mount::Asset, member).ok()?;
+        let relative = path.relative();
+        let first = relative.split('/').next()?;
+        if first.eq_ignore_ascii_case("savedata") || first.starts_with("__") {
+            return None;
+        }
+        let base = relative.rsplit('/').next()?.to_lowercase();
+        let stem = format!("{directory}/{base}");
+        std::iter::once("").chain(extensions.iter().copied())
+            .find_map(|ext| self.index.get(&format!("{stem}{ext}")).cloned())
+    }
+
     /// Resolve a storage name to an asset-relative path, or `None`.
     pub fn resolve(&self, name: &str) -> Option<String> {
-        if let Some(path) = self.launcher_override(name) {
+        if let Some(path) = self.launcher_override(name).or_else(|| self.loose_override(name, &[])) {
             return Some(path);
         }
         if let Some(media) = &self.wrappers.psd {
@@ -643,23 +675,26 @@ impl Storage {
                 .then(|| format!("savedata/{}", path.relative()));
         }
         let uri = self.full_uri(name).ok()?;
-        if let Some((container, member)) = archive_uri_member(&uri) {
-            return self.explicit_archive_member(container, member);
+        let lookup = || {
+            if let Some((container, member)) = archive_uri_member(&uri) {
+                self.explicit_archive_member(container, member)
+            } else {
+                self.resolve_asset_name(&self.name_from_uri(uri.clone()).ok()?)
+            }
+        };
+        if self.wrappers.proxy.is_some() || uri.len() > 1024 {
+            return lookup();
         }
-        let normalized = self.name_from_uri(uri).ok()?;
-        if self.compound.is_none() || self.wrappers.proxy.is_some() || normalized.len() > 1024 {
-            return self.resolve_asset_name(&normalized);
-        }
-        if let Some(hit) = self.archive_names.lock().unwrap_or_else(|e| e.into_inner()).get(&normalized) {
+        if let Some(hit) = self.archive_names.lock().unwrap_or_else(|e| e.into_inner()).get(&uri) {
             return hit.clone();
         }
-        let found = self.resolve_asset_name(&normalized);
+        let found = lookup();
         if found.as_ref().is_none_or(|path| path.len() <= 4096) {
             let mut names = self.archive_names.lock().unwrap_or_else(|e| e.into_inner());
             if names.len() >= 2048 {
                 names.clear();
             }
-            names.insert(normalized, found.clone());
+            names.insert(uri, found.clone());
         }
         found
     }
@@ -787,7 +822,7 @@ impl Storage {
         for entry in self.auto.iter().rev() {
             let dir = &entry.directory;
             if dir.contains("://") { continue; }
-            if let Some(path) = candidate(&format!("{dir}/{base}"), self.compound.is_some() && !entry.probe_loose) {
+            if let Some(path) = candidate(&format!("{dir}/{base}"), !entry.probe_loose) {
                 return Some(path);
             }
         }
@@ -835,6 +870,9 @@ impl Storage {
 
     /// Resolve trying KiriKiri's implicit extensions in order.
     pub fn resolve_with(&self, name: &str, extensions: &[&str]) -> Option<String> {
+        if let Some(found) = self.loose_override(name, extensions) {
+            return Some(found);
+        }
         if let Some(found) = self.resolve(name) {
             return Some(found);
         }
@@ -859,10 +897,23 @@ impl Storage {
     }
     /// Whether a write of this logical name would shadow an existing asset.
     fn asset_collision(&self, name: &str) -> bool {
-        self.asset_location(name)
+        // savedata/ is a virtual mount, even if the installation also has a
+        // savedata folder. Check what the overlay can actually shadow: a file
+        // at its relative path (e.g. savedata/startup.tjs -> startup.tjs).
+        let explicit = match save_path(name) {
+            Ok(path) => path,
+            Err(_) => return true,
+        };
+        self.asset_location(explicit.as_ref().map_or(name, |path| path.relative()))
             .ok()
             .and_then(|asset| VfsPath::new(Mount::Asset, &asset).ok())
             .is_some_and(|path| self.files.exists(&path))
+
+    }
+    pub(crate) fn write_save_atomic(&self, name: &str, data: &[u8]) -> Result<()> {
+        let path = overlay_path(name)?.context("storage write escapes the sandboxed savedata overlay")?;
+        ensure!(!self.asset_collision(name), "storage write would shadow a read-only game asset");
+        self.files.write_atomic(&path, data).map_err(err)
     }
     /// Enforce the byte limit before allocating or reading the stream.
     pub fn read_limited(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>> {
@@ -991,10 +1042,11 @@ impl Storage {
     /// fstat `copyFile` from any readable storage into the save mount.
     pub fn copy_to_save(&self, from: &str, to: &str) -> Result<bool> {
         let Some(dst) = overlay_path(to)? else { return Ok(false) };
-        ensure!(
-            !self.asset_collision(to),
-            "storage copy `{to}` would shadow a read-only game asset"
-        );
+        // fstat reports a rejected copy as false. Validate the destination
+        // first so a malformed explicit save path still raises an error.
+        if self.asset_collision(to) {
+            return Ok(false);
+        }
         let Ok(data) = self.read_named(from) else { return Ok(false) };
         self.files.write_atomic(&dst, &data).map_err(err)?;
         Ok(true)
@@ -1111,6 +1163,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ordinary_placed_paths_cache_misses_until_reset_and_never_cache_save_slots() {
+        use crysirror_core::state::ClientId;
+        use crysirror_runtime::vfs::DiskVfs;
+        let assets = tempfile::tempdir().unwrap();
+        let saves = tempfile::tempdir().unwrap();
+        let mut vfs = DiskVfs::new(assets.path(), saves.path()).unwrap();
+        let client = ClientId(1);
+        vfs.register(client, "krkr", "test").unwrap();
+        let mut storage = Storage::new(vfs.storage(client).unwrap(), "").unwrap();
+        assert!(storage.resolve("panel.png").is_none());
+        std::fs::write(assets.path().join("panel.png"), b"panel").unwrap();
+        assert!(storage.resolve("panel.png").is_none());
+        storage.clear_archive_names();
+        assert_eq!(storage.resolve("panel.png").as_deref(), Some("panel.png"));
+        assert!(storage.resolve("savedata/slot.ksd").is_none());
+        storage.write_save_atomic("savedata/slot.ksd", b"save").unwrap();
+        assert!(storage.resolve("savedata/slot.ksd").is_some());
+    }
+
+    #[test]
     fn explicit_archive_uris_find_hashed_members_in_the_named_archive() {
         use crysirror_core::{
             state::ClientId,
@@ -1200,6 +1272,31 @@ mod tests {
         std::fs::write(assets.path().join("late/line.txt"), b"new").unwrap();
         storage.add_auto_path("late/").unwrap();
         assert_eq!(storage.resolve("line.txt").as_deref(), Some("late/line.txt"));
+    }
+
+    #[test]
+    fn localized_directory_wins_across_implicit_extensions_and_leaves_saves_scoped() {
+        use crysirror_core::state::ClientId;
+        use crysirror_runtime::vfs::DiskVfs;
+        let assets = tempfile::tempdir().unwrap();
+        let saves = tempfile::tempdir().unwrap();
+        std::fs::create_dir(assets.path().join("Project")).unwrap();
+        for path in ["face.tlg", "Project/Face.PNG", "Project/note.ksd", "base.txt"] {
+            std::fs::write(assets.path().join(path), path).unwrap();
+        }
+        let mut vfs = DiskVfs::new(assets.path(), saves.path()).unwrap();
+        let client = ClientId(1);
+        vfs.register(client, "krkr", "test").unwrap();
+        let mut storage = Storage::new(vfs.storage(client).unwrap(), "").unwrap();
+        let formats = [".tlg", ".png"];
+        assert_eq!(storage.resolve_with("face", &formats).as_deref(), Some("face.tlg"));
+        storage.loose_override_directory = Some("project".into());
+        assert_eq!(storage.resolve_with("image/face", &formats).as_deref(), Some("Project/Face.PNG"));
+        assert!(storage.exists_exact("file://./image/face.png"));
+        assert_eq!(storage.resolve("base.txt").as_deref(), Some("base.txt"));
+        assert!(storage.resolve("savedata/note.ksd").is_none());
+        assert!(storage.resolve("../face.png").is_none());
+        assert!(storage.resolve("file://./missing.xp3>face.png").is_none());
     }
 
     #[test]

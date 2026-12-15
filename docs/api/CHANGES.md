@@ -1,5 +1,18 @@
 # API change log
 
+## `786ffd20ba085ca9` (2026-12-15) — KiriKiri image operations and adapters
+
+- `hsl_modulate` accepts an optional `rect`. Omit it for the full image.
+  Rust constructors can set `rect: None`.
+- `SubtreeTransitionEffect` adds `scroll` with `ScrollEdge` and an optional
+  stationary `ScrollInput`, and `zoom_fade` with outgoing and incoming
+  percentages. Rust callers with exhaustive matches must add both arms.
+- KiriKiri configuration adds `loose_override_directory` and
+  `offline_steam_app_id`. Both default to absent. Existing serialized projects
+  need no update. Set both fields to `None` in explicit Rust struct literals.
+
+The previous fingerprint was `a1e992376e7f34ef`.
+
 ## `a1e992376e7f34ef` (2026-12-12) — Per-texel source alpha for rule masks
 
 `LayerMask.alpha_operation` accepts `"limit"` or `"subtract"` on a

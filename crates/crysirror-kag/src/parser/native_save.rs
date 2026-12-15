@@ -121,6 +121,32 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn fuzzy_return_prefers_following_lines_within_the_native_search_window() {
+        let mut p = KagParser::new();
+        p.enable_ext_kag();
+        p.load_scenario_text("main.ks", "*start\n[call storage=callee.ks target=*save][done]")
+            .unwrap();
+        let mut host = Host;
+        p.next_tag_with(&mut host).unwrap();
+        let control = p.native_ext_control().unwrap();
+        let return_line = &control.calls[0].position.original_line;
+        let modified = format!("*start\n{return_line}\n; changed\n; inserted\n{return_line}");
+        p.cache_native_scenario("main.ks".into(), modified).unwrap();
+        let mut position = control.calls[0].position.clone();
+        position.offset = 2;
+        assert!(p.import_native_position(&position).is_err());
+
+        p.set_fuzzy_return(true).unwrap();
+        let (at, _) = p.import_native_position(&position).unwrap();
+        assert_eq!(p.line_pos_for_offset("main.ks", at).unwrap().0, 4);
+
+        let far = format!("*start\n{}{}", "; inserted\n".repeat(11), return_line);
+        p.cache_native_scenario("main.ks".into(), far).unwrap();
+        position.offset = 1;
+        assert!(p.import_native_position(&position).is_err());
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeCall {
@@ -274,7 +300,7 @@ impl KagParser {
                 macro_base: base,
                 macro_depth: depth,
                 while_depth: index + 1,
-                local_count: frame.resume.local_depth + 1,
+                local_count: if self.exb { 1 } else { frame.resume.local_depth + 1 },
             });
             base = depth;
         }
@@ -334,15 +360,24 @@ impl KagParser {
         let line = base
             .checked_add(value.offset)
             .ok_or_else(|| KagError::host("native return line overflow"))?;
-        let start = *source
-            .line_starts
-            .get(line)
-            .ok_or_else(|| KagError::host("native return line outside scenario"))?;
-        if source.line_text_at(start) != value.original_line {
-            return Err(KagError::ReturnLostSync {
-                storage: value.storage.clone(),
-            });
-        }
+        let matching_line = |index: usize| {
+            source.line_starts.get(index).copied()
+                .filter(|&start| source.line_text_at(start) == value.original_line)
+        };
+        let start = matching_line(line).or_else(|| {
+            // CanReturn in ExtKAGParser 0.1.4.3 tries the ten following
+            // lines before the ten preceding lines. Resolve the same target
+            // during preflight, before replacing the live parser state.
+            // SATD-kag-native-return-policy tracks live script replacements.
+            if self.fuzzy_return() {
+                (1..=10)
+                    .filter_map(|delta| line.checked_add(delta))
+                    .chain((1..=10).filter_map(|delta| line.checked_sub(delta)))
+                    .find_map(matching_line)
+            } else {
+                None
+            }
+        }).ok_or_else(|| KagError::ReturnLostSync { storage: value.storage.clone() })?;
         if value.using_buffer {
             if value.line_buffer.len() > 4 * 1024 * 1024 {
                 return Err(KagError::host("native line buffer budget"));
@@ -392,7 +427,7 @@ impl KagParser {
                 || call.macro_depth > args.len()
                 || call.macro_depth - base > self.options.max_macro_depth
                 || call.while_depth != index + 1
-                || call.local_count < 2
+                || call.local_count < if self.exb { 1 } else { 2 }
                 || call.local_count > value.local_count
             {
                 return Err(KagError::host("native Ext call stack bounds"));
@@ -442,7 +477,7 @@ impl KagParser {
                         .map_or_else(Vec::new, |n| args[n].clone()),
                     condition_stack: call.position.conditions.to_frames(),
                     while_stack: Vec::new(),
-                    local_depth: call.local_count - 1,
+                    local_depth: if self.exb { 1 } else { call.local_count - 1 },
                 },
             });
             base = call.macro_depth;
@@ -471,10 +506,10 @@ impl KagParser {
             .ok_or_else(|| KagError::host("Ext dialect required"))?;
         ext.local_depth = value.local_count;
         ext.while_stack.clear();
-        snapshot.macros = macros
+        snapshot.macros = Arc::new(macros
             .into_iter()
             .map(|(name, source)| (name, MacroDefinition { source }))
-            .collect();
+            .collect());
         self.restore(snapshot)
     }
 }

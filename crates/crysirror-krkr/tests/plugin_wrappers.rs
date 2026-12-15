@@ -70,6 +70,20 @@ fn lzfs_serves_frames_decoded_and_other_files_raw() {
 }
 
 #[test]
+fn local_steam_startup_requires_the_selected_application() {
+    run(&[("startup.tjs", br#"
+        Plugins.link("krkrsteam.dll");
+        if (Steam.initialized !== 0 || Steam.initializeSteamAPI() !== 0) throw "early init";
+        if (Steam.restartAppIfNecessary(-1) !== 0 || Steam.initializeSteamAPI() !== 0) throw "invalid app";
+        if (Steam.restartAppIfNecessary(100) !== 0 || Steam.initializeSteamAPI() !== 0) throw "wrong app";
+        if (Steam.restartAppIfNecessary(101) !== 0) throw "local restart";
+        if (Steam.initializeSteamAPI() !== 1 || Steam.initialized !== 1) throw "local init";
+        if (Steam.initializeSteamAPI() !== 1 || Steam.cloudEnabled !== 0) throw "local state";
+        Debug.message("local Steam initialized");
+    "#.to_vec())], json!({"offline_steam_app_id": 101}), "local Steam initialized");
+}
+
+#[test]
 fn proxy_media_maps_exact_lowercased_keys_through_auto_paths() {
     run(
         &[
@@ -183,6 +197,14 @@ fn launcher_draw_device_and_compat_plugins_report_their_profiles() {
             "startup.tjs",
             br#"
             var w = new Window();
+            w.visible = false;
+            w.fullScreen = true;
+            if (!w.visible) throw "entering fullscreen must show the output window";
+            w.visible = false;
+            w.fullScreen = true;
+            if (w.visible) throw "assigning the same mode must preserve visibility";
+            w.fullScreen = false;
+            if (!w.visible) throw "leaving fullscreen must show the output window";
             Plugins.link("k2compat.dll");
             var hits = 0;
             w.onMouseDown = function(x, y, b, s) { if (x == 3 && y == 4) hits++; };
@@ -199,6 +221,7 @@ fn launcher_draw_device_and_compat_plugins_report_their_profiles() {
             if ((new DMMCloud()).open_store("x") !== 0) throw "dmm";
             Plugins.link("krkrsteam.dll");
             if (Steam.requestInitialize() !== 0 || Steam.initialized !== 0) throw "steam";
+            if (Steam.restartAppIfNecessary(1234) !== 0 || Steam.initializeSteamAPI() !== 0) throw "steam offline startup";
             if (Steam.getLanguage() !== "japanese") throw "steam language";
             if (Steam.getAchievement("A").achieved !== 0) throw "achievement record";
             var refused = false; try { new Steam(); } catch(e) { refused = true; }
@@ -220,6 +243,11 @@ fn launcher_draw_device_and_compat_plugins_report_their_profiles() {
             w.drawDevice = new DrawDeviceD2D();
             w.drawDevice.recreate();
             w.drawDevice = new DualDrawDevice_Z();
+            Plugins.link("DrawDeviceForSteam.dll");
+            w.drawDevice = new DrawDeviceForSteam();
+            w.drawDevice.recreate();
+            Plugins.link("krglhwebp.dll");
+            if (Plugins.getStatus("krglhwebp.dll").kind !== "engine_facade") throw "WebP registration";
             Plugins.link("win32ole.dll");
             var voice = new WIN32OLE("SAPI.SpVoice");
             var voices;

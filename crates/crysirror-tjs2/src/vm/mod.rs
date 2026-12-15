@@ -430,8 +430,8 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                             .name(&call_frame.file)
                             .unwrap_or("<anonymous>");
                         self.runtime.host_mut().log(&format!(
-                            "TJS VM resource pending at file={} object={} pc={}",
-                            self.file_id, object_name, pc
+                            "TJS VM resource pending at file={} object={} pc={} ({})",
+                            self.file_id, object_name, pc, error.message
                         ));
                         // Re-run the same instruction after the host has
                         // completed the asynchronous resource request. This
@@ -924,7 +924,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                 let value = self.typeof_indirect(frame, inst, DispatchFlags::must_exist())?;
                 frame.set(inst.operands[0], value)?;
             }
-            86 | 87 => self.eval_operator(frame, inst.operands[0], inst.opcode == 86)?,
+            86 | 87 => return self.eval_operator(frame, inst.operands[0], inst.opcode == 86, next_pc),
             88 => {
                 let class_name = frame.get(inst.operands[1])?.to_tjs_string()?;
                 let value = self.instance_of(&frame.get(inst.operands[0])?, &class_name)?;
@@ -1635,6 +1635,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_anonymous_eval_reuses_code_but_observes_the_current_receiver() {
+        let mut rt = Runtime::new();
+        let first = rt.alloc_dictionary_object();
+        let second = rt.alloc_dictionary_object();
+        rt.set_object_member(first, "n", Variant::Integer(11));
+        rt.set_object_member(second, "n", Variant::Integer(25));
+        let eval = |rt: &mut Runtime, receiver| {
+            rt.execute_anonymous_expression("test eval", "return ++this.n;", Some(receiver)).unwrap()
+        };
+        assert_eq!(eval(&mut rt, first), Variant::Integer(12));
+        let files = rt.script_files.len();
+        assert_eq!(eval(&mut rt, second), Variant::Integer(26));
+        assert_eq!(eval(&mut rt, first), Variant::Integer(13));
+        assert_eq!(rt.script_files.len(), files);
+    }
+
+    #[test]
+    fn expression_cache_rechecks_directives_and_excludes_nested_contexts() {
+        let mut rt = Runtime::new();
+        let conditional = "@if(flag)\nreturn 1;\n@endif\nreturn 2;";
+        for (flag, value) in [(0, 2), (1, 1)] {
+            rt.pp_values.lock().unwrap().insert("flag".into(), flag);
+            assert_eq!(rt.execute_anonymous_expression("test eval", conditional, None).unwrap(), Variant::Integer(value));
+        }
+        let closure = "return function() { return 1; };";
+        assert_ne!(rt.prepare_expression("test eval", closure).unwrap().0, rt.prepare_expression("test eval", closure).unwrap().0);
+        let oldest = rt.prepare_expression("test eval", "return -1;").unwrap().0;
+        for n in 0..64 {
+            rt.prepare_expression("test eval", &format!("return {n};")).unwrap();
+        }
+        assert_ne!(oldest, rt.prepare_expression("test eval", "return -1;").unwrap().0);
+    }
+
+    #[test]
     fn executes_integer_return_fixture() {
         let file = file_with_code(
             vec![DataSlot {
@@ -1876,6 +1910,39 @@ mod tests {
 
         let resumed = runtime.resume_suspended().expect("resume");
         assert_eq!(resumed, Some(Variant::Integer(42)));
+        assert!(!runtime.is_suspended());
+    }
+
+    #[test]
+    fn eval_writes_the_result_after_a_resource_wait_without_restarting() {
+        let file = compile_source_to_bytecode(
+            "parked-eval.tjs",
+            r#"
+            global.evaluations = 0;
+            function resolveDialog() {
+                global.evaluations++;
+                return probeResource();
+            }
+            var dialog = "resolveDialog()"!;
+            return dialog;
+            "#,
+        )
+        .unwrap();
+        let mut runtime = Runtime::new();
+        runtime.register_global_native(
+            "probeResource",
+            |rt: &mut Runtime, _, _| match rt.global_member("readyResource") {
+                Variant::Void => Err(TjsError::resource_pending("confirm.pimg")),
+                resource => Ok(resource),
+            },
+        );
+        assert_eq!(runtime.execute_file(&file).unwrap(), Variant::Void);
+        assert!(runtime.is_suspended());
+
+        let resource = Variant::String("confirm_localized.pimg".into());
+        runtime.set_global_member("readyResource", resource.clone());
+        assert_eq!(runtime.resume_suspended().unwrap(), Some(resource));
+        assert_eq!(runtime.global_member("evaluations"), Variant::Integer(1));
         assert!(!runtime.is_suspended());
     }
 

@@ -38,7 +38,10 @@ modules. The complete inflated directory must match the archive's name
 tokens and Adler-32 values. The existing CXDEC module reader supplies the
 Cabbage content parameters and control table. Every protected resource is
 checksum-verified before it is returned. This layout can be read directly
-from the original files. Retail Loca-Love startup remains unverified.
+from the original files. The tested retail build of Loca-Love: My Shrine
+Crush required matching local companions to reach gameplay on Windows.
+See [SATD-formats-arc-krkr-madocrypt-nana-installed](../crates/crysirror-formats-arc/SATD.md#satd-formats-arc-krkr-madocrypt-nana-installed)
+for the clean-install boundary.
 
 For other layouts with independently recovered parameters, the
 [xp3-brute PR #3 profile format](https://github.com/xmoezzz/xp3-brute/pull/3)
@@ -63,14 +66,21 @@ relative to the archive.
 For outline fonts, KiriKiri's absolute `Font.height` specifies the em size in
 pixels. Glyph advances and drawing use that size and the selected face's
 ascender. Games can install a script property over a layer's `font` and access
-the backing font through `(Layer incontextof layer).font`. Native drawing
-uses the backing font, including faces registered from the game's own archives.
+the backing font through `(Layer incontextof layer).font`. Native measurement
+and drawing use the backing font properties even when a script's getter
+returns the alias it displays in settings. This also applies to faces
+registered from the game's own archives.
 Pre-rendered bitmap fonts retain their stored metrics.
 
 An image reference of the form `psb://file/key` can open its named PSB from
 the game's search paths even when no script object has loaded it yet.
 Existence checks and image loading look up the same resource entry. The
-shared image service decodes it. For a PNG member, the game receives the
+shared image service decodes it. Small UI members and PNG overlays share the
+8 MiB, 256-entry per-session limit. The most recent PNG with 4–8 MiB of decoded
+pixels can retain them within the existing 256 MiB PSB retention budget. CPU-only
+entries receive a normal temporary Canvas publication on each use. Cache
+entries identify the loaded PSB instance and member index.
+For a PNG member, the game receives the
 signed `offs_x`, `offs_y` and `offs_unit` metadata used to position expression
 overlays. Layer slicing can read
 TLG5 and TLG6 dimensions, including TLG0-wrapped images, and copy rows to
@@ -122,7 +132,9 @@ before startup scripts, in filename order.
 | --- | --- | --- |
 | `KAGParser.dll` | KAG scenario parsing, labels, macros and scenario execution. | Game-specific tags still need a matching handler. |
 | `KAGParserEx.dll` | Extended KAG parser and tag-list access. | Supports the tag-list interface used by the scenario parser. |
-| `ExtKAGParser.dll` | Extended scenarios with `while`, local dictionaries, multiline commands and parameter macros. | Parser-state saves and fuzzy parsing modes are unavailable. |
+| `KAGParserExb.dll` | Exb multiline tags, parameter macros, ordered tag names and native parser checkpoints. | Attribute-name macros and remaining Exb parser parity are tracked in [the KAG ledger](../crates/crysirror-kag/SATD.md#satd-kag-exb-parser). |
+| `prmi.tpm` | The reviewed XP3-only module is registered after the shared archive reader verifies its rotating Adler-XOR profile. | The native Windows module supplies no TJS methods. The launcher checks the reviewed module revision. |
+| `ExtKAGParser.dll` | Extended scenarios with `while`, local dictionaries, multiline commands and parameter macros. Native save restore can relocate a saved return line within ten lines when `fuzzyReturn` is enabled. | Native restore of active while loops, `enableNP` and alternate return-error storage are unavailable. |
 | `ScriptsEx.dll` | Script reflection and structure helpers. | — |
 | `json.dll` | JSON parsing, serialization, loading and saving; Japanese game-script extensions. | Plain values, arrays and dictionaries; callable/cyclic objects are not serializable. |
 | `toml.dll` | Loading and decoding TOML documents. | `Scripts.tomlDecodeFromStorage`. |
@@ -157,8 +169,11 @@ before startup scripts, in filename order.
 | --- | --- | --- |
 | `fftgraph.dll` | Fire and LCD spectrum graphs from playing audio, with peak hold and decay. | Source decoding and rasterization run on shared workers. |
 | `krmovie.dll` | VideoOverlay movie playback. | Playback depends on the movie's supported container and codecs. |
+| `extNagano.dll` | `zoomfade` with centered scaling and a byte-domain dissolve. | On the WGSL renderer. `zoom1` defaults to 100% and `zoom2` to 200%. |
+| `krglhwebp.dll` | WebP loading through the shared image decoder. | WebP save modes are tracked in [SATD-krkr-webp-save](../crates/crysirror-krkr/SATD.md#satd-krkr-webp-save). |
 | `getSample.dll` | Play-cursor amplitude for voice lip sync, including compressed voices supported by the shared audio decoder. | Reads a bounded PCM window on a worker. The first query can return zero while awaiting the decoded samples. |
 | `DrawDeviceD2Dm.dll` | Presents an additional primary layer through `viewState`. Supports destination rectangles, window zoom, visibility, opacity and layer-manager order. | Rectangle mode 0. The shared renderer controls texture filtering. Exchanging an additional view root during a transition is unsupported. |
+| `DrawDeviceForSteam.dll` | `DrawDeviceForSteam` presents through the shared retained-layer renderer. | Steam API state is handled separately by `krkrsteam.dll`. |
 | `AlphaMovie.dll` | AJPM alpha-video playback. | Other alpha-video layouts are not implied. |
 | `layerExMovie.dll` | RGB movies rendered into layers, looping and playback status. | Side-by-side alpha and resized-image modes are unavailable. |
 | `motionplayer.dll`, `motionplayer_nod3d.dll`, `emoteplayer.dll` (M2 Motion) | M2 motion resources, timeline playback and layer attachment. | Single-timeline playback; advanced masks, actions and physics are unavailable. |
@@ -210,6 +225,18 @@ This applies to EXEs recognized as manifest launchers. The current scope is
 XP3 sources and exact member paths. Folder overlays and additional media
 types require their own compatibility work.
 
+The matching KariCHSR18 distribution selects `karigurashi.exe` from the
+game directory. The launch plan resolves `kari.exe` with the wrapper's
+Simplified Chinese argument. Installations shipping the matching local
+Steam API provider can use the scoped startup facade for AppID 4204940.
+Other launchers use their reported startup capabilities.
+
+The inspected Prumai Wars install uses the shared rotating Adler-XOR XP3
+reader. The launcher registers its verified archive-only `prmi.tpm` and
+recognizes the reviewed Simplified Chinese patch for host font selection.
+The release links its bundled `krflash.dll` during startup. See
+[the registration boundary](../crates/crysirror-krkr/SATD.md#satd-krkr-prumai-krflash).
+
 Fonts, save locations, window behaviour and SMB/NFS game paths are described in
 the [desktop guide](DESKTOP_API.md). See [all supported engines](NATIVE_ADAPTERS.md)
 for other game formats.
@@ -219,6 +246,11 @@ The desktop player reads previews from the game's Save mount, including JPEG
 bookmarks with APP11 records and PNG bookmarks with a tjSs record. A slot
 written without an image retains its saved state; a subsequent in-game save
 with thumbnails enabled records the current scene.
+
+Classic BMP bookmarks keep the thumbnail as the BMP prefix. Reads such as
+`Scripts.evalStorage(name, "o" + size)` start at the original payload byte
+offset and decode the following native text stream. Scaled captures use the
+current Canvas pixels for a new thumbnail.
 
 For bookmark comments, KiriKiri edit dialogs honor the script's
 `EM_SETSEL` selection in UTF-16 code units. A game can preselect the

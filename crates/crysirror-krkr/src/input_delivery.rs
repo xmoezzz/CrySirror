@@ -5,6 +5,9 @@ use super::*;
 use std::collections::VecDeque;
 type Hit = Option<(usize, i64, i64)>;
 
+const CTRL_REPEAT_DELAY_MS: u64 = 500;
+const CTRL_REPEAT_INTERVAL_MS: u64 = 32;
+
 pub(super) struct Delivery {
     posted: bool,
     frame: InputFrame,
@@ -36,7 +39,7 @@ enum Action {
     ClickTarget(i64, i64),
     UpTarget(i64),
     ReleaseCapture,
-    LayerKey(&'static str, i64),
+    LayerKey(&'static str, i64, i64),
     LayerWheel(i64),
     Finish,
 }
@@ -84,7 +87,7 @@ impl Delivery {
             hit_candidates: None,
             actions: VecDeque::from([
                 Action::Call(window, method, args),
-                Action::LayerKey(method, key),
+                Action::LayerKey(method, key, flags),
                 Action::Finish,
             ]),
         }
@@ -146,6 +149,7 @@ impl KrkrVm {
                         .map(|(id, _)| ObjectHandle(*id))
                 });
             if rt.host().event_disabled || window.is_none() {
+                self.ctrl_repeat_at = None;
                 self.last_down = frame.buttons_down;
                 self.last_pointer = [frame.pointer_x, frame.pointer_y];
                 return Ok(Some(receipt));
@@ -205,18 +209,40 @@ impl KrkrVm {
                     actions.push_back(Action::UpTarget(button));
                 }
             }
+            // The shared frame reports levels and press edges. Synthesize the
+            // native Ctrl repeat at delivery so a parked callback cannot build
+            // a backlog of repeats. Check the latest level as well as the
+            // queued sample: release can arrive while a callback is waiting.
+            let ctrl_held = frame.buttons_down & rt.host().held_buttons & buttons::CTRL != 0;
+            let ctrl_pressed = frame.buttons_pressed & buttons::CTRL != 0;
+            let now = rt.host().now;
+            let repeat_ctrl = if !ctrl_held {
+                self.ctrl_repeat_at = None;
+                false
+            } else if ctrl_pressed {
+                self.ctrl_repeat_at = Some(now.saturating_add(CTRL_REPEAT_DELAY_MS));
+                false
+            } else if self.ctrl_repeat_at.is_some_and(|due| now >= due) {
+                self.ctrl_repeat_at = Some(now.saturating_add(CTRL_REPEAT_INTERVAL_MS));
+                true
+            } else {
+                false
+            };
             for &(bit, key) in crate::pointer::KEYS {
-                let args = vec![Variant::Integer(key), Variant::Integer(flags)];
-                if frame.buttons_pressed & bit != 0 {
-                    actions.push_back(Action::Call(window, "onKeyDown", args.clone()));
-                    actions.push_back(Action::LayerKey("onKeyDown", key));
+                let repeated = bit == buttons::CTRL && repeat_ctrl;
+                if frame.buttons_pressed & bit != 0 || repeated {
+                    let key_flags = if repeated { flags | crate::constants::SS_REPEAT } else { flags };
+                    let args = vec![Variant::Integer(key), Variant::Integer(key_flags)];
+                    actions.push_back(Action::Call(window, "onKeyDown", args));
+                    actions.push_back(Action::LayerKey("onKeyDown", key, key_flags));
                 }
                 if frame.buttons_down & bit == 0
                     && (self.last_down | frame.buttons_pressed) & bit != 0
                 {
                     actions.push_back(Action::ReleaseBit(bit));
+                    let args = vec![Variant::Integer(key), Variant::Integer(flags)];
                     actions.push_back(Action::Call(window, "onKeyUp", args));
-                    actions.push_back(Action::LayerKey("onKeyUp", key));
+                    actions.push_back(Action::LayerKey("onKeyUp", key, flags));
                 }
             }
             for (bit, delta) in [(buttons::WHEEL_UP, 120), (buttons::WHEEL_DOWN, -120)] {
@@ -451,13 +477,13 @@ impl KrkrVm {
                     }
                 }
                 Action::ReleaseCapture => crate::native_mouse::release(self.rt.as_mut().unwrap()),
-                Action::LayerKey(event, key) => {
+                Action::LayerKey(event, key, flags) => {
                     self.input_delivery = Some(delivery);
                     self.layer_key(
                         self.input_delivery.as_ref().unwrap().window,
                         event,
                         key,
-                        self.input_delivery.as_ref().unwrap().flags,
+                        flags,
                     )?;
                     continue;
                 }
