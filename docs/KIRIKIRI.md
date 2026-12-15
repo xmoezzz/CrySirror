@@ -63,14 +63,21 @@ relative to the archive.
 For outline fonts, KiriKiri's absolute `Font.height` specifies the em size in
 pixels. Glyph advances and drawing use that size and the selected face's
 ascender. Games can install a script property over a layer's `font` and access
-the backing font through `(Layer incontextof layer).font`. Native drawing
-uses the backing font, including faces registered from the game's own archives.
+the backing font through `(Layer incontextof layer).font`. Native measurement
+and drawing use the backing font properties even when a script's getter
+returns the alias it displays in settings. This also applies to faces
+registered from the game's own archives.
 Pre-rendered bitmap fonts retain their stored metrics.
 
 An image reference of the form `psb://file/key` can open its named PSB from
 the game's search paths even when no script object has loaded it yet.
 Existence checks and image loading look up the same resource entry. The
-shared image service decodes it. For a PNG member, the game receives the
+shared image service decodes it. Small UI members and PNG overlays share the
+8 MiB, 256-entry per-session limit. The most recent PNG with 4–8 MiB of decoded
+pixels can retain them within the existing 256 MiB PSB retention budget. CPU-only
+entries receive a normal temporary Canvas publication on each use. Cache
+entries identify the loaded PSB instance and member index.
+For a PNG member, the game receives the
 signed `offs_x`, `offs_y` and `offs_unit` metadata used to position expression
 overlays. Layer slicing can read
 TLG5 and TLG6 dimensions, including TLG0-wrapped images, and copy rows to

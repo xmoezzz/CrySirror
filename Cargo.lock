@@ -2334,6 +2334,7 @@ name = "crysirror-codec-amv"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "serde",
  "serde_json",
 ]
@@ -2716,6 +2717,7 @@ dependencies = [
  "crysirror-resource",
  "crysirror-runtime",
  "crysirror-scene",
+ "crysirror-tasks",
  "crysirror-text",
  "crysirror-tjs2",
  "crysirror-video",
@@ -3738,6 +3740,7 @@ dependencies = [
  "log",
  "miniz_oxide 0.8.9",
  "rustybuzz",
+ "self_cell",
  "serde",
  "unicode-bidi",
  "unicode-bidi-mirroring",
