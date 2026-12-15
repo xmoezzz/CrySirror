@@ -954,7 +954,13 @@ fn install_scripts(rt: &mut Rt) {
                 }
                 let ctx = a.get(3).and_then(object_arg);
                 let source = eval_source(&source, rt.native_result_needed());
-                run_source(rt, "Scripts.eval", &source, ctx)
+                if matches!(a.get(1), None | Some(Variant::Void))
+                    || matches!(a.get(1), Some(Variant::String(name)) if name.is_empty())
+                {
+                    rt.execute_anonymous_expression("Scripts.eval", &source, ctx)
+                } else {
+                    run_source(rt, "Scripts.eval", &source, ctx)
+                }
             }),
         ],
     );

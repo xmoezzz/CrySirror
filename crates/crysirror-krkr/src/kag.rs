@@ -316,6 +316,7 @@ pub fn install(rt: &mut Rt) {
                 })
             }),
             ("getNextTag", |rt, t, _| {
+                rt.host_mut().before_scenario_tag()?;
                 operate(rt, t, |p, h| match p.next_tag_with(h)? {
                     Some(t) => {
                         if std::env::var_os("CRYSIRROR_KRKR_TRACE_TAGS").is_some() {
@@ -569,8 +570,7 @@ impl Bridge<'_> {
     fn eval(&mut self, s: &str) -> crysirror_kag::Result<Variant> {
         let old = self.rt.host().can_suspend;
         self.rt.host_mut().can_suspend = false;
-        let result = run_source(
-            self.rt,
+        let result = self.rt.execute_anonymous_expression(
             "KAG expression",
             &crate::natives::expression_source(s),
             Some(self.owner),

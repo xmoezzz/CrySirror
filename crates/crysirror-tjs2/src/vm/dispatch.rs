@@ -60,11 +60,19 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
         &self,
         value: &Variant,
     ) -> Result<(ObjectHandle, Option<ObjectHandle>)> {
-        match self.materialize_code_object(value.clone()) {
-            Variant::Object(handle) => Ok((handle, None)),
-            Variant::Closure(closure) => Ok((closure.object, closure.this_obj)),
-            Variant::Null => Err(TjsError::null_access()),
-            other => Err(TjsError::variant_convert_to_object(&other)),
+        self.member_dispatch(value).ok_or_else(|| match value {
+            Variant::Null => TjsError::null_access(),
+            _ => TjsError::variant_convert_to_object(value),
+        })
+    }
+
+    /// Only object variants participate in TJSDefaultPropGet / TJSDefaultPropSet.
+    fn member_dispatch(&self, value: &Variant) -> Option<(ObjectHandle, Option<ObjectHandle>)> {
+        match value {
+            Variant::Object(handle) => Some((*handle, None)),
+            Variant::Closure(closure) => Some((closure.object, closure.this_obj)),
+            Variant::CodeObject(index) => self.code_handles.get(*index).map(|h| (*h, None)),
+            _ => None,
         }
     }
 
@@ -283,8 +291,11 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
             return self.missing_member(handle, name, flags);
         };
 
+        let Some((member_object, member_this)) = self.member_dispatch(&value) else {
+            return Ok(value);
+        };
         if !flags.ignore_prop
-            && let Some(getter) = self.property_getter(value.clone(), caller_this)?
+            && let Some(getter) = self.property_getter(member_object, member_this, caller_this)?
         {
             return Ok(getter);
         }
@@ -511,7 +522,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                         if !flags.ignore_prop
                             && let Some(existing) = primary_value.clone()
                             && self
-                                .property_setter(existing, value.clone(), Some(this_obj))?
+                                .property_setter(existing, &value, Some(this_obj))?
                                 .is_some()
                         {
                             return Ok(());
@@ -525,7 +536,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                         if !flags.ignore_prop
                             && let Some(existing) = primary_value.clone()
                             && self
-                                .property_setter(existing, value.clone(), Some(this_obj))?
+                                .property_setter(existing, &value, Some(this_obj))?
                                 .is_some()
                         {
                             return Ok(());
@@ -578,7 +589,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
         if !flags.ignore_prop
             && let Some(existing) = self.runtime.heap[handle.0].get_raw(name)
             && self
-                .property_setter(existing, value.clone(), caller_this)?
+                .property_setter(existing, &value, caller_this)?
                 .is_some()
         {
             return Ok(());
@@ -589,7 +600,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
             while let Some(class_handle) = current {
                 if let Some(existing) = self.runtime.heap[class_handle.0].get_raw(name)
                     && self
-                        .property_setter(existing, value.clone(), receiver)?
+                        .property_setter(existing, &value, receiver)?
                         .is_some()
                 {
                     return Ok(());
@@ -883,12 +894,10 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
 
     pub(super) fn property_getter(
         &mut self,
-        value: Variant,
+        handle: ObjectHandle,
+        closure_this: Option<ObjectHandle>,
         caller_this: Option<ObjectHandle>,
     ) -> Result<Option<Variant>> {
-        let Ok((handle, closure_this)) = self.closure_parts(&value) else {
-            return Ok(None);
-        };
         match self.runtime.heap[handle.0].kind {
             ObjectKind::InterCode {
                 file_id,
@@ -945,10 +954,10 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
     pub(super) fn property_setter(
         &mut self,
         target: Variant,
-        value: Variant,
+        value: &Variant,
         caller_this: Option<ObjectHandle>,
     ) -> Result<Option<()>> {
-        let Ok((handle, closure_this)) = self.closure_parts(&target) else {
+        let Some((handle, closure_this)) = self.member_dispatch(&target) else {
             return Ok(None);
         };
         match self.runtime.heap[handle.0].kind {
@@ -967,7 +976,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                     return Err(TjsError::access_denied());
                 };
                 let effective_this = self.effective_member_this(closure_this, caller_this)?;
-                self.execute_file_object_with_this(file_id, setter, vec![value], effective_this)?;
+                self.execute_file_object_with_this(file_id, setter, vec![value.clone()], effective_this)?;
                 Ok(Some(()))
             }
             ObjectKind::NativeProperty { id, access } => {
@@ -981,7 +990,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                     .cloned()
                     .ok_or_else(|| TjsError::runtime(format!("native property {id} missing")))?;
                 let effective_this = self.effective_member_this(closure_this, caller_this)?;
-                property.set(self.runtime, effective_this, value)?;
+                property.set(self.runtime, effective_this, value.clone())?;
                 Ok(Some(()))
             }
             _ => Ok(None),
@@ -3262,11 +3271,7 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
         } else {
             format!("{source};")
         };
-        let file = self.runtime.compile_source("<eval>", &source)?;
-        let top_level = file
-            .top_level
-            .ok_or_else(|| TjsError::runtime("eval bytecode has no top-level object"))?;
-        let file_id = self.runtime.install_script_file(Arc::new(file));
+        let (file_id, top_level) = self.runtime.prepare_expression("<eval>", &source)?;
         // Keep the evaluated code on the caller's stack so its result reaches
         // the operand register even when a host resource lookup suspends it.
         let evaluated = self.create_call_frame(

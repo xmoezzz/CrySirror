@@ -577,7 +577,8 @@ impl ImagePreparation {
         let mut cache = cache.try_lock().ok()?;
         let id = *cache.keys.get(&(client, AssetKind::Image, path.to_owned()))?;
         let entry = cache.entries.get_mut(&id)?;
-        let Some(Prepared::Image(image, Some((decoded_size, _, hash)))) = &entry.value else {
+        let (Some(Prepared::Image(image, _)), Some((decoded_size, _, hash))) =
+            (&entry.value, &entry.image_facts) else {
             return None;
         };
         if *decoded_size != size || hash != fingerprint {
@@ -973,6 +974,25 @@ impl Assets {
             "resident_bytes":prepared.resident,"generated_model_bytes":self.model_bytes,"io":prepared.io.stats(),"cpu":prepared.cpu.stats(),
             "assets":prepared.entries.values().map(|e|&e.status).collect::<Vec<_>>()})
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn verified_bitmap_lookup_borrows_only_matching_published_pixels() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = b"RIFF\x22\x00\x00\x00WEBPVP8L\x15\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x50\x01\x85\x00\x02\xa0\xa0\x69\x41\xff\x62\x44\x44\xff\x03\x00";
+    let path = "panel.webp";
+    std::fs::write(directory.path().join(path), data).unwrap();
+    let mut assets = Assets::new(directory.path()).unwrap();
+    let client = ClientId(1);
+    assets.register(client, "").unwrap();
+    let image = assets.image_for(client, path).unwrap().unwrap();
+    let hash = *blake3::hash(data).as_bytes();
+    let cache = assets.image_preparation();
+    assert!(Arc::ptr_eq(&image, &cache.verified_image(client, path, [1, 1], &hash).unwrap()));
+    assert!(cache.verified_image(client, path, [1, 2], &hash).is_none());
+    assert!(cache.verified_image(client, path, [1, 1], &[0; 32]).is_none());
+    assert!(cache.verified_image(ClientId(2), path, [1, 1], &hash).is_none());
 }
 
 // Account retained CPU payloads before publishing on the main thread. This is

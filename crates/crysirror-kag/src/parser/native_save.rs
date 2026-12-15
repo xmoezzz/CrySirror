@@ -506,10 +506,10 @@ impl KagParser {
             .ok_or_else(|| KagError::host("Ext dialect required"))?;
         ext.local_depth = value.local_count;
         ext.while_stack.clear();
-        snapshot.macros = macros
+        snapshot.macros = Arc::new(macros
             .into_iter()
             .map(|(name, source)| (name, MacroDefinition { source }))
-            .collect();
+            .collect());
         self.restore(snapshot)
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -329,6 +329,8 @@ pub struct Runtime<H: TjsHost = NoHost> {
     pub(crate) freed: Vec<bool>,
     pub(crate) global: ObjectHandle,
     pub(crate) script_files: Vec<ScriptFile>,
+    // MRU first. IDs refer to the same per-runtime files as suspended frames.
+    expression_files: VecDeque<(&'static str, String, usize)>,
     pub(crate) native_functions: Vec<Arc<dyn NativeFunction<H>>>,
     pub(crate) vm_native_functions: Vec<Arc<dyn VmNativeFunction<H>>>,
     pub(crate) native_properties: Vec<Arc<dyn NativeProperty<H>>>,
@@ -401,6 +403,7 @@ impl<H: TjsHost + 'static> Runtime<H> {
             freed: Vec::new(),
             global: ObjectHandle(0),
             script_files: Vec::new(),
+            expression_files: VecDeque::new(),
             native_functions: Vec::new(),
             vm_native_functions: Vec::new(),
             native_properties: Vec::new(),
@@ -1628,6 +1631,43 @@ impl<H: TjsHost + 'static> Runtime<H> {
                 ..Default::default()
             },
         )
+    }
+
+    /// Execute a caller-wrapped anonymous expression with a fresh frame and receiver.
+    pub fn execute_anonymous_expression(
+        &mut self,
+        label: &'static str,
+        source: &str,
+        this: Option<ObjectHandle>,
+    ) -> Result<Variant> {
+        let (id, _) = self.prepare_expression(label, source)?;
+        Vm::new(id, self)?.execute_top_level_with_this(this)
+    }
+
+    pub(crate) fn prepare_expression(&mut self, label: &'static str, source: &str) -> Result<(usize, usize)> {
+        // krkrz tjsScriptCache.cpp and tTJSScriptBlock::IsReusable limit the
+        // cache to 64 anonymous single-context expressions without preprocessing.
+        // Bypass even quoted '@' and long keys to keep lookup metadata bounded.
+        let cacheable = source.len() <= 4096 && !source.contains('@');
+        if cacheable && let Some(index) = self.expression_files.iter()
+            .position(|(name, text, _)| *name == label && text == source)
+        {
+            let entry = self.expression_files.remove(index).expect("position in expression cache");
+            let id = entry.2;
+            self.expression_files.push_front(entry);
+            return Ok((id, 0));
+        }
+        let file = self.compile_source(label, source)?;
+        let top = file.top_level.ok_or_else(|| TjsError::runtime("eval bytecode has no top-level object"))?;
+        let reusable = cacheable && top == 0 && file.objects.len() == 1;
+        let id = self.install_script_file(Arc::new(file));
+        if reusable {
+            if self.expression_files.len() == 64 {
+                self.expression_files.pop_back();
+            }
+            self.expression_files.push_front((label, source.to_owned(), id));
+        }
+        Ok((id, top))
     }
 
     pub(crate) fn install_script_file(&mut self, file: Arc<BytecodeFile>) -> usize {

@@ -7,6 +7,7 @@ use anyhow::{ensure, Context, Result};
 use crysirror_runtime::Runtime;
 use crysirror_wgpu::{Gpu, RenderingPath};
 use std::{path::Path, sync::Arc};
+use std::io::{BufWriter, Write};
 
 fn runtime(core: &mut app::Core) -> Result<&mut Runtime> {
     match core {
@@ -110,7 +111,16 @@ pub fn offscreen(
     let mut pcm_out:Vec<[f32;2]>=Vec::new();
     let mut profile_view=None;
     let mut profile_frames=Vec::new();
+    // Optional per-frame wall timing for paired input-track replays. Keep the
+    // renderer's configured pacing and diagnostic captures outside work_us.
+    let mut timing = std::env::var_os("CRYSIRROR_HEADLESS_FRAME_CSV")
+        .map(std::fs::File::create_new).transpose()?.map(BufWriter::new);
+    if let Some(file) = &mut timing {
+        writeln!(file, "frame,start_us,work_us")?;
+    }
+    let origin = std::time::Instant::now();
     for frame in 0..frames {
+        let started = timing.as_ref().map(|_| std::time::Instant::now());
         let cpu_start=profile_range.filter(|(a,b)|(*a..=*b).contains(&frame)).map(|_|std::time::Instant::now());
         let dt = if frame == 0 { 0 } else { 16 };
         let frame_input = input.at(frame);
@@ -194,6 +204,9 @@ pub fn offscreen(
             .menus
             .set_native_bars(external_bar);
         app::materialize_canvases(&mut materializer, runtime(&mut core)?)?;
+        if let (Some(file), Some(start)) = (&mut timing, started) {
+            writeln!(file, "{frame},{},{}", start.duration_since(origin).as_micros(), start.elapsed().as_micros())?;
+        }
         if let Some(begin)=cpu_start {
             let rt=runtime(&mut core)?;let size=rt.project.canvas;
             if profile_view.is_none(){
@@ -232,6 +245,9 @@ pub fn offscreen(
     }
     if let app::Core::Scripted(engine) = &mut core {
         engine.prepare_render_offline()?;
+    }
+    if let Some(mut file) = timing {
+        file.flush()?;
     }
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;

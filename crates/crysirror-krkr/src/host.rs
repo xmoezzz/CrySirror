@@ -139,6 +139,7 @@ pub enum Batch {
 pub(crate) struct BitmapWorkSlice {
     started: Option<web_time::Instant>,
     probe_started: Option<web_time::Instant>,
+    first_skip_tag: Option<web_time::Instant>,
     probes: u32,
     pub parked: bool,
 }
@@ -280,6 +281,24 @@ pub struct KrkrHost {
 }
 
 impl KrkrHost {
+    pub(crate) fn before_scenario_tag(&mut self) -> TjsResult<()> {
+        if self.held_buttons & crysirror_core::service::buttons::CTRL == 0 || !self.can_suspend {
+            return Ok(());
+        }
+        if let Some(work) = &mut self.bitmap_work {
+            // A skipped page may contain dozens of tags. Give ordinary pages
+            // time to finish; a long conductor run returns control to the host
+            // before consuming the next tag. The host resets this clock per tick.
+            let start = work.first_skip_tag.get_or_insert_with(web_time::Instant::now);
+            if start.elapsed() >= std::time::Duration::from_millis(28) {
+                work.parked = true;
+                self.bitmap_redraw_pending = true;
+                return Err(TjsError::resource_pending("continue skipped scenario on the next host tick"));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn before_image_work(&mut self) -> TjsResult<()> {
         if self.can_suspend && self.bitmap_work.as_mut().is_some_and(BitmapWorkSlice::checkpoint) {
             let _defer = crysirror_tasks::profile::span_current("krkr.bitmap.defer");
@@ -1299,6 +1318,33 @@ pub(crate) fn encode_native_text(text:&str,mode:&str)->TjsResult<Vec<u8>> {
     };
     crysirror_resource::text_stream::encode(text,encoding,64*1024*1024).map_err(|e|TjsError::runtime(format!("text stream encoding: {e:#}")))
 }
+#[cfg(test)]
+mod scenario_skip_tests {
+    use super::{BitmapWorkSlice, KrkrHost};
+    use crysirror_core::service::buttons;
+
+    #[test]
+    fn long_skip_can_park_only_at_a_resumable_held_key_boundary() {
+        let mut host = KrkrHost::new([640, 480], String::new());
+        host.bitmap_work = Some(BitmapWorkSlice {
+            first_skip_tag: Some(web_time::Instant::now() - std::time::Duration::from_secs(1)),
+            ..Default::default()
+        });
+        host.can_suspend = true;
+        host.before_scenario_tag().unwrap();
+        host.held_buttons = buttons::CTRL;
+        host.can_suspend = false;
+        host.before_scenario_tag().unwrap();
+        assert!(!host.bitmap_work.as_ref().unwrap().parked);
+        host.can_suspend = true;
+        assert!(host.before_scenario_tag().is_err());
+        assert!(host.bitmap_work.as_ref().unwrap().parked);
+        host.bitmap_work = Some(BitmapWorkSlice::default());
+        host.before_scenario_tag().unwrap();
+        assert!(!host.bitmap_work.as_ref().unwrap().parked);
+    }
+}
+
 #[cfg(test)]
 mod stream_offset_tests {
     use super::split_stream_offset;

@@ -430,8 +430,8 @@ impl<'bc, 'rt, H: TjsHost + 'static> Vm<'bc, 'rt, H> {
                             .name(&call_frame.file)
                             .unwrap_or("<anonymous>");
                         self.runtime.host_mut().log(&format!(
-                            "TJS VM resource pending at file={} object={} pc={}",
-                            self.file_id, object_name, pc
+                            "TJS VM resource pending at file={} object={} pc={} ({})",
+                            self.file_id, object_name, pc, error.message
                         ));
                         // Re-run the same instruction after the host has
                         // completed the asynchronous resource request. This
@@ -1633,6 +1633,40 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn repeated_anonymous_eval_reuses_code_but_observes_the_current_receiver() {
+        let mut rt = Runtime::new();
+        let first = rt.alloc_dictionary_object();
+        let second = rt.alloc_dictionary_object();
+        rt.set_object_member(first, "n", Variant::Integer(11));
+        rt.set_object_member(second, "n", Variant::Integer(25));
+        let eval = |rt: &mut Runtime, receiver| {
+            rt.execute_anonymous_expression("test eval", "return ++this.n;", Some(receiver)).unwrap()
+        };
+        assert_eq!(eval(&mut rt, first), Variant::Integer(12));
+        let files = rt.script_files.len();
+        assert_eq!(eval(&mut rt, second), Variant::Integer(26));
+        assert_eq!(eval(&mut rt, first), Variant::Integer(13));
+        assert_eq!(rt.script_files.len(), files);
+    }
+
+    #[test]
+    fn expression_cache_rechecks_directives_and_excludes_nested_contexts() {
+        let mut rt = Runtime::new();
+        let conditional = "@if(flag)\nreturn 1;\n@endif\nreturn 2;";
+        for (flag, value) in [(0, 2), (1, 1)] {
+            rt.pp_values.lock().unwrap().insert("flag".into(), flag);
+            assert_eq!(rt.execute_anonymous_expression("test eval", conditional, None).unwrap(), Variant::Integer(value));
+        }
+        let closure = "return function() { return 1; };";
+        assert_ne!(rt.prepare_expression("test eval", closure).unwrap().0, rt.prepare_expression("test eval", closure).unwrap().0);
+        let oldest = rt.prepare_expression("test eval", "return -1;").unwrap().0;
+        for n in 0..64 {
+            rt.prepare_expression("test eval", &format!("return {n};")).unwrap();
+        }
+        assert_ne!(oldest, rt.prepare_expression("test eval", "return -1;").unwrap().0);
+    }
 
     #[test]
     fn executes_integer_return_fixture() {

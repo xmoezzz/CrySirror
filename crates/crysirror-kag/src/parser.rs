@@ -284,7 +284,9 @@ pub struct ParserSnapshot {
     cursor: Cursor,
     current_label: Option<String>,
     call_stack: Vec<CallFrame>,
-    macros: BTreeMap<String, MacroDefinition>,
+    // Per-item retry checkpoints and saved positions share their definitions
+    // until a script changes the macro table.
+    macros: Arc<BTreeMap<String, MacroDefinition>>,
     macro_stack: Vec<ExpansionFrame>,
     macro_params: Vec<Attribute>,
     condition_stack: Vec<ConditionFrame>,
@@ -364,7 +366,7 @@ impl ParserSnapshot {
             },
             current_label: reader.opt_string()?,
             call_stack: reader.call_frames()?,
-            macros: reader.macros()?,
+            macros: Arc::new(reader.macros()?),
             macro_stack: reader.expansion_frames()?,
             macro_params: reader.attributes()?,
             condition_stack: reader.condition_frames()?,
@@ -384,7 +386,7 @@ impl ParserSnapshot {
         N: Into<String>,
         S: Into<String>,
     {
-        self.macros = definitions
+        self.macros = Arc::new(definitions
             .into_iter()
             .map(|(name, source)| {
                 (
@@ -394,7 +396,7 @@ impl ParserSnapshot {
                     },
                 )
             })
-            .collect();
+            .collect());
     }
 
     pub fn from_krkr2_compatible<I, N, S>(
@@ -434,7 +436,7 @@ impl ParserSnapshot {
                     },
                 )
                 .collect(),
-            macros: macros
+            macros: Arc::new(macros
                 .into_iter()
                 .map(|(name, source)| {
                     (
@@ -444,7 +446,7 @@ impl ParserSnapshot {
                         },
                     )
                 })
-                .collect(),
+                .collect()),
             macro_stack: Vec::new(),
             macro_params: Vec::new(),
             condition_stack: condition_state.to_frames(),
@@ -1165,7 +1167,7 @@ impl KagParser {
             cursor: self.cursor,
             current_label: self.current_label.clone(),
             call_stack: self.call_stack.clone(),
-            macros: self.macros.as_ref().clone(),
+            macros: Arc::clone(&self.macros),
             macro_stack: self.macro_stack.clone(),
             macro_params: self.macro_params.clone(),
             condition_stack: self.condition_stack.clone(),
@@ -1192,7 +1194,7 @@ impl KagParser {
         self.cursor = snapshot.cursor;
         self.current_label = snapshot.current_label;
         self.call_stack = snapshot.call_stack;
-        self.macros = Arc::new(snapshot.macros);
+        self.macros = snapshot.macros;
         self.macro_stack = snapshot.macro_stack;
         self.macro_params = snapshot.macro_params;
         self.condition_stack = snapshot.condition_stack;
@@ -3234,6 +3236,23 @@ mod tests {
 
     fn next_with(parser: &mut KagParser, host: &mut TestHost) -> Tag {
         parser.next_tag_with(host).unwrap().unwrap()
+    }
+
+    #[test]
+    fn retry_checkpoints_share_stable_macros_and_restore_their_own_definitions() {
+        let mut parser = KagParser::new();
+        parser.load_scenario_text("main.ks", "@macro name=first\nA\n@endmacro\n@out\n@macro name=second\nB\n@endmacro\n@out\n").unwrap();
+        assert_eq!(next(&mut parser).tagname, "out");
+        let checkpoint = parser.store();
+        assert!(Arc::ptr_eq(&checkpoint.macros, &parser.macros));
+        let encoded = checkpoint.to_persistent_string();
+        assert_eq!(next(&mut parser).tagname, "out");
+        assert!(parser.macros.contains_key("second"));
+        assert!(!checkpoint.macros.contains_key("second"));
+        parser.restore(checkpoint).unwrap();
+        assert_eq!(parser.store().to_persistent_string(), encoded);
+        assert_eq!(next(&mut parser).tagname, "out");
+        assert!(parser.macros.contains_key("second"));
     }
 
     #[test]
