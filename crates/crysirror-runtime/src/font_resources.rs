@@ -3,7 +3,7 @@ use anyhow::{ensure, Context, Result};
 use crysirror_core::{service::*, state::ClientId};
 use crysirror_tasks::{Task, TaskPermit, TaskPool};
 use crysirror_text::{
-    dynamic::{PreparedFontFace, MAX_FONT_BYTES},
+    dynamic::{outline_source_limit, PreparedFontFace, MAX_FONT_BYTES},
     TextSystem,
 };
 use std::{
@@ -30,8 +30,8 @@ impl Drop for Charge {
         self.used.fetch_sub(self.bytes, Ordering::AcqRel);
     }
 }
-fn charge(used: &Arc<AtomicUsize>, len: usize, reading: bool) -> Result<Charge> {
-    ensure!(len > 0 && len <= MAX_FONT_BYTES, "font source size limit");
+fn charge(used: &Arc<AtomicUsize>, len: usize, reading: bool, source_limit: usize) -> Result<Charge> {
+    ensure!(len > 0 && len <= source_limit, "font source size limit");
     // Moving an I/O buffer into Arc<[u8]> temporarily holds two copies.
     // An immutable buffer supplied by the caller is already shareable.
     let bytes = if reading { len * 2 } else { len };
@@ -61,19 +61,35 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(all(target_pointer_width = "64", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    fn large_collections_keep_the_full_io_reservation() {
+        let used = Arc::new(AtomicUsize::new(0));
+        let len = MAX_FONT_BYTES + 1;
+        assert!(charge(&used, len, true, outline_source_limit(b"OTTO")).is_err());
+        let limit = outline_source_limit(b"ttcf");
+        let mut lease = charge(&used, len, true, limit).unwrap();
+        assert_eq!(used.load(Ordering::Acquire), len * 2);
+        lease.finish_read(len);
+        assert_eq!(used.load(Ordering::Acquire), len);
+        assert!(charge(&used, limit + 1, true, limit).is_err());
+        drop(lease);
+        assert_eq!(used.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
     fn reading_reserves_overlap_and_publication_only_retains_shared_font_bytes() {
         let used = Arc::new(AtomicUsize::new(0));
         let half = MAX_FONT_BYTES / 2;
         let resources: Vec<_> = (0..15)
             .map(|_| {
-                let mut charge = charge(&used, half, true).unwrap();
+                let mut charge = charge(&used, half, true, MAX_FONT_BYTES).unwrap();
                 charge.finish_read(half);
                 charge
             })
             .collect();
         assert_eq!(used.load(Ordering::Acquire), 15 * half);
-        assert!(charge(&used, half, true).is_err());
-        let supplied = charge(&used, half, false).unwrap();
+        assert!(charge(&used, half, true, MAX_FONT_BYTES).is_err());
+        let supplied = charge(&used, half, false, MAX_FONT_BYTES).unwrap();
         assert_eq!(used.load(Ordering::Acquire), MAX_RESIDENT);
         drop(supplied);
         drop(resources);
@@ -317,7 +333,10 @@ impl FontLibrary for ClientFonts {
         }
         // Charge supplied bytes before queueing: queued jobs also retain memory.
         let supplied_charge = match &source {
-            EncodedSource::Bytes(bytes) => Some(charge(&used, bytes.len(), false).map_err(err)?),
+            EncodedSource::Bytes(bytes) => {
+                let limit = if pixel_size.is_none() { outline_source_limit(bytes) } else { MAX_FONT_BYTES };
+                Some(charge(&used, bytes.len(), false, limit).map_err(err)?)
+            }
             EncodedSource::Storage(_) => None,
         };
         let read = self
@@ -338,7 +357,11 @@ impl FontLibrary for ClientFonts {
                     EncodedSource::Storage(path) => {
                         let reader = storage.open_read(&path)?;
                         let len = usize::try_from(reader.len()?)?;
-                        let mut charge = charge(&used, len, true)?;
+                        let mut prefix = [0; 4];
+                        if len > MAX_FONT_BYTES && pixel_size.is_none() {
+                            crysirror_resource::read_exact_at(reader.as_ref(), 0, &mut prefix)?;
+                        }
+                        let mut charge = charge(&used, len, true, outline_source_limit(&prefix))?;
                         let mut bytes = vec![0; len];
                         let mut offset = 0;
                         while offset < len {

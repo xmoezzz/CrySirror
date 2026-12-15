@@ -115,6 +115,7 @@ fn fstat_copies_and_rotates_files_only_into_the_save_mount() {
         if(!Storages.copyFile("file://./savedata//quick_01.jpg","file://./savedata//quick_02.jpg",0))throw new Exception("save rotation");
         if(Storages.copyFile("savedata/missing.jpg","savedata/quick_02.jpg"))throw new Exception("missing source");
         if(Storages.copyFile("savedata/quick_01.jpg","second.bin"))throw new Exception("asset write");
+        if(Storages.copyFile("savedata/quick_01.jpg","savedata/second.bin"))throw new Exception("asset alias write");
         var fail=false;try{Storages.copyFile("savedata/quick_01.jpg","savedata/../outside");}catch(e){fail=true;}if(!fail)throw new Exception("save path escaped");
         Debug.message("copy-complete");
     "#);
@@ -126,6 +127,7 @@ fn fstat_copies_and_rotates_files_only_into_the_save_mount() {
         let path = VfsPath::new(Mount::Save, name).unwrap();
         assert_eq!(storage.read(&path).unwrap(), b"first");
     }
+    assert!(!storage.exists(&VfsPath::new(Mount::Save, "second.bin").unwrap()));
     assert_eq!(std::fs::read(dir.path().join("assets/second.bin")).unwrap(), b"second");
 }
 
@@ -165,6 +167,31 @@ fn save2_worker_failure_does_not_resume_as_success() {
             }
         }
     }
+}
+
+#[test]
+fn explicit_save_alias_does_not_collide_with_installed_savedata_directory() {
+    let (dir, mut runtime) = fixture(r#"
+        Plugins.link("savestruct.dll");
+        var sc = %[speed: 42];
+        (Dictionary.saveStruct incontextof sc)("file://./savedata//system.ksd");
+        var back = Scripts.evalStorage("savedata/system.ksd");
+        if (back.speed != 42) throw new Exception("wrong save mount");
+        var denied = false;
+        try { (Dictionary.saveStruct incontextof sc)("savedata/startup.tjs"); }
+        catch (e) { denied = true; }
+        if (!denied) throw new Exception("asset shadow admitted");
+        Debug.message("save alias ok");
+    "#);
+    let folder = dir.path().join("assets/savedata");
+    std::fs::create_dir(&folder).unwrap();
+    let original = folder.join("system.ksd");
+    std::fs::write(&original, b"installed").unwrap();
+    finish(&mut runtime, "save alias ok");
+    assert_eq!(std::fs::read(original).unwrap(), b"installed");
+    let storage = runtime.host.storage(ClientId(1)).unwrap();
+    assert!(storage.exists(&VfsPath::new(Mount::Save, "system.ksd").unwrap()));
+    assert!(!storage.exists(&VfsPath::new(Mount::Save, "startup.tjs").unwrap()));
 }
 
 #[test]

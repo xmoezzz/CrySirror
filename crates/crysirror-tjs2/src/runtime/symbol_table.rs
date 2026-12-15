@@ -404,6 +404,7 @@ impl Table {
 #[derive(Clone, Debug)]
 pub struct SymbolTable {
     table: RefCell<Table>,
+    content_revision: Cell<u64>,
 }
 
 impl Default for SymbolTable {
@@ -418,6 +419,7 @@ impl SymbolTable {
     pub fn with_hash_bits(hashbits: u32) -> Self {
         Self {
             table: RefCell::new(Table::new(hashbits)),
+            content_revision: Cell::new(0),
         }
     }
 
@@ -425,6 +427,15 @@ impl SymbolTable {
     /// (`tjsDictionaryClass::CreateNew`, `tjsDictionary.cpp:249-257`).
     pub fn with_dictionary_count(count: i64) -> Self {
         Self::with_hash_bits(hash_bits_for_count(count))
+    }
+
+    /// Changes after a write to the member table, independent of bucket order.
+    pub(crate) fn content_revision(&self) -> u64 {
+        self.content_revision.get()
+    }
+
+    fn note_write(&self) {
+        self.content_revision.set(self.content_revision.get().wrapping_add(1));
     }
 
     /// The number of buckets, for diagnostics and tests.
@@ -465,13 +476,16 @@ impl SymbolTable {
     pub fn insert(&self, name: impl Into<String>, value: Variant) {
         let mut table = self.table.borrow_mut();
         Table::add(&mut table, name.into(), value);
+        self.note_write();
     }
 
     /// `DeleteMember` / `DeleteByName` (`tjsObject.cpp:856-891`).  Answers
     /// whether the member was there, like the reference's `bool` result.
     pub fn remove(&self, name: &str) -> bool {
         let mut table = self.table.borrow_mut();
-        Table::delete(&mut table, name)
+        let removed = Table::delete(&mut table, name);
+        if removed { self.note_write(); }
+        removed
     }
 
     /// `Clear()` (`tjsObject.h:566`) is `DeleteAllMembers()`
@@ -484,6 +498,7 @@ impl SymbolTable {
             bucket.chain.clear();
         }
         table.count = 0;
+        self.note_write();
     }
 
     /// Visit every live member value without cloning (collector marking).

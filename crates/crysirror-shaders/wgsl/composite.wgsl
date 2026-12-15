@@ -2,8 +2,10 @@
 @group(0) @binding(1) var after: texture_2d<f32>;
 struct Params {
     // x progress; y vague (glitch: packed 0xRRGGBB tint or -1);
-    // z 0=crossfade/1=rule/2=blur/3=dim/4=glitch; w=dim phase or glitch block.
+    // z 0=crossfade/1=rule/2=blur/3=dim/4=glitch/5=zoom fade/6=scroll.
+    // w=dim phase or glitch block; zoom fade uses y/w as inverse scales.
     a: vec4<f32>,
+    // Scroll uses y for edge + 4 * stationary input, w for integer displacement.
     // Destination root rect in canvas pixels [x, y, w, h].
     rect: vec4<f32>,
 }
@@ -109,9 +111,62 @@ fn glitch(pos: vec2<f32>, a: vec4<f32>) -> vec4<f32> {
     }
     return vec4<f32>(linear(rgb / 255.0), centre.a / 255.0);
 }
+fn zoom_pixel(pos: vec2<f32>, scale: f32) -> vec2<i32> {
+    let centre = params.rect.zw * 0.5;
+    let local = floor(pos) - params.rect.xy;
+    return vec2<i32>(params.rect.xy + clamp(floor(centre + (local - centre) * scale),
+        vec2<f32>(0.0), params.rect.zw - 1.0));
+}
+fn zoom_fade(pos: vec2<f32>, a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    let t = params.a.x;
+    if t <= 0.0 { return vec4<f32>(a.rgb / max(a.a, 0.000001), a.a); }
+    if t >= 1.0 { return vec4<f32>(b.rgb / max(b.a, 0.000001), b.a); }
+    let local = floor(pos) - params.rect.xy;
+    if any(local < vec2<f32>(0.0)) || any(local >= params.rect.zw) {
+        return vec4<f32>(a.rgb / max(a.a, 0.000001), a.a);
+    }
+    let outgoing = glitch_bytes(textureLoad(before, zoom_pixel(pos, params.a.y), 0));
+    let incoming = glitch_bytes(textureLoad(after, zoom_pixel(pos, params.a.w), 0));
+    let step = round(t * 255.0);
+    var pixel = outgoing + floor((incoming - outgoing) * (step / 256.0));
+    if incoming.a == 0.0 {
+        pixel = vec4<f32>(outgoing.rgb, floor(outgoing.a * (255.0 - step) / 256.0));
+    } else if outgoing.a == 0.0 {
+        pixel = vec4<f32>(incoming.rgb, floor(incoming.a * step / 256.0));
+    }
+    return vec4<f32>(linear(pixel.rgb / 255.0), pixel.a / 255.0);
+}
+fn scroll(pos: vec2<f32>) -> vec4<f32> {
+    let pixel = vec2<i32>(floor(pos));
+    let local = pixel - vec2<i32>(params.rect.xy);
+    let size = vec2<i32>(round(params.rect.zw));
+    let config = i32(params.a.y);
+    let edge = config % 4;
+    let fixed = config / 4;
+    let axis = select(vec2<i32>(1, 0), vec2<i32>(0, 1), edge % 2 == 1);
+    let length = dot(axis, size);
+    let step = select(0, i32(params.a.w), params.a.x > 0.0);
+    let sign = select(1, -1, edge >= 2);
+    let coordinate = dot(axis, local);
+    let incoming = select((coordinate < step), (coordinate >= length - step), (sign < 0));
+    var color: vec4<f32>;
+    if any(local < vec2<i32>(0)) || any(local >= size) {
+        color = textureLoad(before, pixel, 0);
+    } else if incoming {
+        let offset = select(sign * (step - length), 0, fixed == 2);
+        color = textureLoad(after, pixel - axis * offset, 0);
+    } else {
+        let offset = select(sign * step, 0, fixed == 1);
+        color = textureLoad(before, pixel - axis * offset, 0);
+    }
+    return vec4<f32>(color.rgb / max(color.a, 0.000001), color.a);
+}
+
 @fragment fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    if (params.a.z > 5.5) { return scroll(pos.xy); }
     var a=textureLoad(before,vec2<i32>(pos.xy),0);
     var b=textureLoad(after,vec2<i32>(pos.xy),0);
+    if (params.a.z > 4.5) { return zoom_fade(pos.xy, a, b); }
     if (params.a.z > 3.5) { return glitch(pos.xy, a); }
     var w = params.a.x;
     if(params.a.z>1.5 && params.a.z<2.5) {

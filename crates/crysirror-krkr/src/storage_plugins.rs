@@ -184,6 +184,10 @@ pub fn install_fstat(rt: &mut Rt) {
             }),
         ],
     );
+    rt.register_object_native(storages, "clearStorageCaches", |rt: &mut Rt, _, _| {
+        rt.host_mut().storage_mut()?.clear_archive_names();
+        Ok(Variant::Void)
+    });
     for method in [
         "getTime",
         "setTime",
@@ -204,7 +208,6 @@ pub fn install_fstat(rt: &mut Rt) {
         "getMD5HashString",
         "searchPath",
         "getTemporaryName",
-        "clearStorageCaches",
     ] {
         rt.register_object_native(storages, method, move |_: &mut Rt, _, _: Vec<Variant>| {
             Err(unsupported(

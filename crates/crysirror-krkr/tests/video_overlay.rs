@@ -85,6 +85,9 @@ v.open("high.wmv");
 v.prepare();
 v.open("supported.wmv");
 v.prepare();
+v.close();
+v.prepare();
+Debug.message("prepare after close returned");
 "#).unwrap();
     let spec = serde_json::from_value(json!({
         "schema":2,"name":"video","content_revision":"1","canvas":[32,32],"assets":"assets",
@@ -99,4 +102,5 @@ v.prepare();
     let log = runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string();
     assert!(log.contains("VideoOverlay.prepare high_sd.mpg"), "{log}");
     assert!(log.contains("VideoOverlay.prepare supported.wmv"), "{log}");
+    assert!(log.contains("prepare after close returned"), "{log}");
 }

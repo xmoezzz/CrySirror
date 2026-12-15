@@ -54,8 +54,10 @@ pub struct AssetStatus {
 }
 pub(crate) type ImageFacts = ([u32; 2], bool, [u8; 32]);
 
-pub(crate) fn is_tlg(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tlg"))
+pub(crate) fn shares_image_preparation(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.eq_ignore_ascii_case("tlg") || ext.eq_ignore_ascii_case("webp")
+    })
 }
 
 #[derive(Clone)]
@@ -378,8 +380,8 @@ impl AsyncAssets {
                                 }
                             })
                     };
-                    let tlg = is_tlg(&name);
-                    let scratch = if tlg {
+                    let share_preparation = shares_image_preparation(&name);
+                    let scratch = if share_preparation {
                         let size = crysirror_image::encoded_dimensions_hint(&bytes)
                             .map(|[w, h]| crysirror_image::rgba_len(w, h))
                             .transpose()?
@@ -391,14 +393,14 @@ impl AsyncAssets {
                     } else {
                         None
                     };
-                    let resources = tlg.then(|| {
+                    let resources = share_preparation.then(|| {
                         crysirror_resource::DecodeContext::new(client).with_cancellation(cancel.clone())
                     });
                     let image = decoders.decode_with(
                         &name, &bytes, Some(&dependencies), resources.as_ref(), None,
                     )?;
                     cancel.check()?;
-                    let facts = tlg.then(|| (
+                    let facts = share_preparation.then(|| (
                         [image.width, image.height],
                         image.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255),
                         *blake3::hash(&bytes).as_bytes(),
@@ -554,7 +556,7 @@ fn load_model(
     )?;
     Ok(model)
 }
-/// A metadata handle cannot keep a replaced asset store alive. TLG lookups
+/// A metadata handle cannot keep a replaced asset store alive. TLG and WebP lookups
 /// enter the same cache and worker queue as owner-prefetch and rendering.
 #[derive(Clone)]
 pub(crate) struct ImagePreparation {
@@ -601,7 +603,7 @@ impl ImagePreparation {
     ) -> crysirror_core::Result<Option<ImageFacts>> {
         self.read_facts(client, path, decoders, wait).map_err(|error| {
             if error.is::<crysirror_tasks::CapacityExceeded>() {
-                crysirror_core::Error::Limit("TLG metadata preparation capacity")
+                crysirror_core::Error::Limit("shared image metadata preparation capacity")
             } else {
                 crysirror_core::Error::Io(format!("{error:#}"))
             }

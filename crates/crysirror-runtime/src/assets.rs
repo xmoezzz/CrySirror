@@ -13,7 +13,7 @@ use std::path::Path;
 #[path = "assets_async.rs"]
 mod asynchronous;
 pub use asynchronous::{AssetKind, AssetLease, AssetState, AssetStatus, AssetTicket};
-pub(crate) use asynchronous::{ImageFacts, ImagePreparation, is_tlg};
+pub(crate) use asynchronous::{ImageFacts, ImagePreparation, shares_image_preparation};
 
 /// Immutable assets with a capability root per client, not merely a string prefix.
 /// Explicit reload constructs a new store/runtime. This is not a native-code sandbox.

@@ -199,10 +199,10 @@ fn open(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant
 
 fn prepare(rt: &mut Rt, t: Option<ObjectHandle>, _: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "VideoOverlay.prepare")?;
-    let asset = overlay(rt, h, "VideoOverlay.prepare")?
-        .asset
-        .clone()
-        .ok_or_else(|| TjsError::runtime("VideoOverlay.prepare: no video is open"))?;
+    // krkrz Prepare returns without posting a period event once the movie is closed.
+    let Some(asset) = overlay(rt, h, "VideoOverlay.prepare")?.asset.clone() else {
+        return Ok(Variant::Void);
+    };
     // Accept only containers the shared decoders handle, so a later play
     // cannot have been reported ready for a format that will fail.
     let head = rt

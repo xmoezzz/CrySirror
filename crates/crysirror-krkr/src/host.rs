@@ -161,8 +161,10 @@ pub struct KrkrHost {
     pub executable: Option<String>,
     /// Configured user locale for getLangName.dll.
     pub locale: Option<String>,
+    pub(crate) steam_startup: crate::offline_plugins::SteamStartup,
     /// KAGParserEx linked: new parsers use the extended format.
     pub kag_ex: bool,
+    pub(crate) kag_exb: bool,
     /// Decoder capability names validated against this client's shared host.
     pub(crate) audio_codecs: BTreeSet<String>,
     pub(crate) ext_kag: bool,
@@ -309,7 +311,9 @@ impl KrkrHost {
             protect: Default::default(),
             executable: None,
             locale: None,
+            steam_startup: Default::default(),
             kag_ex: false,
+            kag_exb: false,
             audio_codecs: BTreeSet::new(),
             ext_kag: false,
             text_render: Default::default(),
@@ -402,13 +406,22 @@ impl KrkrHost {
     }
 
     fn begin_native_write(&mut self, name: &str, data: Vec<u8>) -> TjsResult<()> {
-        if !self.io_barrier || !self.can_suspend {
+        if !self.io_barrier {
             return Err(TjsError::runtime(
-                "native write requires a resumable saveStruct boundary",
+                "native write requires a saveStruct boundary",
             ));
         }
         if data.len() > 4 * 1024 * 1024 || self.writes.len() >= 64 {
             return Err(TjsError::runtime("native write budget"));
+        }
+        // Parser predicates/callbacks must return a value before KAG can
+        // continue. Preserve read-after-write and the synchronous error there.
+        if !self.can_suspend {
+            if !self.writes.is_empty() {
+                return Err(TjsError::runtime("native saveStruct write already pending"));
+            }
+            return self.storage()?.write_save_atomic(name, &data)
+                .map_err(|e| TjsError::runtime(format!("{e:#}")));
         }
         let write = self
             .storage()?
@@ -447,7 +460,7 @@ impl KrkrHost {
         }
         if matches!(
             op["op"].as_str(),
-            Some("clear" | "set" | "draw" | "copy" | "create")
+            Some("clear" | "set" | "draw" | "copy" | "transform_copy" | "copy_subtree" | "create")
         ) {
             if let Some(id) = op
                 .get("destination")
@@ -589,7 +602,7 @@ impl KrkrHost {
         if layer.constructed || layer.window != window {
             return Err(TjsError::runtime("invalid pending Layer binding"));
         }
-        if let Some(parent)=parent {
+        let absolute = if let Some(parent)=parent {
             let mut cursor=Some(parent);
             for _ in 0..64 {
                 let Some(id)=cursor else {break;};
@@ -599,9 +612,14 @@ impl KrkrHost {
                 cursor=node.parent;
             }
             if cursor.is_some() {return Err(TjsError::runtime("native parent depth"));}
-            self.layers.get_mut(&parent).unwrap().children.push(handle.0);
-        }
+            self.append_child(parent, handle.0)
+        } else {
+            None
+        };
         let layer=self.layer_mut(handle)?;
+        if let Some(absolute) = absolute {
+            layer.absolute = absolute;
+        }
         layer.parent=parent;
         layer.constructed=true;
         layer.dirty=true;
@@ -623,7 +641,7 @@ impl KrkrHost {
         };
         let primary = constructed && parent.is_none();
         let size = DEFAULT_LAYER_SIZE as i64;
-        let state = LayerState {
+        let mut state = LayerState {
             constructed,
             hint: String::new(),
             show_parent_hint: true,
@@ -668,13 +686,13 @@ impl KrkrHost {
         if let Some(p) = parent {
             let parent_state = self
                 .layers
-                .get_mut(&p)
+                .get(&p)
                 .ok_or_else(|| TjsError::runtime("Layer parent is not a constructed Layer"))?;
             if !parent_state.attached {
                 return Err(TjsError::runtime("Layer parent was invalidated"));
             }
-            parent_state.children.push(handle.0);
             parent_container = Some(parent_state.container());
+            state.absolute = self.append_child(p, handle.0).unwrap_or_default();
         }
         let shown = self.windows.get(&window).is_some_and(|w| w.visible) || !primary;
         if window!=0{self.layer_op(
@@ -686,12 +704,29 @@ impl KrkrHost {
             json!({"op":"present","id":slot,"layer":state.presentation(),
             "order":0,"parent":state.container(),"position":[0,0]}),
         );}
-        let mut state = state;
         state.presented = (window!=0).then_some((0, [0, 0]));
         if self.slot_owners.len() <= slot as usize { self.slot_owners.resize(slot as usize + 1, None); }
         self.slot_owners[slot as usize] = Some(handle.0);
         self.layers.insert(handle.0, state);
         Ok(())
+    }
+
+    /// KiriKiri AddChild appends at the front of the sibling stack. In
+    /// absolute mode, the joining child takes the last sibling's index + 1.
+    pub(crate) fn append_child(&mut self, parent: usize, child: usize) -> Option<i64> {
+        let state = &self.layers[&parent];
+        let absolute = if state.absolute_order_mode {
+            state
+                .children
+                .iter()
+                .map(|id| self.layers[id].absolute)
+                .max()
+                .map(|index| index.saturating_add(1))
+        } else {
+            None
+        };
+        self.layers.get_mut(&parent).unwrap().children.push(child);
+        absolute
     }
 
     /// krkr image resize: contents stay anchored at the top-left.
@@ -1053,6 +1088,9 @@ impl TjsHost for KrkrHost {
     /// index (krkrz AddChild/ObjectList::Add), not a reference to every script
     /// Layer ever constructed. Script fields and suspended frames trace theirs.
     fn gc_roots(&self, out: &mut Vec<ObjectHandle>) {
+        // Keep the cached macro table alive until the parser observes a replacement;
+        // the VM may reuse a reclaimed object's numeric handle.
+        out.extend(self.parsers.values().filter_map(|parser| parser.macro_table_root()));
         self.extra.roots(out);
         self.wave_data.roots(out);
         self.pads.roots(out);

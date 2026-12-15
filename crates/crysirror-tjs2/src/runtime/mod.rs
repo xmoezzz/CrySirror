@@ -1106,6 +1106,15 @@ impl<H: TjsHost + 'static> Runtime<H> {
         v.truncate(25);
         v
     }
+    /// A content revision for a live ordinary member table. Reads and rehashes
+    /// leave it unchanged. Native objects with separate element storage are
+    /// excluded, and a revision is only meaningful with its object handle.
+    pub fn object_member_revision(&self, object: ObjectHandle) -> Option<u64> {
+        let object = self.heap.get(object.0)?;
+        (object.valid && matches!(object.kind, ObjectKind::Ordinary))
+            .then(|| object.members.content_revision())
+    }
+
     pub fn object_members(&self, object: ObjectHandle) -> Vec<(String, Variant)> {
         self.heap[object.0].member_entries()
     }

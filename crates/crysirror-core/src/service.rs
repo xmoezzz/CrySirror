@@ -1685,6 +1685,9 @@ pub trait ImageMetadata: Send + Sync {
     /// opacity and fingerprint can be read as one decoded metadata record.
     /// Synchronous-only providers retain their normal size lookup.
     fn prepare_metadata(&self, _asset: &str) -> Result<bool> { Ok(true) }
+    /// Hint that a small PNG UI tree will soon require image metadata.
+    /// Optional and nonblocking. Missing assets still fail on demand.
+    fn prefetch_ui_metadata(&self, _directories: &[&str]) {}
     fn size(&self, asset: &str) -> Result<[u32; 2]>;
     /// True only when every decoded texel has alpha 255.
     fn opaque(&self, _asset: &str) -> Result<bool> {

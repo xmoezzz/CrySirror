@@ -90,6 +90,44 @@ fn layer_modulate_keeps_pixels_outside_the_drawing_clip() {
 }
 
 #[test]
+fn exb_multiline_and_native_parameter_macro_save_round_trip() {
+    let (_dir, mut rt) = fixture(r#"
+        Plugins.link("KAGParserExb.dll");
+        var p = new KAGParser();
+        p.ignoreCR = true;
+        p.multiLineTagEnabled = true;
+        p.macros.missing = void;
+        p.loadScenario("exb.ks");
+        var row = p.getNextTag();
+        if (row.tagname != "item" || row.value != "painted" || row.tail != "line")
+            throw "multiline parameter expansion";
+        var save = p.store();
+        if (save.paramMacros.quick[0] != "value" || save.paramMacros.quick[1] != "painted")
+            throw "original Exb macro pair array";
+        if (save.LocalVariables !== void || save.whileStack !== void)
+            throw "ExtKAGParser fields leaked into Exb save";
+        if (save.callStack.count != 1 || save.callStack[0].LocalVariablesCount !== void)
+            throw "Exb call frame layout";
+        var restored = new KAGParser();
+        restored.ignoreCR = true;
+        restored.multiLineTagEnabled = true;
+        restored.restore(save);
+        row = restored.getNextTag();
+        if (row.tagname != "item" || row.value != "painted")
+            throw "Exb restore did not rewind to scene label";
+        row = restored.getNextTag();
+        if (row.tagname != "done" || restored.callStackDepth != 0)
+            throw "Exb call frame did not resume";
+        Debug.message("exb save passed");
+    "#, &[
+        ("exb.ks", "*scene\n@pmacro name=quick value=painted\n@call storage=exb-callee.ks target=*inside\n@done\n"),
+        ("exb-callee.ks", "*inside\n@item quick \\\n tail=line\n@return\n"),
+    ]);
+    rt.tick(16, InputFrame::default()).unwrap();
+    assert!(rt.inspect()["sessions"][0]["native"]["log_tail"].to_string().contains("exb save passed"));
+}
+
+#[test]
 fn reparenting_precedes_same_tick_subtree_invalidation() {
     let (_dir, mut rt) = fixture(r#"
         var w = new Window(), root = new Layer(w, null);
@@ -100,6 +138,34 @@ fn reparenting_precedes_same_tick_subtree_invalidation() {
         invalidate child;
     "#, &[]);
     rt.tick(16, InputFrame::default()).unwrap();
+}
+
+#[test]
+fn attached_overlays_follow_existing_absolute_siblings() {
+    let (_dir, mut rt) = fixture(r#"
+        var w = new Window(); w.visible = true;
+        var base = new Layer(w, null); base.visible = true;
+        var portrait = new Layer(w, base); portrait.visible = true;
+        var dialogue = new Layer(w, base); dialogue.visible = true;
+        portrait.absolute = 1000;
+        dialogue.absolute = 2000;
+        var preview = new Layer(w, base); preview.visible = true;
+        var stash = new Layer(w, base);
+        var menu = new Layer(w, stash); menu.visible = true;
+        menu.absolute = -20;
+        if (preview.absolute != 2001 || preview.order != 2) throw "new preview was hidden behind the scene";
+        preview.absolute = -50;
+        preview.parent = base;
+        if (preview.absolute != 2003 || preview.order != 3) throw "reattached preview did not rise";
+        menu.parent = base;
+        if (menu.absolute != 2004 || menu.order != 4) throw "moved menu was hidden behind the scene";
+    "#, &[]);
+    rt.tick(16, InputFrame::default()).unwrap();
+    let layers = &rt.host.engine.layers;
+    let order = |id| layers.get(ClientId(1), id).unwrap().order;
+    assert!(order(4) < order(6));
+    assert!(order(6) < order(8));
+    assert!(order(8) < order(12));
 }
 
 #[test]
@@ -612,6 +678,49 @@ fn discarded_scripts_eval_runs_the_whole_voice_replay_command() {
 }
 
 #[test]
+fn held_ctrl_repeats_native_keydown_without_a_new_press_history_entry() {
+    let (_dir, mut rt) = fixture(r#"
+ class GameWindow extends Window {
+   function GameWindow() { super.Window(); }
+   function onKeyDown(key, shift) {
+     if (key != VK_CONTROL) return;
+     if (!(shift & ssCtrl) || !System.getKeyState(key)) throw 'Ctrl level missing';
+     if (shift & ssRepeat) {
+       if (System.getKeyState(key, false)) throw 'repeat leaked into press history';
+       Debug.message('ctrl-held');
+     } else {
+       if (!System.getKeyState(key, false)) throw 'Ctrl press history missing';
+       Debug.message('ctrl-pressed');
+     }
+   }
+   function onKeyUp(key, shift) {
+     if (key == VK_CONTROL) Debug.message('ctrl-released');
+   }
+ }
+ var w = new GameWindow();
+ w.visible = true;
+ Debug.message('ctrl-ready');
+ "#, &[]);
+    let idle = InputFrame::default();
+    let ctrl = InputFrame { buttons_down: buttons::CTRL, ..idle };
+    wait_for_startup_log(&mut rt, idle, "ctrl-ready");
+    rt.tick(16, ctrl).unwrap();
+    rt.tick(480, ctrl).unwrap();
+    let log = |rt: &Runtime| rt.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+    assert_eq!(log(&rt).matches("ctrl-pressed").count(), 1);
+    assert!(!log(&rt).contains("ctrl-held"));
+    rt.tick(32, ctrl).unwrap();
+    rt.tick(32, ctrl).unwrap();
+    assert_eq!(log(&rt).matches("ctrl-held").count(), 2);
+    rt.tick(16, idle).unwrap();
+    rt.tick(512, idle).unwrap();
+    assert_eq!(log(&rt).matches("ctrl-released").count(), 1);
+    assert_eq!(log(&rt).matches("ctrl-held").count(), 2);
+    rt.tick(16, ctrl).unwrap();
+    assert_eq!(log(&rt).matches("ctrl-pressed").count(), 2);
+}
+
+#[test]
 fn native_sound_parks_the_original_caller_until_shared_resources_and_voice_are_ready() {
     let (d, mut r) = fixture(
         r#"
@@ -729,6 +838,28 @@ fn original_dictionary_save_struct_uses_atomic_save_capability_and_original_utf1
 }
 
 #[test]
+fn parser_callback_can_commit_and_read_native_settings() {
+    let (_dir, mut runtime) = fixture(r#"
+        var parser = new KAGParser();
+        parser.ignoreCR = true;
+        parser.loadScenario('settings.ks');
+        if (parser.getNextTag().tagname != 'done') throw 'parser continuation';
+        if (!Storages.isExistentStorage(System.dataPath + 'settings.ksd')) throw 'callback not run';
+        Debug.message('settings callback committed');
+    "#, &[("settings.ks", r#"[iscript]
+        var state = %[fullscreen:false];
+        var path = System.dataPath + 'settings.ksd';
+        (Dictionary.saveStruct incontextof state)(path, 'z');
+        if (Scripts.evalStorage(path).fullscreen != false) throw 'settings not committed';
+[endscript]
+[done]
+"#)]);
+    runtime.tick(0, InputFrame::default()).unwrap();
+    assert!(runtime.inspect()["sessions"][0]["native"]["log_tail"]
+        .to_string().contains("settings callback committed"));
+}
+
+#[test]
 fn parser_save_uses_original_dictionary_fields_and_reloads_a_label_instead_of_exact_runtime_cursor()
 {
     let (_d, mut r) = fixture(
@@ -740,11 +871,15 @@ fn parser_save_uses_original_dictionary_fields_and_reloads_a_label_instead_of_ex
  var m=p.macros;(Dictionary.assign incontextof m)(%[hello:'[item value=macro][macropop]']);
  if(p.getNextTag().value!='second')throw new Exception('second replay');
  if(p.getNextTag().value!='macro')throw new Exception('live macro dictionary');
+ m.hello='[item value=updated][macropop]';
+ if(p.getNextTag().value!='updated'||p.macros!==m)throw new Exception('updated macro dictionary');
+ delete m.hello;
+ if(p.getNextTag().tagname!='hello')throw new Exception('deleted macro definition still expanded');
  Debug.message('native-parser-save-ready');
  "#,
         &[(
             "first.ks",
-            "*start\n[item value=first][item value=second][hello]\n",
+            "*start\n[item value=first][item value=second][hello][hello][hello]\n",
         )],
     );
     r.tick(0, InputFrame::default()).unwrap();
@@ -1277,6 +1412,41 @@ fn native_crossfade_uses_engine_clock_and_exchanges_once() {
     assert!(r.host.engine.layers.crossfade(ClientId(1),4).is_none());
     let log=r.inspect()["sessions"][0]["native"]["log_tail"].to_string();
     assert_eq!(log.matches("crossfade complete").count(),1,"{log}");
+}
+
+#[test]
+fn built_in_scroll_defaults_to_left_and_accepts_stationary_source() {
+    let (_dir, mut runtime) = fixture(r#"
+        var w = new Window(), root = new Layer(w, null);
+        var a = new Layer(w, root), b = new Layer(w, root);
+        var c = new Layer(w, root), d = new Layer(w, root);
+        a.visible = true; c.visible = true;
+        a.beginTransition('scroll', true, b, %[time: 100]);
+        c.beginTransition('scroll', true, d, %[time: 100, from: sttBottom, stay: ststStaySrc]);
+    "#, &[]);
+    runtime.tick(0, InputFrame::default()).unwrap();
+    for (id, edge, stationary) in [(4, "left", None), (8, "bottom", Some("incoming"))] {
+        let transition = runtime.host.engine.layers.crossfade(ClientId(1), id).unwrap();
+        assert_eq!(serde_json::to_value(&transition.effect).unwrap(),
+                   serde_json::json!({"kind":"scroll","from":edge,"stationary":stationary}));
+    }
+}
+
+#[test]
+fn extnagano_zoomfade_uses_the_native_percentage_options() {
+    let (_dir, mut runtime) = fixture(r#"
+        var w = new Window(), root = new Layer(w, null);
+        var outgoing = new Layer(w, root), incoming = new Layer(w, root);
+        Plugins.link('extNagano.dll');
+        outgoing.visible = true;
+        outgoing.beginTransition('zoomfade', true, incoming, %[time:100, zoom1:150]);
+        if (!outgoing.inTransition) throw 'zoom fade did not begin';
+    "#, &[]);
+    runtime.tick(0, InputFrame::default()).unwrap();
+    let transition = runtime.host.engine.layers.crossfade(ClientId(1), 4).unwrap();
+    let effect = transition.effect.as_ref().unwrap();
+    assert_eq!(effect.zoom_sample(0, 100), Some((0, [1.0, 0.5])));
+    assert_eq!(effect.zoom_sample(100, 100), Some((255, [2.0 / 3.0, 1.0])));
 }
 
 #[test]

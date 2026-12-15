@@ -109,14 +109,28 @@ diagnostics, not complete engine-wide accounting. Switch's shared backend
 tracks submission retirement; inspect its actual allocator/driver diagnostics
 before claiming process-wide memory measurements.
 
-For ordinary TLG assets, metadata queries, prefetch and visible image lookups
+### Prepared CPU asset cache
+
+On publication, the runtime compares the decoded payload size and current
+residency against the prepared-cache budget. Under pressure it can reclaim
+recent automatic entries before the idle timer expires. It first checks that
+enough bytes are reclaimable, then removes the least recently used entries
+until the incoming payload fits. Explicit tickets, active streaming leases
+and payloads shared with consumers retain their ownership.
+
+If current owners prevent admission, the error reports the resident and
+incoming byte counts. An automatic request denied for this reason can decode
+again on a subsequent lookup once sufficient space is available. Oversized
+payloads and decoder errors retain their failure status.
+
+For ordinary TLG and WebP assets, metadata queries, prefetch and visible image lookups
 share the prepared image entry for the client and resolved path. The worker
 derives dimensions, verified opacity and the encoded content fingerprint from
 the same decode. The RGBA surface uses the existing prepared cache budget, and
 the worker uses the shared image scratch budget. A mount refresh invalidates
 the ticket and its metadata together.
 
-Image workers can reuse prepared TLG pixels after verifying the encoded bytes
+Image workers can reuse prepared TLG and WebP pixels after verifying the encoded bytes
 through the job's scoped reader. The lookup is nonblocking and checks the
 client, resolved path, dimensions and fingerprint. The destination copy stays
 within the job's scratch reservation. In an ordered composite, consecutive
@@ -130,6 +144,9 @@ For a storage load, the runtime reserves both buffers during conversion from
 the I/O vector to shared storage and returns the temporary charge immediately.
 The remaining reservation follows the source through rendering and shaping.
 Bitmap faces also retain their separate decoded coverage reservation.
+On 64-bit Windows, Linux and macOS, worker-loaded TTC/OTC collections have a
+64 MiB encoded input limit. Other worker font inputs retain a 32 MiB limit.
+The 256 MiB dynamic font budget includes the full collection and I/O overlap.
 
 ### wgpu subtree rendering
 

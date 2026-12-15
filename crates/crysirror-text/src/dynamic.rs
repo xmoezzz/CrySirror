@@ -9,6 +9,17 @@ use std::{
 };
 /// Maximum encoded size of one font face source.
 pub const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
+/// Encoded size ceiling for worker-loaded outline fonts. Desktop collections
+/// can contain several faces sharing tables in one immutable byte buffer.
+pub fn outline_source_limit(prefix: &[u8]) -> usize {
+    if cfg!(all(target_pointer_width = "64", any(target_os = "windows", target_os = "linux", target_os = "macos")))
+        && prefix.starts_with(b"ttcf")
+    {
+        64 * 1024 * 1024
+    } else {
+        MAX_FONT_BYTES
+    }
+}
 /// Worker-prepared outline/shaping font; publication performs no parsing.
 pub struct PreparedFontFace {
     pub(crate) font: Option<FontArc>,
@@ -28,7 +39,7 @@ impl PreparedFontFace {
     /// Validate both outline and shaping backends on a CPU worker.
     pub fn prepare(bytes: Arc<[u8]>, face_index: u32) -> Result<Self> {
         ensure!(
-            !bytes.is_empty() && bytes.len() <= MAX_FONT_BYTES,
+            !bytes.is_empty() && bytes.len() <= outline_source_limit(&bytes),
             "font byte limit"
         );
         // WOFF/WOFF2 sources are decoded to their sfnt once, here.

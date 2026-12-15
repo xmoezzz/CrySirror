@@ -1399,8 +1399,14 @@ fn install_window(rt: &mut Rt) {
             let h = this_of(rt, t, "Window.fullScreen")?;
             let enabled = v.is_truthy();
             rt.host_mut().push_log(format!("Window.fullScreen = {enabled}"));
-            if is_output_window(rt,h) {rt.host_mut()
-                .ui_op(json!({"op":"set_fullscreen","enabled":enabled}));}
+            if is_output_window(rt, h) {
+                // Win32 SetFullScreenMode shows the window on either mode
+                // change. KAG scripts may only set visible for windowed startup.
+                if enabled != rt.object_member(h, "__fullscreen").is_truthy() {
+                    set_window_visible(rt, h, true)?;
+                }
+                rt.host_mut().ui_op(json!({"op":"set_fullscreen","enabled":enabled}));
+            }
             rt.set_object_member(h, "__fullscreen", Variant::Integer(enabled as i64));
             Ok(())
         },
@@ -1622,16 +1628,9 @@ fn install_window(rt: &mut Rt) {
                     if boolean(&v) && !is_output_window(rt,h) && !crate::adapter::modal_window::contains(rt.host(),h.0) {
                         return Err(unsupported("secondary Window.visible=true","multiple engine output windows"));
                     }
-                    let w = window_mut(rt, h)?;
-                    w.visible = boolean(&v);
-                    let mut roots = Vec::new();
-                    w.append_roots(&mut roots);
-                    for p in roots {
-                        if let Some(l) = rt.host_mut().layers.get_mut(&p) {
-                            l.dirty = true;
-                        }
-                    }
-                    if !boolean(&v) {
+                    let visible = boolean(&v);
+                    set_window_visible(rt, h, visible)?;
+                    if !visible {
                         if let Some(modal)=rt.host_mut().modal_windows.iter_mut().find(|m|m.window==h.0){modal.closed=true;}
                     }
                     Ok(())
@@ -1653,6 +1652,19 @@ fn install_window(rt: &mut Rt) {
 
 fn is_output_window(rt:&Rt,h:ObjectHandle)->bool {
     rt.host().windows.get(&h.0).is_some_and(|window|window.output)
+}
+
+fn set_window_visible(rt: &mut Rt, h: ObjectHandle, visible: bool) -> Result<()> {
+    let window = window_mut(rt, h)?;
+    window.visible = visible;
+    let mut roots = Vec::new();
+    window.append_roots(&mut roots);
+    for root in roots {
+        if let Some(layer) = rt.host_mut().layers.get_mut(&root) {
+            layer.dirty = true;
+        }
+    }
+    Ok(())
 }
 
 /// The inner size is script state for the displayed size. The desktop host owns
@@ -2636,9 +2648,6 @@ fn install_layer(rt: &mut Rt) {
                             "native primary-tree replacement mapping",
                         ));
                     }
-                    if l.parent == Some(parent.0) {
-                        return Ok(());
-                    }
                     let mut cursor = Some(parent.0);
                     let mut depth = 0;
                     while let Some(id) = cursor {
@@ -2656,19 +2665,18 @@ fn install_layer(rt: &mut Rt) {
                     if let Some(old) = old_parent.and_then(|id| rt.host_mut().layers.get_mut(&id)) {
                         old.children.retain(|id| *id != h.0);
                     }
-                    rt.host_mut()
-                        .layers
-                        .get_mut(&parent.0)
-                        .unwrap()
-                        .children
-                        .push(h.0);
+                    // Native SetParent joins again even when the parent is unchanged.
+                    let absolute = rt.host_mut().append_child(parent.0, h.0);
                     let l = rt.host_mut().layer_mut(h)?;
                     l.parent = Some(parent.0);
+                    if let Some(absolute) = absolute {
+                        l.absolute = absolute;
+                    }
                     l.dirty = true;
                     // Removing the old parent recursively removes its retained
                     // descendants. Publish the move before another script call
                     // can invalidate that subtree in the same VM turn.
-                    if l.attached {
+                    if l.attached && old_parent != Some(parent.0) {
                         let id = l.container();
                         let next = rt.host().layer(parent)?.container();
                         rt.host_mut().layer_op(json!({"op":"set_parent","id":id,"parent":next}));

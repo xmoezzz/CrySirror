@@ -194,15 +194,15 @@ fn renderer_image_and_model_import_use_background_common_cache() {
 
 #[cfg(feature = "arc-formats")]
 #[test]
-fn tlg_metadata_prefetch_and_visible_lookup_share_prepared_pixels() {
+fn tlg_and_webp_metadata_prefetch_and_visible_lookup_share_prepared_pixels() {
     use crysirror_core::service::HostServices;
 
-    struct TlgSource {
+    struct ImageSource {
         encoded: Vec<u8>,
         reads: AtomicUsize,
     }
 
-    impl ClientStorage for TlgSource {
+    impl ClientStorage for ImageSource {
         fn read(&self, _: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
             self.reads.fetch_add(1, Ordering::Relaxed);
             Ok(self.encoded.clone())
@@ -218,7 +218,7 @@ fn tlg_metadata_prefetch_and_visible_lookup_share_prepared_pixels() {
         }
     }
 
-    fn source(blue: u8, alpha: u8) -> Arc<TlgSource> {
+    fn tlg(blue: u8, alpha: u8) -> Vec<u8> {
         let mut encoded = b"TLG5.0\0raw\x1a\x04".to_vec();
         for value in [1u32, 1, 1, 0] {
             encoded.extend(value.to_le_bytes());
@@ -226,19 +226,25 @@ fn tlg_metadata_prefetch_and_visible_lookup_share_prepared_pixels() {
         for value in [blue, 2, 1, alpha] {
             encoded.extend([1, 1, 0, 0, 0, value]);
         }
-        Arc::new(TlgSource { encoded, reads: AtomicUsize::new(0) })
+        encoded
     }
 
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("assets")).unwrap();
     let project = dir.path().join("project.json");
-    std::fs::write(&project, br#"{"schema":2,"name":"tlg cache","content_revision":"1","canvas":[16,16],"assets":"assets","clients":[{"name":"a","adapter":"crysirror-script-v1","game":"a"}]}"#).unwrap();
+    std::fs::write(&project, br#"{"schema":2,"name":"shared image cache","content_revision":"1","canvas":[16,16],"assets":"assets","clients":[{"name":"a","adapter":"crysirror-script-v1","game":"a"}]}"#).unwrap();
     let mut runtime = Runtime::load(&project, &dir.path().join("state")).unwrap();
     let client = ClientId(1);
-    let path = "picture.TLG";
+    // A lossless 1x1 WebP with RGBA [3, 2, 5, 127], generated for this test.
+    let webp = b"RIFF\x22\x00\x00\x00WEBPVP8L\x15\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x50\x01\x85\x00\x02\xa0\xa0\x69\x41\xff\x62\x44\x44\xff\x03\x00";
     let meta = runtime.host.image_metadata(client).unwrap();
-    for (prefetch_first, blue, alpha) in [(false, 3, 255), (true, 6, 127)] {
-        let source = source(blue, alpha);
+    for (path, prefetch_first, encoded, pixels) in [
+        ("picture.TLG", false, tlg(3, 255), [3, 2, 5, 255]),
+        ("picture.TLG", true, tlg(6, 127), [3, 2, 8, 127]),
+        ("picture.WebP", false, webp.to_vec(), [3, 2, 5, 127]),
+        ("picture.WebP", true, webp.to_vec(), [3, 2, 5, 127]),
+    ] {
+        let source = Arc::new(ImageSource { encoded, reads: AtomicUsize::new(0) });
         runtime.assets.refresh_storage(client, source.clone()).unwrap();
         runtime.assets.set_nonblocking(true);
         if prefetch_first {
@@ -250,11 +256,11 @@ fn tlg_metadata_prefetch_and_visible_lookup_share_prepared_pixels() {
             std::thread::yield_now();
         }
         assert_eq!(meta.size(path).unwrap(), [1, 1]);
-        assert_eq!(meta.opaque(path).unwrap(), alpha == 255);
+        assert_eq!(meta.opaque(path).unwrap(), pixels[3] == 255);
         assert_eq!(meta.fingerprint(path).unwrap(), *blake3::hash(&source.encoded).as_bytes());
         assert!(runtime.assets.prefetch_image(client, path).unwrap());
         let image = runtime.assets.image_for(client, path).unwrap().unwrap();
-        assert_eq!(image.rgba, [3, 2, blue + 2, alpha]);
+        assert_eq!(image.rgba, pixels);
         assert_eq!(source.reads.load(Ordering::Relaxed), 1);
         assert_eq!(runtime.assets.tasks_inspect()["resident_bytes"], 4);
     }

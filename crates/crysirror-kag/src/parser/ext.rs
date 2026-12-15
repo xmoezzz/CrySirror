@@ -48,6 +48,27 @@ impl KagParser {
     pub fn is_ext_kag(&self) -> bool {
         self.ext.is_some()
     }
+    /// Exb shares the multiline lexer and parameter handling, without the
+    /// ExtKAGParser local scopes or WHILE control stack.
+    pub fn enable_exb(&mut self) {
+        self.enable_ext_kag();
+        self.exb = true;
+    }
+    pub fn is_exb(&self) -> bool {
+        self.exb
+    }
+    pub fn fuzzy_return(&self) -> bool {
+        self.is_ext_kag() && self.fuzzy_return
+    }
+    /// ExtKAGParser 0.1.4.3 keeps this switch on the parser owner. Store
+    /// and Restore do not serialize it; assignment copies it.
+    pub fn set_fuzzy_return(&mut self, enabled: bool) -> Result<()> {
+        if !self.is_ext_kag() {
+            return Err(KagError::host("ExtKAGParser dialect required"));
+        }
+        self.fuzzy_return = enabled;
+        Ok(())
+    }
     pub fn multi_line_tag_enabled(&self) -> bool {
         self.ext.as_ref().is_some_and(|s| s.multi_line)
     }
@@ -153,6 +174,9 @@ impl KagParser {
         Ok(())
     }
     pub(super) fn local_scope_base(&self) -> usize {
+        if self.exb {
+            return 1;
+        }
         self.call_stack
             .last()
             .map_or(1, |f| f.resume.local_depth + 1)
@@ -171,7 +195,7 @@ impl KagParser {
         }
     }
     pub(super) fn push_ext_locals<H: KagHost>(&mut self, tag: &Tag, host: &mut H) -> Result<()> {
-        if self.ext.is_none() {
+        if self.exb || self.ext.is_none() {
             return Ok(());
         }
         if self.local_variables_depth() >= MAX_LOCAL_DEPTH {
@@ -297,7 +321,7 @@ impl KagParser {
         Ok(())
     }
     pub(super) fn validate_ext_condition(&self, tag: &Tag) -> Result<()> {
-        if self.ext.is_some()
+        if !self.exb && self.ext.is_some()
             && matches!(
                 tag.tagname.as_str(),
                 "elsif" | "else" | "endif" | "endignore"
@@ -315,7 +339,7 @@ impl KagParser {
         Ok(())
     }
     pub(super) fn handle_ext_loop<H: KagHost>(&mut self, tag: &Tag, host: &mut H) -> Result<bool> {
-        if self.ext.is_none() {
+        if self.exb || self.ext.is_none() {
             return Ok(false);
         }
         match tag.tagname.as_str() {
@@ -433,6 +457,7 @@ impl KagParser {
             return Ok(false);
         }
         match tag.tagname.as_str() {
+            "localvar" | "pushlocalvar" | "poplocalvar" if self.exb => Ok(false),
             "localvar" => {
                 host.sync_parser_state(self)?;
                 host.local_variables(tag, false, false)?;
@@ -468,6 +493,17 @@ impl KagParser {
                 }
                 ext.parameter_macros.insert(name.to_owned(), attrs);
                 Ok(true)
+            }
+            "erasepmacro" if self.exb => {
+                let name = self.required_attr_string(tag, "name", host)?;
+                if self.ext.as_mut().unwrap().parameter_macros.remove(&name).is_none() {
+                    return Err(self.parse_error(tag.span, format!("unknown parameter macro {name:?}")));
+                }
+                Ok(true)
+            }
+            "amacro" | "eraseamacro" if self.exb => {
+                // SATD-kag-exb-parser
+                Err(self.parse_error(tag.span, "KAGParserExb attribute-name macros are unsupported"))
             }
             _ => Ok(false),
         }
@@ -585,7 +621,7 @@ pub(super) fn tjs_quote(value: &str) -> String {
 pub(super) fn kag_quote(value: &str) -> String {
     let mut out = String::from("\"");
     for c in value.chars() {
-        if c == '`' || c == '"' {
+        if matches!(c, '`' | '"' | '\r' | '\n') {
             out.push('`');
         }
         out.push(c);
@@ -615,7 +651,13 @@ impl KagParser {
                     end = cursor;
                     break;
                 };
-                if ch == '\n' || ch == '\r' {
+                // ExtKAGParser records an inline script as an eval argument
+                // with escaped CR/LF in a single logical macro line. Also
+                // accept older CrySirror macro tables containing raw CR/LF.
+                if matches!(ch, '\n' | '\r')
+                    && !(quote.is_some() && (escaped
+                        || self.macro_stack.last().is_some_and(|frame| frame.previous_params.is_some())))
+                {
                     if bracket || quote.is_some() {
                         return Err(self.parse_error(
                             SourceSpan::new(start, cursor),
@@ -630,7 +672,9 @@ impl KagParser {
                         end = cursor + 1;
                         break;
                     }
-                    if ch == '\\' && boundary {
+                    if ch == '\\' && boundary
+                        && (!self.exb || matches!(source.as_bytes().get(cursor + 1), Some(b'\r' | b'\n')))
+                    {
                         if !self.multi_line_tag_enabled() {
                             return Err(self.parse_error(
                                 SourceSpan::new(start, cursor + 1),
@@ -746,6 +790,15 @@ mod tests {
         p.load_scenario_text("authored.ks", source).unwrap();
         p
     }
+    #[test]
+    fn recorded_inline_script_expands_as_a_single_eval() {
+        let mut parser = parser("[macro name=interlude]\n[iscript]\nvar label = \"later` scene\";\nlabel += ' end';\n[endscript]\n[endmacro]\n[interlude][done]");
+        let eval = parser.next_tag().unwrap().unwrap();
+        assert_eq!(eval.tagname, "eval");
+        assert_eq!(eval.literal_attr("exp"), Some("var label = \"later` scene\";\r\nlabel += ' end';\r\n"));
+        assert_eq!(parser.next_tag().unwrap().unwrap().tagname, "done");
+    }
+
     #[test]
     fn nested_loops_resume_macros_without_replaying_init_or_excluded_effects() {
         let mut p = parser(

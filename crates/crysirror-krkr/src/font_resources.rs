@@ -1,12 +1,12 @@
 //! Native font naming/wait policy over the engine's asynchronous font library.
 //! Reference: wtnbgo/addFont @ 86e6ecc27844a2b4aea8ca9d171061b70bd0072b,
 //! complete main.cpp/readme.txt inspected. Native registration is private to the
-//! process and returns registered face count. This facade currently admits only
-//! single-face sources; collection-wide native registration fails explicitly.
+//! process and returns the registered face count. A collection keeps the VM
+//! suspended until every selected face is available through the font library.
 //! Both native extraction policies use the engine capability storage: no
 //! temporary installation or global OS font registration is needed.
 use crate::natives::{Rt, font_property};
-use crysirror_core::service::{FontJob, FontLibrary, FontLoadSource, FontLoadSpec, FontLoadState};
+use crysirror_core::service::{FontInfo, FontJob, FontLibrary, FontLoadSource, FontLoadSpec, FontLoadState};
 use crysirror_tjs2::{
     runtime::{ObjectHandle, Variant},
     Result, TjsError,
@@ -15,10 +15,17 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(crate) struct Fonts {
     pub library: Option<Arc<dyn FontLibrary>>,
-    pub pending: Option<(String, FontJob)>,
-    pub pending_binding: Option<String>,
+    pending: Option<Registration>,
     pub mapped: std::collections::BTreeMap<String, String>,
     pub loaded: std::collections::BTreeMap<String, crysirror_core::service::FontInfo>,
+}
+struct Registration {
+    name: String,
+    source: FontLoadSource,
+    ticket: FontJob,
+    binding: Option<String>,
+    deliver_count: bool,
+    faces: Vec<FontInfo>,
 }
 pub(crate) fn add(rt: &mut Rt, name: String) -> Result<Variant> {
     begin(rt, name, None)
@@ -80,7 +87,7 @@ fn begin_mode(rt: &mut Rt, source_name: String, mapping: Option<(String, u16)>,s
                 .mapped
                 .insert(binding.clone(), info.alias);
         }
-        return Ok(Variant::Integer(1));
+        return Ok(Variant::Integer(i64::from(info.collection_faces)));
     }
     if !rt.host().can_suspend {
         return Err(TjsError::runtime(
@@ -123,17 +130,19 @@ fn begin_mode(rt: &mut Rt, source_name: String, mapping: Option<(String, u16)>,s
     let ticket = lib
         .begin(FontLoadSpec {
             name: name.clone(),
-            source,
+            source: source.clone(),
             face_index: 0,
         })
         .map_err(|e| TjsError::runtime(format!("System.addFont: {e}")))?;
-    rt.host_mut().fonts.pending_binding = mapping.map(|(binding, _)| binding);
-    rt.host_mut().fonts.pending = Some((name, ticket));
+    rt.host_mut().fonts.pending = Some(Registration {
+        name, source, ticket, deliver_count: suspend && mapping.is_none(),
+        binding: mapping.map(|(binding, _)| binding), faces: Vec::new(),
+    });
     if suspend {rt.request_suspend();}
     Ok(Variant::Integer(1))
 }
 pub(crate) fn poll(rt: &mut Rt) -> anyhow::Result<bool> {
-    let Some((name, ticket)) = rt.host().fonts.pending.clone() else {
+    let Some(ticket) = rt.host().fonts.pending.as_ref().map(|reg| reg.ticket) else {
         return Ok(true);
     };
     let lib = rt
@@ -142,41 +151,56 @@ pub(crate) fn poll(rt: &mut Rt) -> anyhow::Result<bool> {
         .library
         .clone()
         .ok_or_else(|| anyhow::anyhow!("engine font library absent"))?;
-    match lib.status(ticket)? {
-        FontLoadState::Pending => Ok(false),
-        FontLoadState::Failed(error) => {
-            rt.host_mut().fonts.pending = None;
-            rt.host_mut().fonts.pending_binding = None;
-            lib.release_job(ticket)?;
-            anyhow::bail!("System.addFont({name:?}): {error}")
+    let state = lib.status(ticket)?;
+    if matches!(state, FontLoadState::Pending) {
+        return Ok(false);
+    }
+    lib.release_job(ticket)?;
+    let mut reg = rt.host_mut().fonts.pending.take().expect("pending registration");
+    let result = (|| -> anyhow::Result<bool> {
+        let info = match state {
+            FontLoadState::Ready(info) => info,
+            FontLoadState::Failed(error) => anyhow::bail!("{error}"),
+            FontLoadState::Pending => unreachable!(),
+        };
+        let count = info.collection_faces;
+        let index = info.face_index;
+        reg.faces.push(info);
+        anyhow::ensure!(count > index && index as usize == reg.faces.len() - 1
+            && count == reg.faces[0].collection_faces, "inconsistent font collection metadata");
+        if index + 1 < count {
+            reg.ticket = lib.begin(FontLoadSpec {
+                name: reg.name.clone(), source: reg.source.clone(), face_index: index + 1,
+            })?;
+            return Ok(false);
         }
-        FontLoadState::Ready(info) => {
-            lib.release_job(ticket)?;
-            if info.collection_faces != 1 {
-                lib.release_font(info.handle)?;
-                rt.host_mut().fonts.pending = None;
-                anyhow::bail!(
-                    "System.addFont: collection-wide native registration unsupported ({} faces); shared font service supports explicit face selection",
-                    info.collection_faces
-                );
-            }
-            let host = rt.host_mut();
-            let binding = host.fonts.pending_binding.take();
-            if binding.is_none() && !lib.is_loaded(&host.font)? {
-                host.font = info.alias.clone();
-            }
-            host.push_log(format!(
-                "[addFont] {name}: {} {:?} revision {}",
-                info.digest, info.families, info.revision
-            ));
-            if let Some(binding) = binding {
-                host.fonts.mapped.insert(binding, info.alias.clone());
-            }
-            host.fonts.loaded.insert(name, info);
-            host.fonts.pending = None;
-            host.api_calls += 1;
-            Ok(true)
+        let first = &reg.faces[0];
+        let host = rt.host_mut();
+        if let Some(binding) = reg.binding.take() {
+            host.fonts.mapped.insert(binding, first.alias.clone());
+        } else if !lib.is_loaded(&host.font)? {
+            host.font = first.alias.clone();
         }
+        host.push_log(format!("[addFont] {}: {} face(s), {:?}", reg.name, count, first.families));
+        host.fonts.loaded.insert(reg.name.clone(), first.clone());
+        host.api_calls += 1;
+        if reg.deliver_count {
+            rt.set_resume_value(Variant::Integer(i64::from(count)));
+        }
+        Ok(true)
+    })();
+    match result {
+        Ok(false) => {
+            rt.host_mut().fonts.pending = Some(reg);
+            Ok(false)
+        }
+        Err(error) => {
+            for face in reg.faces {
+                lib.release_font(face.handle)?;
+            }
+            Err(error.context(format!("System.addFont({:?})", reg.name)))
+        }
+        done => done,
     }
 }
 pub(crate) struct RasterSize {

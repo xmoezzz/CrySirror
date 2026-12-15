@@ -3743,6 +3743,7 @@ dependencies = [
  "rustybuzz",
  "self_cell",
  "serde",
+ "skrifa",
  "unicode-bidi",
  "unicode-bidi-mirroring",
  "unicode-linebreak",

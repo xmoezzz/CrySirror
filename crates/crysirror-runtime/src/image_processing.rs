@@ -2,7 +2,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! One shared CPU image pipeline for native adapters and public bitmap jobs.
-use crate::assets::{ImagePreparation, is_tlg};
+use crate::assets::{ImagePreparation, shares_image_preparation};
 use crysirror_core::{Error, Result, image_processing::*, service::ClientStorage, state::ClientId};
 use crysirror_image::{DecoderRegistry, ImageSurface, effects::ImageEffect};
 use crysirror_tasks::{Task, TaskPool};
@@ -168,11 +168,7 @@ pub(crate) fn begin(
     let input_extent = input_size(owner, &input, 0, &mut graph_nodes, &mut graph_bytes)?;
     let size = effect_output_size(input_extent, &effects)?;
     let scratch_bytes = effect_scratch_bytes(input_extent, &effects)?;
-    if !effects.is_empty()
-        && u64::from(size[0]) * u64::from(size[1]) > crysirror_image::effects::MAX_EFFECT_PIXELS
-    {
-        return Err(Error::Limit("image effect pixel budget"));
-    }
+
     validate_effect_context(&input, &effects)?;
     let bytes =
         crysirror_image::rgba_len(size[0], size[1]).map_err(|e| Error::Io(e.to_string()))?;
@@ -318,7 +314,7 @@ fn effect_output_size(mut size: [u32; 2], effects: &[ImageEffect]) -> Result<[u3
             _ => (),
         }
         crysirror_image::rgba_len(size[0], size[1]).map_err(|e| Error::Io(e.to_string()))?;
-        if u64::from(size[0]) * u64::from(size[1]) > crysirror_image::effects::MAX_EFFECT_PIXELS {
+        if u64::from(size[0]) * u64::from(size[1]) > effect.max_pixel_count() {
             return Err(Error::Limit("image effect output pixel budget"));
         }
     }
@@ -821,11 +817,7 @@ fn input_size_inner(
             let scratch = effect_scratch_bytes(size, &effects)?;
             let size = effect_output_size(size, &effects)?;
             if !effects.is_empty() {
-                if u64::from(size[0]) * u64::from(size[1])
-                    > crysirror_image::effects::MAX_EFFECT_PIXELS
-                {
-                    return Err(Error::Limit("nested image effect pixel budget"));
-                }
+
                 *bytes = bytes
                     .checked_add(scratch)
                     .filter(|n| *n <= 256 * 1024 * 1024)
@@ -1297,7 +1289,7 @@ fn load_scoped_asset(
         // Keep the stream and fingerprint validation even on a cache hit.
         // The prepared cache may predate an edit to a loose mounted asset.
         if path.mount() == Mount::Asset
-            && is_tlg(path.relative())
+            && shares_image_preparation(path.relative())
             && let Some(image) = prepared.and_then(|cache| {
                 cache.verified_image(owner, path.relative(), size, hash)
             })
@@ -1413,6 +1405,31 @@ mod budget_tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_pointwise_color_effects_admit_full_size_sprite_inputs() {
+        let size = [1451, 3198];
+        let effects = [ImageEffect::Grayscale, ImageEffect::Gamma {
+            gamma: [2.1, 1.0, 1.0], floor: [0; 3], ceiling: [255; 3],
+        }];
+        assert_eq!(effect_output_size(size, &effects).unwrap(), size);
+        assert!(effect_scratch_bytes(size, &effects).unwrap() >= 4 * 1451 * 3198);
+        assert!(effect_output_size([4097, 4096], &effects).is_err());
+        assert!(effect_output_size(size, &[ImageEffect::Flip {
+            horizontal: true, vertical: false,
+        }]).is_err());
+
+        let image = ImageSurface {
+            width: size[0],
+            height: size[1],
+            rgba: [255, 0, 0, 127].repeat((size[0] * size[1]) as usize),
+        };
+        let gray = image.apply_effect(&effects[0]).unwrap();
+        assert_eq!(&gray.rgba[..4], [53, 53, 53, 127]);
+        let gamma = gray.apply_effect(&effects[1]).unwrap();
+        assert!(gamma.rgba[0] > gamma.rgba[1]);
+        assert_eq!(gamma.rgba[3], 127);
     }
 
     #[test]

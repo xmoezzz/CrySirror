@@ -401,6 +401,15 @@ pub enum ImageEffect {
     },
 }
 impl ImageEffect {
+    /// Maximum image extent for worker admission and application. Gray and
+    /// gamma are pointwise and can operate on a full decoded backing surface.
+    pub fn max_pixel_count(&self) -> u64 {
+        match self {
+            Self::Gamma { .. } | Self::Grayscale => (crate::MAX_DECODED_BYTES / 4) as u64,
+            _ => MAX_EFFECT_PIXELS,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::NinePatch{width,height}=>{crate::rgba_len(*width,*height)?;ensure!(u64::from(*width)*u64::from(*height)<=MAX_EFFECT_PIXELS,"nine-patch output");},
@@ -597,7 +606,7 @@ impl ImageSurface {
         self.validate()?;
         effect.validate()?;
         ensure!(
-            u64::from(self.width) * u64::from(self.height) <= MAX_EFFECT_PIXELS,
+            u64::from(self.width) * u64::from(self.height) <= effect.max_pixel_count(),
             "image effect pixel budget"
         );
         check()?;

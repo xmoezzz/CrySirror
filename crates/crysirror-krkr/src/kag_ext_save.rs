@@ -91,7 +91,13 @@ pub(super) fn augment(
     }
     let mut args = Vec::new();
     for value in values.iter().skip(1).take(control.macro_depth) {
-        args.push(Variant::Object(extended::copy_struct(rt, object(value)?)?));
+        let source = object(value)?;
+        let saved = if p.is_exb() {
+            extended::exb_array(rt, rt.object_members(source))
+        } else {
+            extended::copy_struct(rt, source)?
+        };
+        args.push(Variant::Object(saved));
     }
     let args = rt.alloc_array_object(args);
     put(rt, h, "macroArgs", Variant::Object(args));
@@ -103,12 +109,15 @@ pub(super) fn augment(
         for (name, value) in [
             ("macroArgStackBase", call.macro_base),
             ("macroArgStackDepth", call.macro_depth),
-            ("WhileStackDepth", call.while_depth),
-            ("LocalVariablesCount", call.local_count),
         ] {
             put(rt, row, name, Variant::Integer(value as i64));
         }
         calls.push(Variant::Object(row));
+        if p.is_exb() {
+            continue;
+        }
+        put(rt, row, "WhileStackDepth", Variant::Integer(call.while_depth as i64));
+        put(rt, row, "LocalVariablesCount", Variant::Integer(call.local_count as i64));
         // Native PushCallStack pushes this while sentinel before recording
         // its stack depth, even when no while loop is active.
         let sentinel = rt.alloc_dictionary_object();
@@ -120,8 +129,10 @@ pub(super) fn augment(
     }
     let calls = rt.alloc_array_object(calls);
     put(rt, h, "callStack", Variant::Object(calls));
-    let whiles = rt.alloc_array_object(whiles);
-    put(rt, h, "whileStack", Variant::Object(whiles));
+    if !p.is_exb() {
+        let whiles = rt.alloc_array_object(whiles);
+        put(rt, h, "whileStack", Variant::Object(whiles));
+    }
     rt.delete_object_member(h, "WhileStack");
     put(
         rt,
@@ -160,12 +171,12 @@ pub(super) fn augment(
     put(rt, h, "curLine", Variant::Integer(line as i64));
     Ok(())
 }
-fn decode(rt: &Rt, h: ObjectHandle) -> Result<(NativeExtControl, Vec<Vec<Attribute>>)> {
+fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<Vec<Attribute>>)> {
     let rows = array(rt, h, "callStack", 128)?;
-    let loops = array(rt, h, "whileStack", 128)?;
-    if rows.len() != loops.len()
+    let loops = if exb { Vec::new() } else { array(rt, h, "whileStack", 128)? };
+    if !exb && (rows.len() != loops.len()
         || !text(rt, h, "WhileLevelExp")?.is_empty()
-        || !text(rt, h, "WhileLevelEach")?.is_empty()
+        || !text(rt, h, "WhileLevelEach")?.is_empty())
     {
         return Err(unsupported(
             "ExtKAGParser.restore",
@@ -173,10 +184,20 @@ fn decode(rt: &Rt, h: ObjectHandle) -> Result<(NativeExtControl, Vec<Vec<Attribu
         ));
     }
     let mut calls = Vec::new();
-    for (row, sentinel) in rows.iter().zip(loops.iter()) {
+    for (index, row) in rows.iter().enumerate() {
         let row = object(row)?;
-        let sentinel = object(sentinel)?;
         let p = position(rt, row)?;
+        if exb {
+            calls.push(NativeCall {
+                position: p,
+                macro_base: number(rt, row, "macroArgStackBase", 1024)?,
+                macro_depth: number(rt, row, "macroArgStackDepth", 1024)?,
+                while_depth: index + 1,
+                local_count: 1,
+            });
+            continue;
+        }
+        let sentinel = object(&loops[index])?;
         // A genuine active while row is not interchangeable with a call's
         // sentinel. Reject it instead of clearing loops to make a save load.
         for (key, value) in [
@@ -217,7 +238,7 @@ fn decode(rt: &Rt, h: ObjectHandle) -> Result<(NativeExtControl, Vec<Vec<Attribu
             local_count: number(rt, row, "LocalVariablesCount", 1024)?,
         });
     }
-    let locals = array(rt, h, "LocalVariables", 1024)?;
+    let local_count = if exb { 1 } else { array(rt, h, "LocalVariables", 1024)?.len() };
     let current = NativePosition {
         storage: text(rt, h, "storageName")?,
         label: text(rt, h, "curLabel")?,
@@ -230,14 +251,21 @@ fn decode(rt: &Rt, h: ObjectHandle) -> Result<(NativeExtControl, Vec<Vec<Attribu
     };
     let args = array(rt, h, "macroArgs", 1024)?
         .iter()
-        .map(|v| extended::attrs(rt, object(v)?))
+        .map(|v| {
+            let handle = object(v)?;
+            if exb {
+                extended::attributes(extended::exb_pairs(rt, handle)?, false)
+            } else {
+                extended::attrs(rt, handle)
+            }
+        })
         .collect::<Result<Vec<_>>>()?;
     let control = NativeExtControl {
         current,
         calls,
         macro_base: number(rt, h, "macroArgStackBase", 1024)?,
         macro_depth: number(rt, h, "macroArgStackDepth", 1024)?,
-        local_count: locals.len(),
+        local_count,
     };
     if control.local_count != control.calls.last().map_or(1, |call| call.local_count) {
         return Err(unsupported(
@@ -252,7 +280,9 @@ pub(super) fn restore(
     this: Option<ObjectHandle>,
     data: ObjectHandle,
 ) -> Result<Variant> {
-    let (control, args) = decode(rt, data)?;
+    let owner = this_of(rt, this, "KAGParser.restore")?;
+    let exb = state(rt, owner)?.parser.is_exb();
+    let (control, args) = decode(rt, data, exb)?;
     operate(rt, this, |p, host| {
         let mut staged = p.clone();
         let multiline = p.multi_line_tag_enabled();
@@ -265,15 +295,7 @@ pub(super) fn restore(
                 .collect::<Vec<_>>()
         } else {
             let dictionary = object(&macro_value).map_err(|e| host.wrap(e))?;
-            host.rt
-                .object_members(dictionary)
-                .into_iter()
-                .map(|(name, value)| match value {
-                    Variant::String(source) => Ok((name, source)),
-                    _ => Err(error("native macro source must be string")),
-                })
-                .collect::<Result<Vec<_>>>()
-                .map_err(|e| host.wrap(e))?
+            read_macro_table(host.rt, dictionary, exb).map_err(|e| host.wrap(e))?
         };
         for storage in std::iter::once(&control.current.storage)
             .chain(control.calls.iter().map(|call| &call.position.storage))
@@ -289,7 +311,7 @@ pub(super) fn restore(
         staged.restore_native_ext_control(control.clone(), args.clone(), macros.clone())?;
         extended::restore_values(host.rt, host.owner, data, &mut staged, multiline, numeric)
             .map_err(|e| host.wrap(e))?;
-        extended::restore_saved_arguments(host.rt, host.owner, data).map_err(|e| host.wrap(e))?;
+        extended::restore_saved_arguments(host.rt, host.owner, data, exb).map_err(|e| host.wrap(e))?;
         staged.reload_native_scenario_with(
             control.current.storage.clone(),
             args.last().cloned().unwrap_or_default(),
