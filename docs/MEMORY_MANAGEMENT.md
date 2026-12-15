@@ -103,6 +103,21 @@ diagnostics, not complete engine-wide accounting. Switch's shared backend
 tracks submission retirement; inspect its actual allocator/driver diagnostics
 before claiming process-wide memory measurements.
 
+For ordinary TLG assets, metadata queries, prefetch and visible image lookups
+share the prepared image entry for the client and resolved path. The worker
+derives dimensions, verified opacity and the encoded content fingerprint from
+the same decode. The RGBA surface uses the existing prepared cache budget, and
+the worker uses the shared image scratch budget. A mount refresh invalidates
+the ticket and its metadata together.
+
+### wgpu subtree rendering
+
+Subtree renderers share their parent's immutable pipelines and bind group
+layouts for the same device and output format. Each renderer retains its own
+targets, output history and texture cache. The full-screen wipe output is
+allocated on the first active screen wipe at the current size. Ordinary
+subtree captures present from the compositing history textures.
+
 ## Platform review and validation
 
 - [PS Vita characteristics](../platform/psv/PLATFORM.md): user heap/CDRAM,
