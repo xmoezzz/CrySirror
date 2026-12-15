@@ -3356,6 +3356,15 @@ fn layer_copy(
         rt.host_mut().api_calls+=1;
         return Ok(Variant::Void);
     }
+    // Sliced portraits can copy the same face rectangle from every strip.
+    // A disjoint strip contributes no pixels. Keeping that copy in the
+    // retained bitmap source would decode the strip's entire history when a
+    // later CPU blend materializes the portrait.
+    if !rt.host().motion.has_frame(src.0)
+        && bitmap_rect_is_disjoint(source, dest, [sx, sy, sw, sh], [dx, dy])
+    {
+        return Ok(Variant::Void);
+    }
     // A complete destination replacement can select one cell from a larger
     // source atlas. The shared Canvas copy clips/snapshots that cell itself.
     let whole = [dx, dy] == [0, 0]
@@ -3402,6 +3411,24 @@ fn layer_copy(
     }
     host.api_calls += 1;
     Ok(Variant::Void)
+}
+
+fn bitmap_rect_is_disjoint(
+    source: &LayerState,
+    destination: &LayerState,
+    rect: [i64; 4],
+    at: [i64; 2],
+) -> bool {
+    matches!(
+        crysirror_core::region_map::clip_region_copy(
+            Some([source.image_width as u32, source.image_height as u32]),
+            [destination.image_width as u32, destination.image_height as u32],
+            rect,
+            at,
+            destination.draw_clip,
+        ),
+        Ok(None)
+    )
 }
 
 /// krkrz omPs* modes with an exact byte-table form in the shared compositor.
@@ -3452,8 +3479,19 @@ fn layer_operate_ps_cpu(
     if opacity == 0 || rect[2] <= 0 || rect[3] <= 0 {
         return Ok(Variant::Void);
     }
-    let source = rt.host().layer(src)?.clone();
-    let dest = rt.host().layer(h)?.clone();
+    let source = rt.host().layer(src)?;
+    let dest = rt.host().layer(h)?;
+    // Expression redraws can run the whole tile loop with a small draw clip.
+    // Empty tiles must not consume an operation slot or materialize a bitmap.
+    if source.has_image
+        && dest.has_image
+        && !rt.host().motion.has_frame(src.0)
+        && bitmap_rect_is_disjoint(source, dest, rect, [dx, dy])
+    {
+        return Ok(Variant::Void);
+    }
+    let source = source.clone();
+    let dest = dest.clone();
     let math = crysirror_core::image_processing::ImageCompositeMath::Ps { blend, hold_alpha };
     if rt.host().bitmap_batch.as_ref().is_some_and(|b| b.target != h.0 || b.operations >= 64) {
         crate::image_api::before_bitmap_call(rt)?;
@@ -3917,11 +3955,12 @@ fn clip_set(rt: &mut Rt, t: Option<ObjectHandle>, i: usize, v: Variant) -> Resul
     Ok(())
 }
 /// Intersect a draw rect with the layer's clip; `None` when nothing remains.
-fn clip_rect(l: &LayerState, r: [i64; 4]) -> Option<[i64; 4]> {
+pub(crate) fn clip_rect(l: &LayerState, r: [i64; 4]) -> Option<[i64; 4]> {
     let c = clip_of(l);
     let (x0, y0) = (r[0].max(c[0]), r[1].max(c[1]));
-    let (x1, y1) = ((r[0] + r[2]).min(c[0] + c[2]), (r[1] + r[3]).min(c[1] + c[3]));
-    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+    let x1 = r[0].saturating_add(r[2]).min(c[0].saturating_add(c[2]));
+    let y1 = r[1].saturating_add(r[3]).min(c[1].saturating_add(c[3]));
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)])
 }
 
 /// krkrz `ImageLayerSizeChanged`: a layer larger than its main image grows the
