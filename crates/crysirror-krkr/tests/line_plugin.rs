@@ -424,11 +424,12 @@ fn ext_kag_executes_native_loops_locals_multiline_macros_and_call_scopes() {
         tag=p.getNextTag();if(tag.tagname!='eval')throw new Exception('native default eval');Scripts.eval(tag.exp,'',0,p);
         tag=p.getNextTag();if(tag.value!='yes'||tag.first!='chosen')throw new Exception('macro defaults/numeric '+tag.value+' '+tag.first);
         if(p.getNextTag().tagname!='done')throw new Exception('macro end');
-        var bad=false;try{p.fuzzyReturn=true;}catch(e){bad=true;}if(!bad)throw new Exception('unimplemented fuzzy return');
+        if(p.fuzzyReturn!==0)throw new Exception('fuzzy return default');
+        p.fuzzyReturn=true;if(p.fuzzyReturn!==1)throw new Exception('fuzzy return set');
         global.source='*saved\n[item a=one][item a=two]';p.loadScenario('save.ks');
         if(p.getNextTag().a!='one')throw new Exception('save scenario');
         p.lf.saved=%[nested:[1]];var saved=p.store();p.lf.saved.nested[0]=9;p.ignoreCR=false;p.restore(saved);
-        if(p.lf.saved.nested[0]!=1||!p.ignoreCR||!p.multiLineTagEnabled)throw new Exception('original Ext native quiescent save');
+        if(p.lf.saved.nested[0]!=1||!p.ignoreCR||!p.multiLineTagEnabled||p.fuzzyReturn!==1||saved.FuzzyReturn!==void)throw new Exception('original Ext native quiescent save');
         var missing=false;try{var invalid=p.prelf;}catch(e){missing=true;}if(!missing)throw new Exception('prelf underflow');
         p.clearCallStack();if(p.localVariablesDepth!=1||p.lf.saved!==void)throw new Exception('clear locals');
         Debug.message('ext-kag-native-complete');
@@ -993,6 +994,42 @@ fn native_addfont_registers_engine_resource_before_continuation_and_uses_shared_
 }
 
 #[test]
+#[ignore="requires CRYSIRROR_TEST_COLLECTION pointing at a local multi-face TTC"]
+fn native_addfont_registers_all_collection_faces_before_returning_the_count() {
+    use crysirror_core::{service::HostServices, state::ClientId};
+    let source = std::fs::read(std::env::var("CRYSIRROR_TEST_COLLECTION").unwrap()).unwrap();
+    assert_eq!(&source[..4], b"ttcf");
+    let count = u32::from_be_bytes(source[8..12].try_into().unwrap());
+    assert!(count >= 2);
+    let (dir, mut runtime) = fixture(&format!(r#"
+        Plugins.link('addFont.dll');
+        if (System.addFont('test.ttc') != {count}) throw new Exception('initial collection count');
+        if (System.addFont('test.ttc') != {count}) throw new Exception('repeat collection count');
+        Debug.message('collection-complete');
+    "#));
+    std::fs::write(dir.path().join("assets/test.ttc"), source).unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        runtime.tick(1, InputFrame::default()).unwrap();
+        let log = runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+        if log.contains("collection-complete") {
+            let library = runtime.host.font_library(ClientId(1)).unwrap();
+            // Registration publishes faces sequentially; release the most recent
+            // one and verify that all earlier faces remain registered.
+            for index in (0..count).rev() {
+                let info = library.resolve("test.ttc").unwrap().unwrap();
+                assert_eq!(info.face_index, index);
+                library.release_font(info.handle).unwrap();
+            }
+            assert!(library.resolve("test.ttc").unwrap().is_none());
+            return;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "{log}");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn live_transition_endpoint_sizes_publish_in_one_engine_layer_batch() {
     use crysirror_core::state::ClientId;
     let (_dir, mut runtime) = fixture(r#"
@@ -1516,6 +1553,18 @@ fn bookmark_thumbnail_round_trip_preserves_picture_and_slot_data() {
             preview.loadImages(name);
             if (preview.imageWidth != 16 || preview.imageHeight != 8) throw "preview size";
         }
+        var bmp = "savedata/bookmark.bmp";
+        layer.saveLayerImage(bmp, "bmp24");
+        (Dictionary.saveStruct incontextof body)(bmp, "zo438");
+        var preview = new Layer(w, root);
+        preview.loadImages(bmp);
+        if (preview.imageWidth != 16 || preview.imageHeight != 8) throw "BMP preview size";
+        if (preview.getMainPixel(2, 4) != 0xff0000 ||
+            preview.getMainPixel(13, 4) != 0x00ff00) throw "BMP preview pixels";
+        var restored = Dictionary.loadStruct(bmp, "o438");
+        if (restored.slot != 17) throw "BMP slot data";
+        var evaluated = Scripts.evalStorage(bmp, "o438");
+        if (evaluated.slot != 17) throw "BMP slot expression";
         Debug.message("bookmark-preview-complete");
     "#);
     runtime.set_canvas_image_presenter(true);
@@ -1546,13 +1595,28 @@ fn save_layer_image_writes_the_requested_bitmap_depths() {
         l.saveLayerImage('savedata/a.bmp');
         l.saveLayerImage('savedata/b.bmp','bmp24');
         l.saveLayerImage('savedata/c.png','png');
+        var scaled = new Layer(w,root);
+        scaled.setImageSize(1,1);
+        scaled.stretchCopy(0,0,1,1,l,0,0,3,2,stLinear);
+        scaled.saveLayerImage('savedata/scaled.bmp','bmp24');
         var bad=false;try{l.saveLayerImage('savedata/d.gif','gif');}catch(e){bad=true;}
         if(!bad)throw new Exception('unknown format accepted');
         Debug.message('save-layer-image-complete');
     "#);
     runtime.set_canvas_image_presenter(true);
+    let mut scaled_capture_requested = false;
     for _ in 0..200 {
         runtime.tick(1, InputFrame::default()).unwrap();
+        runtime.prepare_canvas_images(|request, _| {
+            assert_eq!(request.size, [1, 1]);
+            assert!(request.layers.iter().any(|layer| {
+                matches!(&layer.paint, crysirror_scene::layer::Paint::Solid { color: [16, 32, 48, 255] })
+            }));
+            scaled_capture_requested = true;
+            Ok(Some(std::sync::Arc::new(crysirror_core::service::MemoryAssetReader(
+                std::sync::Arc::from([16, 32, 48, 255]),
+            ))))
+        }).unwrap();
         if runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string().contains("save-layer-image-complete") {
             break;
         }
@@ -1567,4 +1631,7 @@ fn save_layer_image_writes_the_requested_bitmap_depths() {
     assert_eq!(u16::from_le_bytes([b[28], b[29]]), 24);
     let c = std::fs::read(find_file(&state, "c.png").expect("c.png")).unwrap();
     assert_eq!(&c[1..4], b"PNG");
+    assert!(scaled_capture_requested, "stretchCopy read back the previous layer image");
+    let scaled = image::open(find_file(&state, "scaled.bmp").unwrap()).unwrap().to_rgb8();
+    assert_eq!(scaled.get_pixel(0, 0).0, [16, 32, 48]);
 }

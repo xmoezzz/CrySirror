@@ -44,6 +44,9 @@ pub struct Config {
     /// Ordered, session-local overrides from a selected KiriKiri launcher.
     #[serde(default)]
     pub launcher_overlay: Option<LauncherOverlay>,
+    /// Optional asset directory containing basename replacements from a local launcher.
+    #[serde(default)]
+    pub loose_override_directory: Option<String>,
     /// Engine-published protected-bootstrap profile (`hxv4_bootstrap_profile`
     /// for `Plugins.linkZ`, or `cxdec_bootstrap_profile` for the startup
     /// `Storages.setupArchiveData` facade) the natives must match.
@@ -57,6 +60,9 @@ pub struct Config {
     /// the process locale environment is used, then `en-US`.
     #[serde(default)]
     pub locale: Option<String>,
+    /// Local startup API profile selected for a matching installed edition.
+    #[serde(default)]
+    pub offline_steam_app_id: Option<u32>,
 }
 fn startup() -> String {
     "startup.tjs".into()
@@ -100,6 +106,12 @@ impl Config {
                 !exe.is_empty() && exe.len() <= 255 && !exe.contains(['/', '\\', ':', '\0']) && exe != "." && exe != "..",
                 "KiriKiri executable must be a basename"
             );
+        }
+        if let Some(dir) = &self.loose_override_directory {
+            let path = VfsPath::new(Mount::Asset, dir).map_err(|e| anyhow::anyhow!("{e}"))?;
+            ensure!(path.relative() == dir && !dir.contains(['/', '>'])
+                && !dir.eq_ignore_ascii_case("savedata") && !dir.starts_with("__"),
+                "KiriKiri loose override must be a game asset directory");
         }
         if let Some(overlay) = &self.launcher_overlay {
             overlay.validate()?;
@@ -145,6 +157,7 @@ pub struct KrkrVm {
     input_delivery: Option<input_delivery::Delivery>,
     modal_passes: Vec<modal_window::ParkedPass>,
     last_down: u64,
+    ctrl_repeat_at: Option<u64>,
     last_pointer: [i32; 2],
     last_focus: Option<bool>,
     /// Live TJS object count that triggers the next collection.
@@ -199,6 +212,7 @@ impl KrkrVm {
             input_delivery: None,
             modal_passes: Vec::new(),
             last_down: 0,
+            ctrl_repeat_at: None,
             last_pointer: [-1, -1],
             last_focus: None,
             gc_threshold: 50_000,
@@ -222,6 +236,7 @@ impl KrkrVm {
         host.held_buttons = input.buttons_down;
         host.pressed_since_query = input.buttons_down | input.buttons_pressed;
         host.locale = self.config.locale.clone();
+        host.steam_startup.app_id = self.config.offline_steam_app_id;
         host.plugin_shells = self
             .config
             .plugin_shells
@@ -246,6 +261,11 @@ impl KrkrVm {
         host.fonts.library=Some(h.font_library(self.client).map_err(err)?);
         host.now = h.now_ms();
         host.display = h.display_info();
+        if self.config.offline_steam_app_id == Some(4204940) {
+            if let Some(images) = &host.images {
+                images.prefetch_ui_metadata(&["ui/config", "ui/zh_CN/config"]);
+            }
+        }
         let mut rt = Runtime::with_host(host);
         natives::install(&mut rt);
         crate::protect_plugin::install_startup(&mut rt);
@@ -292,6 +312,7 @@ impl KrkrVm {
             rt.set_global_member("__crysirror_arguments", Variant::Object(table));
         }
         let storage = rt.host_mut().storage.as_mut().context("KiriKiri storage unavailable")?;
+        storage.loose_override_directory = self.config.loose_override_directory.as_ref().map(|s| s.to_lowercase());
         if let Some(overlay) = &self.config.launcher_overlay {
             storage.install_launcher_overlay(overlay)?;
         }
@@ -416,6 +437,7 @@ impl KrkrVm {
 
     /// Submit queued engine commands in the order TJS issued them.
     fn flush(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        let _span = crysirror_tasks::profile::span_current("krkr.layers.commit");
         let rt = self.rt.as_mut().context("KiriKiri runtime absent")?;
         natives::native_extra::sync_attention(rt).map_err(|e|anyhow::anyhow!("{e}"))?;
         crate::native_pad::sync(rt).map_err(|e|anyhow::anyhow!("{e}"))?;
@@ -449,6 +471,7 @@ impl KrkrVm {
             return Ok(());
         }
         *self.events.entry(method).or_default() += 1;
+        let _span = crysirror_tasks::profile::span_current("krkr.script.call");
         rt.call_object_method(target, method, args)
             .map(|_| ())
             .map_err(|e| anyhow::anyhow!("{e}"))
@@ -473,6 +496,9 @@ impl KrkrVm {
         let event=if current {"onActivate"}else{"onDeactivate"};
         let rt=self.rt.as_mut().context("KiriKiri runtime absent")?;
         if !current {
+            if let Some(storage) = &mut rt.host_mut().storage {
+                storage.clear_archive_names();
+            }
             // WindowForm::OnDeactive posts ReleaseCapture before subsequent
             // pointer delivery. This does not itself synthesize MouseLeave.
             crate::native_mouse::release(rt);
@@ -722,6 +748,7 @@ impl KrkrVm {
             if !crate::layer_movie::drive(self.rt.as_mut().unwrap(),h,self.client)? {return Ok(false);}
             let rt = self.rt.as_mut().unwrap();
             if rt.is_suspended() {
+                let _span = crysirror_tasks::profile::span_current("krkr.script.resume");
                 rt.resume_suspended().map_err(|e| anyhow::anyhow!("{e}"))?;
             } else {
                 // A program close may have suspended in onCloseQuery's save
@@ -733,7 +760,12 @@ impl KrkrVm {
                 {
                     rt.host_mut().exit_requested = true;
                 }
-                rt.host_mut().bitmap_redraw_pending = false;
+                // Paints in this pass can redraw the cut-in frame and its
+                // clipped portrait separately. Keep the hold across their
+                // resource waits, through the end of the paint pass.
+                if !self.pass.as_ref().is_some_and(|pass| pass.paints.is_some()) {
+                    rt.host_mut().bitmap_redraw_pending = false;
+                }
                 self.flush(h)?;
                 return Ok(true);
             }
@@ -972,6 +1004,7 @@ impl KrkrVm {
                 continue;
             }
             self.pass = None;
+            self.rt.as_mut().unwrap().host_mut().bitmap_redraw_pending = false;
             self.frames += 1;
             if self.rt.as_ref().unwrap().host().exit_requested {
                 self.halted = true;
@@ -1032,9 +1065,16 @@ impl VmAdapter for KrkrVm {
         if b == 0 {
             return Ok(VmYield::BudgetExhausted);
         }
-        match self.execute(h, i) {
+        let executed = {
+            let _span = crysirror_tasks::profile::span_current("krkr.callbacks");
+            self.execute(h, i)
+        };
+        match executed {
             Ok(y) => {
-                self.collect_garbage();
+                {
+                    let _span = crysirror_tasks::profile::span_current("krkr.collect_garbage");
+                    self.collect_garbage();
+                }
                 // Native resource retirement is committed before this frame's
                 // renderer snapshot or a freed slot can be reused next step.
                 if self.rt.as_ref().is_some_and(|rt|!rt.host().batches.is_empty() || !rt.host().retired_images.is_empty()) {
@@ -1130,6 +1170,7 @@ impl VmAdapter for KrkrVm {
             "log_tail": host.map(|h| h.log.iter().rev().take(std::env::var("CRYSIRROR_KRKR_LOG_TAIL").ok().and_then(|n| n.parse().ok()).unwrap_or(16)).cloned().collect::<Vec<_>>()),
             "error": self.last_error,
             "rendering": "engine retained Layer/Canvas",
+            "presentation_pending": self.presentation_pending(),
             "owns_framebuffer": false,
         }))
         .unwrap_or_default()

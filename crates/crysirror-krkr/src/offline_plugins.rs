@@ -55,6 +55,13 @@ pub(crate) fn install_dmmcloud(rt: &mut Rt) {
     rt.set_global_member("DMMCloud", Variant::Object(class));
 }
 
+#[derive(Default)]
+pub(crate) struct SteamStartup {
+    pub app_id: Option<u32>,
+    selected: bool,
+    initialized: bool,
+}
+
 pub(crate) fn install_steam(rt: &mut Rt) {
     if rt.global_member("Steam").object_handle().is_some() {
         return;
@@ -88,6 +95,19 @@ pub(crate) fn install_steam(rt: &mut Rt) {
     for (name, min, f) in methods {
         rt.register_object_native_with_arg_count(class, *name, NativeArgCount::AtLeast(*min), *f);
     }
+    rt.register_object_native_with_arg_count(
+        class, "restartAppIfNecessary", NativeArgCount::AtLeast(1), |rt: &mut Rt, _, args: Vec<Variant>| {
+            let requested = u32::try_from(args[0].to_integer()?).ok();
+            let startup = &mut rt.host_mut().steam_startup;
+            startup.selected = requested.is_some_and(|id| id != 0 && Some(id) == startup.app_id);
+            Ok(Variant::Integer(0))
+        },
+    );
+    rt.register_object_native(class, "initializeSteamAPI", |rt: &mut Rt, _, _| {
+        let startup = &mut rt.host_mut().steam_startup;
+        startup.initialized |= startup.selected;
+        Ok(Variant::Integer(startup.initialized.into()))
+    });
     rt.register_object_native_with_arg_count(class, "getAchievement", NativeArgCount::AtLeast(1),
         record(&[("ach", true), ("name", true), ("desc", true), ("achieved", false), ("unlockTime", false)]));
     rt.register_object_native_with_arg_count(class, "getCloudQuota", NativeArgCount::AtLeast(0),
@@ -97,7 +117,10 @@ pub(crate) fn install_steam(rt: &mut Rt) {
     rt.register_object_native(class, "getLanguage", |rt: &mut Rt, _, _| {
         Ok(Variant::String(steam_language(&crate::system_plugins::user_locale(rt).0).into()))
     });
-    for name in ["initialized", "achievementsCount", "cloudFileCount"] {
+    rt.register_object_native_property(class, "initialized",
+        |rt: &mut Rt, _| Ok(Variant::Integer(rt.host().steam_startup.initialized.into())),
+        |_, _, _| Err(TjsError::runtime("Steam.initialized is read-only")));
+    for name in ["achievementsCount", "cloudFileCount"] {
         rt.register_object_native_property(class, name, |_, _| Ok(Variant::Integer(0)), move |_, _, _| {
             Err(TjsError::runtime(format!("Steam.{name} is read-only")))
         });
@@ -146,7 +169,7 @@ fn steam_language(locale: &str) -> &'static str {
     }
 }
 
-/// `DrawDeviceD2D` / `DualDrawDevice_2` / `DualDrawDevice_Z`.
+/// Native plug-in classes backed by the retained-layer presentation device.
 pub(crate) fn install_draw_device(rt: &mut Rt, class_name: &'static str) {
     if rt.global_member(class_name).object_handle().is_some() {
         return;

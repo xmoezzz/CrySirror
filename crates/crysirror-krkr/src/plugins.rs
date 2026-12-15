@@ -55,11 +55,14 @@ const FACADES: &[Facade] = &[
     // krmovie.dll is VideoOverlay's decoder module and exports no TJS
     // members; the core VideoOverlay class maps onto engine video.
     facade!("krmovie.dll", "VideoOverlay decoder module (engine video service)"),
+    // Format-only plug-in. WebP loading already uses the shared image decoder.
+    facade!("krglhwebp.dll", "shared WebP image decoding"),
     facade!("alphamovie.dll", "AlphaMovie (AJPM) through the shared media service", |rt, _| { crate::alpha_movie::install(rt); Ok(()) }),
     facade!("layereximage.dll", "shared ImageEffect CxImage colour/noise/blur profile", |rt, _| { crate::image_api::install_ex_image(rt); Ok(()) }),
     facade!("layerexbtoa.dll", "clipAlphaRect via shared AlphaClipRect and Canvas preparation"),
     facade!("layerexmovie.dll", "plain RGB layer movies through shared Media metadata/frame/loop services", |rt, _| { crate::layer_movie::install(rt); Ok(()) }),
     facade!("kagparserex.dll", "native KAG scenario VM, KAGParserEx taglist profile", |rt, _| { crate::kag::install_ex(rt); Ok(()) }),
+    facade!("kagparserexb.dll", "native KAG scenario VM, Exb multiline and parameter macro profile", |rt, _| { crate::kag::install_exb(rt); Ok(()) }),
     facade!("extkagparser.dll", "native ExtKAGParser VM while/local dictionary/multiline/parameter macro profile", |rt, _| { crate::kag::install_ext(rt); Ok(()) }),
     facade!("kropus.dll", "shared worker decoder registry, immutable audio resources, exact seek and common channel mixer", crate::audio_plugin::link),
     facade!("wuvorbis.dll", "shared worker decoder registry, immutable audio resources, exact seek and common channel mixer", crate::audio_plugin::link),
@@ -101,6 +104,7 @@ const FACADES: &[Facade] = &[
     facade!("drawdeviced2d.dll", "DrawDeviceD2D as the shared retained-layer presentation device", |rt, _| { crate::offline_plugins::install_draw_device(rt, "DrawDeviceD2D"); Ok(()) }),
     facade!("drawdeviced2dm.dll", "DrawDeviceD2D as the shared retained-layer presentation device", |rt, _| { crate::offline_plugins::install_draw_device(rt, "DrawDeviceD2D"); Ok(()) }),
     facade!("drawdeviced2dv2.dll", "DrawDeviceD2D as the shared retained-layer presentation device", |rt, _| { crate::offline_plugins::install_draw_device(rt, "DrawDeviceD2D"); Ok(()) }),
+    facade!("drawdeviceforsteam.dll", "DrawDeviceForSteam as the shared retained-layer presentation device", |rt, _| { crate::offline_plugins::install_draw_device(rt, "DrawDeviceForSteam"); Ok(()) }),
     facade!("steamdrawdevice.dll", "DualDrawDevice_2/_Z as the shared retained-layer presentation device", |rt, _| { crate::offline_plugins::install_draw_device(rt, "DualDrawDevice_2"); crate::offline_plugins::install_draw_device(rt, "DualDrawDevice_Z"); Ok(()) }),
     facade!("win32ole.dll", "WIN32OLE/ActiveX script plumbing; no OLE automation transport exists (objects fail like an unregistered ProgID)", |rt, _| { crate::offline_plugins::install_win32ole(rt); Ok(()) }),
     facade!("wfbasiceffect.dll", "WaveSoundBuffer.DelayEffect/StkFreeVerb/GraphicEqualizer as shared crysirror_audio::wave_filters stages", |rt, _| crate::wf_plugins::install_basic(rt)),

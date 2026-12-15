@@ -1381,6 +1381,8 @@ pub(crate) fn generate() -> api_doc::ApiDocs {
             None,
         ),
         d("Paint", "`LayerSpec.paint`", None),
+        d("ScrollEdge", "Entering edge of a subtree scroll", None),
+        d("ScrollInput", "Stationary input of a subtree scroll", None),
         d("SubtreeTransitionEffect", "`LayerCommand.begin_crossfade_effect.effect`; reusable isolated subtree effects", None),
         d("RuleWipe", "Shared subtree rule image and soft-edge levels", None),
         d("ImageSampling", "`LayerSpec.sampling`; independently addressed image axes", sample::<layer::ImageSampling>(json!({"address_u":"repeat","address_v":"clamp_to_edge"}))),

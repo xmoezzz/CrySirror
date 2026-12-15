@@ -540,6 +540,21 @@ fn voice_packs_in(dir: &SourcePath, root: &SourcePath, folders: &[SourcePath]) -
 struct KrkrEntry {
     executable: String,
     overlay: Option<crysirror_krkr::storage::LauncherOverlay>,
+    language: Option<&'static str>,
+    offline_steam_app_id: Option<u32>,
+}
+
+fn kari_offline_steam_app_id(dir: &SourcePath, names: &[String]) -> Option<u32> {
+    let provider = find(names, "steam_api.dll")?;
+    let bytes = read_bounded(dir, provider, 16 * 1024 * 1024).ok()?;
+    // This edition ships a local Steam API provider alongside the language
+    // launcher. Ordinary Steam SDK DLLs export the same functions, so their
+    // presence alone cannot select the local mode.
+    let markers: &[&[u8]] = &[b"gbe_fork", b"steam_settings", b"SteamAPI_Init\0",
+        b"SteamAPI_RestartAppIfNecessary\0"];
+    (bytes.starts_with(b"MZ") && markers.iter().all(|marker|
+        bytes.windows(marker.len()).any(|part| part == *marker)
+    )).then_some(4204940)
 }
 
 #[derive(serde::Deserialize)]
@@ -555,17 +570,40 @@ struct KrkrPatchManifest {
 }
 
 fn krkr_entry(dir: &SourcePath, names: &[String], entry: Option<&str>) -> Result<KrkrEntry> {
-    let Some(entry) = entry else {
-        let executable = main_exe(dir, names).context("KiriKiri game without an executable")?;
-        return Ok(KrkrEntry { executable, overlay: None });
-    };
-    let selected = find(names, entry).context("selected KiriKiri executable missing")?;
     let root = dir.canonicalize()?;
     let scoped_file = |name: &str| -> Result<SourcePath> {
         let file = root.join(name).canonicalize()?;
         ensure!(file.starts_with(&root) && file.is_file(), "KiriKiri entry outside game directory");
         Ok(file)
     };
+    // This launcher supplies the locale the runtime needs before it loads
+    // localization scripts. Recognize its bounded command data only. The
+    // native datapath is replaced by CrySirror's scoped save root.
+    if entry.is_none_or(|name| name.eq_ignore_ascii_case("karigurashi.exe"))
+        && let Some(launcher) = find(names, "karigurashi.exe")
+    {
+        scoped_file(launcher)?;
+        if let Ok(bytes) = read_bounded(dir, launcher, 1024 * 1024) {
+            let command: Vec<_> = "kari.exe\" -datapath=$(exepath)\\savedata_chs -langid=chs\0"
+                .encode_utf16().flat_map(u16::to_le_bytes).collect();
+            if bytes.starts_with(b"MZ") && bytes.windows(command.len()).any(|part| part == command) {
+                let runtime = find(names, "kari.exe").context("Kari launcher runtime kari.exe missing")?;
+                scoped_file(runtime)?;
+                log::info!("KiriKiri selected launcher {launcher}; runtime {runtime}, language chs");
+                return Ok(KrkrEntry {
+                    executable: runtime.clone(),
+                    overlay: None,
+                    language: Some("chs"),
+                    offline_steam_app_id: kari_offline_steam_app_id(dir, names),
+                });
+            }
+        }
+    }
+    let Some(entry) = entry else {
+        let executable = main_exe(dir, names).context("KiriKiri game without an executable")?;
+        return Ok(KrkrEntry { executable, overlay: None, language: None, offline_steam_app_id: None });
+    };
+    let selected = find(names, entry).context("selected KiriKiri executable missing")?;
     let selected_file = scoped_file(selected)?;
     if let Some(manifest) = find(names, "KrkrPatch.json") {
         // Identify the launcher before consulting its manifest. A second
@@ -607,21 +645,29 @@ fn krkr_entry(dir: &SourcePath, names: &[String], entry: Option<&str>) -> Result
                 }
                 Some(overlay)
             };
-            return Ok(KrkrEntry { executable: runtime.to_owned(), overlay });
+            return Ok(KrkrEntry { executable: runtime.to_owned(), overlay, language: None, offline_steam_app_id: None });
         }
     }
     log::info!("KiriKiri selected runtime {selected}");
-    Ok(KrkrEntry { executable: selected.to_owned(), overlay: None })
+    Ok(KrkrEntry { executable: selected.to_owned(), overlay: None, language: None, offline_steam_app_id: None })
 }
 
 fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&str>) -> Result<Plan> {
     use krkr_probe::*;
-    let KrkrEntry { executable: exe, overlay } = krkr_entry(dir, names, explicit_exe)?;
+    let KrkrEntry { executable: exe, overlay, language, offline_steam_app_id } =
+        krkr_entry(dir, names, explicit_exe)?;
     let tpm = filter_modules(dir, names);
     // Profiles in order of evidence; the first that opens data.xp3 and
     // finds its startup wins.
     let mut tried = Vec::new();
-    let mut candidates = vec![Protection::ArchiveFilter];
+    let mut candidates = Vec::new();
+    if let Some(profile) = find(names, "crysirror-nana.local.json") {
+        let setup_file = exe.rsplit_once('.')
+            .and_then(|(stem, _)| find(names, &format!("{stem}.key")))
+            .filter(|name| dir.join(name).is_file()).cloned();
+        candidates.push(Protection::Nana { profile: profile.clone(), setup_file });
+    }
+    candidates.push(Protection::ArchiveFilter);
     if !tpm.is_empty() {
         candidates.push(Protection::AdlerXor {
             modules: tpm.clone(),
@@ -661,7 +707,36 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&st
                     Ok(canvas) => {
                         let archives: Vec<_> = with_ext(names, "xp3")
                             .filter(|n| !dir.join(n).is_dir()).cloned().collect();
+                        let prmi = matches!(protection, Protection::AdlerXor { .. })
+                            && archive.has_prmi_filter(dir);
                         let mut plan = plan(&archives, name, &exe, protection, canvas)?;
+                        if prmi {
+                            let mut shells = vec!["prmi.tpm"];
+                            // The reviewed Prumai scripts only register krflash.
+                            // SATD-krkr-prumai-krflash tracks its absent Flash APIs.
+                            if exe.eq_ignore_ascii_case("プラマイウォーズ.exe") {
+                                if prumai_krflash_revision(dir) {
+                                    shells.push("krflash.dll");
+                                }
+                                if prumai_chinese_patch(dir, names) {
+                                    plan.project["clients"][0]["config"]["locale"] = json!("zh-CN");
+                                }
+                            }
+                            plan.project["clients"][0]["config"]["plugin_shells"] = json!(shells);
+                        }
+                        if let Some(language) = language {
+                            plan.project["clients"][0]["config"]["arguments"]["-langid"] = json!(language);
+                            plan.project["clients"][0]["config"]["locale"] = json!("zh-CN");
+                        }
+                        if exe.eq_ignore_ascii_case("WagamamaHighSpecOC_ct.exe")
+                            && wagamama_localized_project(dir) {
+                            plan.project["clients"][0]["config"]["loose_override_directory"] = json!("Project");
+                            log::info!("KiriKiri selected the launcher's Project resource directory");
+                        }
+                        if let Some(app_id) = offline_steam_app_id {
+                            plan.project["clients"][0]["config"]["offline_steam_app_id"] = json!(app_id);
+                            log::info!("KiriKiri using the launcher's local Steam API profile");
+                        }
                         if let Some(overlay) = overlay {
                             configure_krkr_overlay(&mut plan, overlay)?;
                         }
@@ -809,6 +884,7 @@ mod krkr_probe {
     pub enum Protection {
         ArchiveFilter,
         Hxv4,
+        Nana { profile: String, setup_file: Option<String> },
         Cxdec { modules: Vec<String>, setup: bool },
         AdlerXor { modules: Vec<String> },
         HashFoldXor { key_bias: Option<u8>, zero_key: Option<u8> },
@@ -819,6 +895,7 @@ mod krkr_probe {
             match self {
                 Self::ArchiveFilter => "archive-authenticated XP3 filter",
                 Self::Hxv4 => "HXV4",
+                Self::Nana { .. } => "Nana (local dls profile)",
                 Self::HashFoldXor { .. } => "checksum-authenticated folded Adler XOR",
                 Self::AdlerXor { .. } => "rotating Adler XOR",
                 Self::Cxdec { modules, setup: false } if modules.len() > 1 => "CXDEC (combined modules)",
@@ -851,6 +928,11 @@ mod krkr_probe {
                 let startup = opened.find("startup.tjs").context("missing KiriKiri startup script")?;
                 opened.archive.open(startup, &opened.context)?;
                 return Ok(self.clone());
+            }
+
+            if matches!(self, Self::Nana { setup_file: Some(_), .. }) {
+                ensure!(opened.find("__cxdec/protection.json").is_some(),
+                    "Nana startup input has no matching archive bootstrap");
             }
             if let Self::Cxdec{modules,setup:true}=self {
                 // The format publishes a bootstrap only for setupArchiveData
@@ -888,6 +970,11 @@ mod krkr_probe {
                 } => json!({"cxdec_modules": modules,
                     "cxdec_bootstrap_profile": "__cxdec/protection.json"}),
                 Self::Cxdec { modules, .. } => json!({"cxdec_modules": modules}),
+                Self::Nana { profile, setup_file: Some(setup_file) } => json!({
+                    "cxdec_nana_profile": profile, "cxdec_nana_setup_file": setup_file,
+                    "cxdec_bootstrap_profile": "__cxdec/protection.json",
+                }),
+                Self::Nana { profile, setup_file: None } => json!({"cxdec_nana_profile": profile}),
                 Self::ArchiveFilter | Self::Plain => json!({}),
             }
         }
@@ -952,6 +1039,87 @@ mod krkr_probe {
     pub struct Opened {
         pub(super) archive: Box<dyn Archive>,
         pub(super) context: DecodeContext,
+    }
+
+    // This revision's V2Link/V2Unlink only set/clear the XP3 extraction
+    // callback. The archive reader has already assumed that responsibility.
+    // A matching filter inside a different plug-in does not prove that its
+    // remaining entry-point behavior can be represented as registration only.
+    const PRMI_FILTER_SHA256: [u8; 32] = [
+        0x35, 0x9a, 0xbb, 0xe2, 0x4e, 0xfb, 0x60, 0xa7,
+        0x40, 0xf4, 0xcc, 0x4b, 0xd2, 0x44, 0x7a, 0x4a,
+        0xc9, 0x7a, 0xc5, 0xa3, 0x48, 0xb9, 0x5a, 0xe0,
+        0x2f, 0xac, 0x84, 0x40, 0xaa, 0x01, 0xee, 0x58,
+    ];
+
+    // This companion opens its translation assets in Project by basename.
+    pub(super) fn wagamama_localized_project(dir: &SourcePath) -> bool {
+        const MODULE_SHA256: [u8; 32] = [
+            0x25,0x83,0x70,0x74,0x3b,0x72,0x32,0x09,0x0e,0x5f,0x8e,0x7e,0x00,0x1b,0x45,0xe3,
+            0xa3,0xc2,0x06,0xc4,0xb2,0xf6,0x59,0x05,0xc3,0x5a,0x11,0xf0,0xee,0x44,0x95,0x8e,
+        ];
+        dir.join("Project/first.ks").is_file()
+            && read_bounded(dir, "WagamamaHighSpecOC.dll", 128 * 1024).is_ok_and(|bytes|
+                crysirror_resource::checksum::sha256(&bytes) == MODULE_SHA256)
+    }
+
+    pub(super) fn prumai_krflash_revision(dir: &SourcePath) -> bool {
+        const MODULE_SHA256: [u8; 32] = [
+            0x3e, 0x43, 0x02, 0x05, 0xce, 0x45, 0x28, 0x79,
+            0x1e, 0x35, 0x16, 0xf8, 0x93, 0x6c, 0x7f, 0x31,
+            0xdb, 0x16, 0x25, 0xea, 0x4a, 0xec, 0x9e, 0xa1,
+            0x9c, 0x0d, 0xad, 0xa1, 0xbc, 0xc9, 0xe4, 0x57,
+        ];
+        read_bounded(dir, "plugin/krflash.dll", 512 * 1024).is_ok_and(|bytes| {
+            crysirror_resource::checksum::sha256(&bytes) == MODULE_SHA256
+        })
+    }
+
+    pub(super) fn prumai_chinese_patch(dir: &SourcePath, names: &[String]) -> bool {
+        const PATCH_SHA256: [u8; 32] = [
+            0x06, 0x93, 0x14, 0xfd, 0xf6, 0xcf, 0x4f, 0x8a,
+            0x39, 0x4e, 0x8c, 0x20, 0x67, 0x4f, 0x42, 0x13,
+            0xf2, 0x4d, 0xfe, 0x6b, 0xe2, 0x48, 0xa2, 0x3e,
+            0x16, 0x16, 0x2c, 0xce, 0xa8, 0x3d, 0xd3, 0xd2,
+        ];
+        ["patch2.xp3", "patch.xp3"].iter().find_map(|name| find(names, name))
+            .is_some_and(|name| read_bounded(dir, name, 8 * 1024 * 1024).is_ok_and(|bytes| {
+                crysirror_resource::checksum::sha256(&bytes) == PATCH_SHA256
+            }))
+    }
+
+    fn reported_prmi_modules(metadata: &Value) -> impl Iterator<Item = &str> {
+        let filter = &metadata["adler_xor"];
+        filter["modules"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str)
+            .filter(|module| filter["period"] == 31 && (
+                module.eq_ignore_ascii_case("prmi.tpm")
+                    || module.eq_ignore_ascii_case("plugin/prmi.tpm")))
+    }
+
+    impl Opened {
+        pub(super) fn has_prmi_filter(&self, dir: &SourcePath) -> bool {
+            let Some(metadata) = self.archive.entries().iter().find_map(|entry| {
+                let metadata = self.archive.entry_metadata(entry.id);
+                metadata["adler_xor"]["modules"].is_array().then_some(metadata)
+            }) else {
+                return false;
+            };
+            reported_prmi_modules(&metadata)
+                .any(|module| read_bounded(dir, module, 64 * 1024).is_ok_and(|bytes| {
+                    crysirror_resource::checksum::sha256(&bytes) == PRMI_FILTER_SHA256
+                }))
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn prmi_requires_the_matching_reported_archive_companion() {
+        let report = json!({"adler_xor": {"period": 31, "modules": ["Plugin/PRMI.tpm", "plugin/unrelated.tpm"]}});
+        assert_eq!(reported_prmi_modules(&report).collect::<Vec<_>>(), ["Plugin/PRMI.tpm"]);
+        let wrong_family = json!({"adler_xor": {"period": 17, "modules": ["prmi.tpm"]}});
+        assert!(reported_prmi_modules(&wrong_family).next().is_none());
+        assert!(reported_prmi_modules(&json!({})).next().is_none());
     }
 
     pub fn open(dir: &SourcePath, exe: &str, protection: &Protection) -> Result<Opened> {
@@ -1149,7 +1317,7 @@ mod krkr_probe {
                 config["bootstrap_profile"] = "__bootstrap/protection.json".into();
                 config.as_object_mut().unwrap().remove("executable");
             }
-            Protection::Cxdec { setup: true, .. } => {
+            Protection::Cxdec { setup: true, .. } | Protection::Nana { setup_file: Some(_), .. } => {
                 config["startup"] = "startup.tjs".into();
                 config["bootstrap_profile"] = "__cxdec/protection.json".into();
             }
@@ -1463,6 +1631,25 @@ fn siglus(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
 /// A system font for engines that need one (the game's own embedded fonts
 /// are loaded by the game itself).
 pub fn system_font() -> Option<PathBuf> {
+    system_font_for_locale(None)
+}
+
+/// Pick a suitable host fallback for a detected text locale.
+pub fn system_font_for_locale(locale: Option<&str>) -> Option<PathBuf> {
+    let simplified_chinese = locale.is_some_and(|value| {
+        value.eq_ignore_ascii_case("zh-CN") || value.eq_ignore_ascii_case("zh-Hans")
+    });
+    let preferred: &[&str] = if simplified_chinese && cfg!(target_os = "windows") {
+        &[
+            "C:\\Windows\\Fonts\\NotoSansSC-VF.ttf",
+            "C:\\Windows\\Fonts\\msyh.ttc",
+            "C:\\Windows\\Fonts\\simsun.ttc",
+        ]
+    } else if simplified_chinese && cfg!(target_os = "macos") {
+        &["/System/Library/Fonts/Hiragino Sans GB.ttc"]
+    } else {
+        &[]
+    };
     let candidates: &[&str] = if cfg!(target_os = "macos") {
         &[
             "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
@@ -1485,7 +1672,7 @@ pub fn system_font() -> Option<PathBuf> {
             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
         ]
     };
-    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+    preferred.iter().chain(candidates).map(PathBuf::from).find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -1494,6 +1681,42 @@ mod krkr_overlay_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kari_launcher_recovers_language_without_changing_a_direct_runtime_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = super::SourcePath::local(temp.path());
+        let names = ["karigurashi.exe", "kari.exe", "steam_api.dll"].map(String::from);
+        let launcher = temp.path().join(&names[0]);
+        std::fs::write(temp.path().join(&names[1]), b"MZruntime").unwrap();
+        std::fs::write(&launcher, b"MZunrelated").unwrap();
+        assert!(super::krkr_entry(&dir, &names, Some("karigurashi.exe")).unwrap().language.is_none());
+
+        let mut wrapper = b"MZ".to_vec();
+        wrapper.extend("kari.exe\" -datapath=$(exepath)\\savedata_chs -langid=chs\0".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(launcher, wrapper).unwrap();
+        for selected in [None, Some("KARIGURASHI.EXE")] {
+            let entry = super::krkr_entry(&dir, &names, selected).unwrap();
+            assert_eq!(entry.executable, "kari.exe");
+            assert_eq!(entry.language, Some("chs"));
+            assert!(entry.offline_steam_app_id.is_none());
+        }
+        let provider = temp.path().join(&names[2]);
+        let exports = b"MZSteamAPI_Init\0SteamAPI_RestartAppIfNecessary\0";
+        std::fs::write(&provider, exports).unwrap();
+        assert!(super::krkr_entry(&dir, &names, None).unwrap().offline_steam_app_id.is_none());
+        let mut local = exports.to_vec();
+        local.extend(b"gbe_fork\0steam_settings\0");
+        std::fs::write(provider, local).unwrap();
+        for selected in [None, Some("karigurashi.exe")] {
+            assert_eq!(super::krkr_entry(&dir, &names, selected).unwrap().offline_steam_app_id,
+                Some(4204940));
+        }
+        let direct = super::krkr_entry(&dir, &names, Some("kari.exe")).unwrap();
+        assert_eq!(direct.executable, "kari.exe");
+        assert!(direct.language.is_none());
+        assert!(direct.offline_steam_app_id.is_none());
+    }
+
     #[test]
     fn explicit_krkr_entry_uses_its_manifest_only_for_the_launcher() {
         let temp = tempfile::tempdir().unwrap();

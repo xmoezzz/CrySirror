@@ -219,3 +219,12 @@ always exposes CrySirror → Settings… (Cmd+,); Windows exposes the CrySirror
 host menu (Ctrl+,); Linux exposes a separate GTK CrySirror Host settings window.
 Device/profile selection, live input, rebinding conflicts, defaults and the
 identity/persistence limits are documented in [Native input settings](INPUT_SETTINGS.md).
+
+## Desktop game library
+
+The library scans game directories under its root when no entries are
+specified. Repeat `--entry NAME=PATH` to show a curated list of installations.
+Each path can name a directory or an explicit executable. Relative paths
+resolve from the library root. Explicit executable paths are passed directly
+to `play`, preserving executable-specific detection and archive configuration.
+Press Enter, click the selected card, or click Play to start the selected game.
