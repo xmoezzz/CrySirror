@@ -199,7 +199,6 @@ pub fn install_fstat(rt: &mut Rt) {
         "resetFileAttributes",
         "getFileAttributes",
         "selectDirectory",
-        "copyFile",
         "copyFileNoNormalize",
         "getDisplayName",
         "getMD5HashString",
