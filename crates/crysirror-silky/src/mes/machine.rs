@@ -79,6 +79,11 @@ pub(crate) struct Library {
 }
 
 impl Library {
+    #[cfg(test)]
+    pub(super) fn registration_count(&self) -> usize {
+        self.functions.len()
+    }
+
     pub(crate) fn load(module: Module) -> Result<Self> {
         let mut functions = BTreeMap::new();
         let mut pc = 0;
