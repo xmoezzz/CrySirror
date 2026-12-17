@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 const MAX_STACK: usize = 256;
 const MAX_DEPTH: usize = 32;
 const MAX_SLOT: usize = 16_384;
+// The separate byte bank used by 0x11 includes computed slots above 24,900.
 const EXTENDED_LIMIT: usize = 65_536;
 const MAX_STRING: usize = 1024;
 
@@ -482,8 +483,12 @@ impl Machine {
     }
 
     fn index(&mut self) -> Result<usize> {
+        self.index_below(MAX_SLOT)
+    }
+
+    fn index_below(&mut self, limit: usize) -> Result<usize> {
         let n = usize::try_from(self.pop()?.number()?).context("negative variable slot")?;
-        ensure!(n < MAX_SLOT, "variable slot {n} exceeds limit");
+        ensure!(n < limit, "variable slot {n} exceeds limit");
         Ok(n)
     }
 
@@ -704,9 +709,7 @@ impl Machine {
             }
             0x0c..=0x11 => {
                 let i = if ins.op == 0x11 {
-                    let slot = usize::try_from(self.pop()?.number()?)?;
-                    ensure!(slot < EXTENDED_LIMIT, "extended slot exceeds limit");
-                    slot
+                    self.index_below(EXTENDED_LIMIT)?
                 } else {
                     self.index()?
                 };
@@ -784,7 +787,9 @@ impl Machine {
             0x32 => self.push(Value::Int(ins.integer))?,
             0x33 => self.push(Value::Bytes(ins.string.to_vec()))?,
             0x39 => {
-                // Unsigned DIV of the first tempered word of a fresh MT.
+                // The reviewed 0x39 handler constructs MT from the environment on
+                // each call and uses unsigned DIV on its first tempered word.
+                // Keep the seed optional until the host supplies a session value.
                 let bound = self.pop()?.number()? as u32;
                 ensure!(bound != 0, "zero MES random bound");
                 let seed = self.random_seed.context("missing MES session seed")?;
