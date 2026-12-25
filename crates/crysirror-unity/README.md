@@ -741,6 +741,14 @@ and `ResourceManager` have fixed readers).
 - `events.rs`: `UnityEvent` persistent calls (target, method, argument mode)
   for the consumer to invoke.
 
+- `GraphicsStateCollection` (`bind/graphics_state_collection.rs`, 6000.0–6000.7): CPU-side variant/state registry, trace/warmup queries and JSON save/load through client storage for both `Experimental.Rendering` and `Rendering` namespaces.
+- `BatchRendererGroup` (`bind/batch_renderer_group.rs`, 2019.4–6000.7): v1 instanced batches and 2022.2–6000.7 v2 mesh/material registration, draw-command batches, bounds and constant-buffer limit queries.
+- `RayTracing` (`bind/ray_tracing.rs`, 2019.3–6000.7): acceleration structure and shader validation/lifecycle across both `Experimental.Rendering` and `Rendering` namespaces (`supportsRayTracing` stays false).
+- `AudioRandomContainer` (`bind/audio/random_container.rs`, 2023.2–6000.7): `AudioSource.resource` / `generatorObject` clip and container playback with Sequential/Shuffle selection, `avoidRepeatingLast`, and volume/pitch randomization.
+- `ArticulationBody` (`bind/physics/body/articulation.rs`, 2020.1–6000.7): shared 6-axis link simulation plus analytical `GetDenseJacobian`, `GetJointGravityForces`, `GetDriveForces`, reduced-space queries and anchor matching.
+- `LowLevelPhysics2D` (`bind/physics2d/low_level.rs`, 6000.3+): handle-based 2D worlds, bodies, shapes, joints, Euler stepping, point overlap and raycasts.
+- `TextureMipmapLimitGroups` (`bind/release2023.rs`, 2022.2–6000.7): group creation/removal/listing and `QualitySettings` mipmap limit settings round-tripping.
+
 ## Unity 2017.4 procedural materials
 
 With the player feature, SubstanceArchive, ProceduralMaterial and

@@ -21,6 +21,8 @@ pub(crate) mod late_misc;
 mod early_objects_tests;
 #[cfg(test)]
 mod probe_tests;
+#[cfg(test)]
+mod pre7_api_tests;
 mod framework18;
 pub(crate) mod generated_wrappers;
 mod historical_calls;
