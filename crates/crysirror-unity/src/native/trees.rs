@@ -254,7 +254,10 @@ pub(crate) fn build(
     }
     let mut asms = Vec::new();
     let mut framework = Vec::new();
-    for dll in storage.list(Mount::Asset, &format!("{data_dir}/Managed"))? {
+    for dll in storage
+        .list(Mount::Asset, &format!("{data_dir}/Managed"))
+        .unwrap_or_default()
+    {
         if !dll.to_ascii_lowercase().ends_with(".dll") {
             continue;
         }

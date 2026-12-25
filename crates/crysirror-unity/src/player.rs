@@ -60,6 +60,11 @@ struct Prepared {
 
 enum Boot {
     Mono(Prepared),
+    #[cfg(feature = "il2cpp-guest")]
+    Il2cppGuest {
+        prepared: crate::player_il2cpp::PreparedGuest,
+        display: DisplayClears,
+    },
     Il2cpp {
         module: LoadedModule,
         scene: StartupScene,
@@ -152,7 +157,53 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         #[cfg(feature = "il2cpp-guest")]
         if crate::player_il2cpp::selected() {
             let image = read(&VfsPath::new(Mount::Asset, "GameAssembly.dll")?, 512 << 20)?;
-            crate::player_il2cpp::start(storage.clone(), &config.data_dir, &identity.unity_version, &image, &callbacks)?;
+            let mut tree_log = Vec::new();
+            let started = std::time::Instant::now();
+            let registry = crate::native::trees::build(
+                &*storage,
+                &config.data_dir,
+                &|| Ok(cancel.check()?),
+                &mut tree_log,
+            )?;
+            tree_log.push(format!(
+                "type tree discovery took {:.1} s",
+                started.elapsed().as_secs_f32()
+            ));
+            for line in &tree_log {
+                eprintln!("unity: {line}");
+            }
+            let display = DisplayClears::read(&level, &scene, &registry, canvas)?;
+            let application = crate::player_settings::ApplicationInfo::read(
+                &managers,
+                &registry,
+                &identity.product_name,
+                &identity.company_name,
+            );
+            let setup = crate::native::session::Setup {
+                host_font: None,
+                script_aliases: Default::default(),
+                catalog: Default::default(),
+                storage,
+                data_dir: config.data_dir.clone(),
+                registry,
+                build_scenes: build_scenes.clone(),
+                unity_version: managers.unity_version.clone(),
+                identity: application,
+                canvas,
+                log: tree_log,
+            };
+            return Ok(Boot::Il2cppGuest {
+                prepared: crate::player_il2cpp::PreparedGuest {
+                    setup,
+                    identity,
+                    scene,
+                    build_scenes,
+                    callbacks,
+                    image,
+                    platform: managers.platform,
+                },
+                display,
+            });
         }
         let metadata = read(
             &data_path("il2cpp_data/Metadata/global-metadata.dat")?,
@@ -333,6 +384,8 @@ struct Live {
     session: Option<crate::native::session::Session>,
     display: DisplayClears,
     native_module: Option<LoadedModule>,
+    #[cfg(feature = "il2cpp-guest")]
+    il2cpp_guest: Option<crate::player_il2cpp::GuestLive>,
     domain: SharedRuntime,
     scene_name: String,
     receiver_count: usize,
@@ -351,8 +404,34 @@ impl Live {
     }
 
     fn start_with_services(boot: Boot, now: u64, services: Option<Arc<dyn LegacyServices>>) -> Result<Self> {
+        #[cfg(feature = "il2cpp-guest")]
+        if let Boot::Il2cppGuest { prepared, display } = boot {
+            let scene_name = prepared.build_scenes[0].clone();
+            let receiver_count = prepared.scene.behaviours.len();
+            let startup_callbacks = prepared.callbacks.len();
+            let (session, domain, guest) =
+                crate::player_il2cpp::GuestLive::start(prepared, now, services)?;
+            return Ok(Self {
+                session: Some(session),
+                display,
+                native_module: None,
+                il2cpp_guest: Some(guest),
+                domain,
+                scene_name,
+                receiver_count,
+                startup_callbacks,
+                clock: PlayerClock::default(),
+                scripts: SceneScripts::empty(),
+                graph: None,
+                started: now,
+                previous: now,
+                frame: 0,
+            });
+        }
         let (p, aot_callbacks, native_module) = match boot {
             Boot::Mono(p) => (p, 0, None),
+            #[cfg(feature = "il2cpp-guest")]
+            Boot::Il2cppGuest { .. } => unreachable!(),
             Boot::Il2cpp {
                 module: mut domain,
                 scene,
@@ -439,6 +518,8 @@ impl Live {
                 session: Some(session),
                 display: p.display,
                 native_module,
+                #[cfg(feature = "il2cpp-guest")]
+                il2cpp_guest: None,
                 domain: p.domain,
                 scene_name,
                 receiver_count,
@@ -485,6 +566,8 @@ impl Live {
             session: None,
             display: p.display,
             native_module,
+            #[cfg(feature = "il2cpp-guest")]
+            il2cpp_guest: None,
             domain: p.domain,
             scene_name,
             receiver_count: p.scene.behaviours.len(),
@@ -505,9 +588,15 @@ impl Live {
             now.saturating_sub(self.previous),
         ))?;
         self.previous = now;
+        #[cfg(feature = "il2cpp-guest")]
+        let _guest_guard = self.il2cpp_guest.as_ref().map(|g| g.enter());
         let mut vm = self.domain.lock()?;
         if let Some(session) = &mut self.session {
             session.update(&mut vm, now)?;
+            #[cfg(feature = "il2cpp-guest")]
+            if let Some(guest) = &self.il2cpp_guest {
+                guest.frame(&mut vm)?;
+            }
             let mut out = vm.take_output();
             for line in session.take_log() {
                 out.push_str(&line);
@@ -577,9 +666,16 @@ impl Player {
                     {
                         setup.host_font = crate::native::bind::text::host_font(host, self.client);
                     }
+                    #[cfg(feature = "il2cpp-guest")]
+                    if let Boot::Il2cppGuest { prepared, .. } = &mut p {
+                        prepared.setup.host_font =
+                            crate::native::bind::text::host_font(host, self.client);
+                    }
                     self.state = State::Live(Live::start_with_services(p, now, self.services.clone())?);
                 }
                 if let State::Live(live) = &mut self.state {
+                    #[cfg(feature = "il2cpp-guest")]
+                    let _guest_guard = live.il2cpp_guest.as_ref().map(|g| g.enter());
                     if let Some(session) = &mut live.session {
                         let size = crate::native::bind::core::screen_size(&session.engine);
                         session.engine.input()?.receive(input, size.y);
@@ -666,11 +762,16 @@ impl VmAdapter for Player {
         let State::Live(live) = &self.state else {
             return Vec::new();
         };
+        #[cfg(feature = "il2cpp-guest")]
+        let guest_diag = live.il2cpp_guest.as_ref().map(|g| g.diagnostics());
+        #[cfg(not(feature = "il2cpp-guest"))]
+        let guest_diag: Option<serde_json::Value> = None;
         serde_json::to_vec(&serde_json::json!({
             "scene": live.scene_name, "scripts": live.receiver_count,
             "startup_callbacks": live.startup_callbacks, "frame": live.frame,
             "camera_solid_clears": live.display.count, "camera_skyboxes_pending": live.display.skyboxes,
             "compiled_native_methods": live.native_module.as_ref().map(LoadedModule::compiled_count),
+            "il2cpp_guest": guest_diag,
         }))
         .unwrap_or_default()
     }
@@ -841,8 +942,18 @@ mod tests {
             canvas: None,
         };
         let boot = prepare(config, vfs.storage(client)?, Cancellation::default())?;
-        let Boot::Il2cpp { identity, build_scenes, callbacks, scene, .. } = &boot else {
-            bail!("expected IL2CPP boot");
+        let (identity, build_scenes, callbacks, scene) = match &boot {
+            Boot::Il2cpp { identity, build_scenes, callbacks, scene, .. } => {
+                (identity, build_scenes, callbacks, scene)
+            }
+            #[cfg(feature = "il2cpp-guest")]
+            Boot::Il2cppGuest { prepared, .. } => (
+                &prepared.identity,
+                &prepared.build_scenes,
+                &prepared.callbacks,
+                &prepared.scene,
+            ),
+            _ => bail!("expected IL2CPP boot"),
         };
         eprintln!("Original first scene: {}; callbacks: {}; Unity: {}", build_scenes[0], callbacks.len(), identity.unity_version);
         eprintln!("Original Init scene has {} GameObjects, {} script components ({} enabled)",

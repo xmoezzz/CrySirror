@@ -283,8 +283,19 @@ impl Session {
     }
 
     pub fn start_with_services(
+        vm: &mut Runtime, setup: Setup, callbacks: &[Callback], now: u64,
+        services: Option<Arc<dyn crate::player::LegacyServices>>,
+    ) -> Result<Self> {
+        Self::start_with_hook(vm, setup, callbacks, now, services, |_, _| Ok(()))
+    }
+
+    /// Starts a player session, invoking `before_managed` right after
+    /// `bind::install` has populated the CLR handlers and before any managed
+    /// startup callback or scene script executes.
+    pub fn start_with_hook<G>(
         vm: &mut Runtime, mut setup: Setup, callbacks: &[Callback], now: u64,
         services: Option<Arc<dyn crate::player::LegacyServices>>,
+        before_managed: impl FnOnce(&Shared, &mut Runtime) -> Result<G>,
     ) -> Result<Self> {
         let mut files = Files::new(setup.storage.clone(), &setup.data_dir, std::mem::take(&mut setup.registry));
         files.select_original_player(vm, &setup.unity_version);
@@ -337,6 +348,7 @@ impl Session {
             engine.settings()?.publisher = services;
         }
         bind::install(vm, &engine);
+        let _hook_guard = before_managed(&engine, vm)?;
         let missing = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT");
         let inventory = std::env::var_os("CRYSIRROR_UNITY_ICALL_MATRIX");
         if missing.is_some() || inventory.is_some() {

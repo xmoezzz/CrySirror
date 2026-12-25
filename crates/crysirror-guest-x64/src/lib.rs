@@ -10,4 +10,6 @@ mod tests;
 mod unwind;
 mod win32;
 
-pub use machine::{Files, Import, Machine, Object, Out, Res, Stat, Stop, Thread, Wait, bad};
+pub use machine::{
+    CallFrame, Files, Import, Machine, Object, Out, Pause, Res, Stat, Stop, Thread, Wait, bad,
+};

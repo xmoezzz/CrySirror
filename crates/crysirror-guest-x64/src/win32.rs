@@ -126,6 +126,21 @@ pub fn ready(m: &mut Machine, id: usize, w: &Wait) -> Res<Option<u64>> {
                 None
             }
         }
+        Wait::Address {
+            addr,
+            size,
+            undesired,
+        } => {
+            let current = m.read(*addr, *size)?;
+            if current != *undesired {
+                Some(1)
+            } else if m.address_wakes.get(addr).copied().unwrap_or(0) > 0 {
+                *m.address_wakes.get_mut(addr).unwrap() -= 1;
+                Some(1)
+            } else {
+                None
+            }
+        }
     })
 }
 fn locale(k: u32) -> Option<&'static str> {
@@ -213,6 +228,80 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
             ret!(1)
         }
         "GetTickCount64" => ret!(filetime() / 10_000),
+        "GetTickCount" => ret!((filetime() / 10_000) as u32),
+        "GetSystemTime" | "GetLocalTime" => {
+            // 2026-01-01 00:00:00.000 UTC as a deterministic fallback if needed.
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let days = (secs / 86_400) as i64;
+            let rem = (secs % 86_400) as u16;
+            let (year, month, day, dow) = civil_from_days(days);
+            let hour = rem / 3600;
+            let minute = (rem % 3600) / 60;
+            let second = rem % 60;
+            let ms = (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .subsec_millis()) as u16;
+            let fields = [year, month, dow, day, hour, minute, second, ms];
+            let bytes: Vec<u8> = fields.into_iter().flat_map(u16::to_le_bytes).collect();
+            m.write(a, &bytes)?;
+            ret!(0)
+        }
+        "SystemTimeToFileTime" => {
+            m.w64(b, filetime())?;
+            ret!(1)
+        }
+        "FileTimeToLocalFileTime" | "LocalFileTimeToFileTime" => {
+            let v = m.r64(a)?;
+            m.w64(b, v)?;
+            ret!(1)
+        }
+        "OutputDebugStringA" | "OutputDebugStringW" => ret!(0),
+        "SetThreadDescription" => ret!(0),
+        "GetProcessAffinityMask" => {
+            if b != 0 {
+                m.w64(b, 1)?;
+            }
+            if c != 0 {
+                m.w64(c, 1)?;
+            }
+            ret!(1)
+        }
+        "GetCurrentProcessorNumber" => ret!(0),
+        "GetActiveProcessorCount" | "GetMaximumProcessorCount" => ret!(1),
+        "GetLogicalProcessorInformation" | "GetLogicalProcessorInformationEx" => err(m, 122, 0),
+        "GetProcessTimes" | "GetThreadTimes" => {
+            let now = filetime();
+            for p in [b, c, d, m.arg(4)?] {
+                if p != 0 {
+                    m.w64(p, now)?;
+                }
+            }
+            ret!(1)
+        }
+        "GetModuleFileNameA" => {
+            let s = if a == 0 {
+                "C:\\game\\game.exe"
+            } else {
+                "C:\\game\\GameAssembly.dll"
+            };
+            copy_ansi(m, s, b, c)
+        }
+        "GetCurrentDirectoryA" => copy_ansi(m, "C:\\game", b, a),
+        "GetTempPathA" => copy_ansi(m, "C:\\game\\Temp\\", b, a),
+        "GetEnvironmentVariableA" => err(m, 203, 0),
+        "GetFullPathNameA" => {
+            let p = m.cstr(a)?;
+            let p = if p.contains(':') {
+                p
+            } else {
+                format!("C:\\game\\{p}")
+            };
+            copy_ansi(m, &p, c, b)
+        }
         "IsProcessorFeaturePresent" => ret!(matches!(a, 6 | 10)),
         "IsDebuggerPresent" => ret!(0),
         "GetLastError" => ret!(m.threads[me].error),
@@ -301,9 +390,29 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
                     | "FlsGetValue"
                     | "FlsSetValue"
                     | "InitializeCriticalSectionEx"
+                    | "TryEnterCriticalSection"
+                    | "TryAcquireSRWLockExclusive"
+                    | "TryAcquireSRWLockShared"
+                    | "InitOnceExecuteOnce"
+                    | "InitOnceBeginInitialize"
+                    | "InitOnceComplete"
+                    | "WaitOnAddress"
+                    | "WakeByAddressSingle"
+                    | "WakeByAddressAll"
                     | "LCMapStringEx"
+                    | "CompareStringEx"
+                    | "CompareStringOrdinal"
+                    | "GetLocaleInfoEx"
+                    | "GetUserDefaultLocaleName"
+                    | "GetSystemDefaultLocaleName"
+                    | "IsValidLocaleName"
+                    | "ResolveLocaleName"
+                    | "LCIDToLocaleName"
+                    | "LocaleNameToLCID"
                     | "GetSystemTimePreciseAsFileTime"
+                    | "GetSystemTimeAsFileTime"
                     | "GetTickCount64"
+                    | "SetThreadDescription"
             ) {
                 ret!(m.stub(&n))
             } else {
@@ -374,6 +483,12 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
         "VirtualFree" => {
             if c & 0x8000 != 0 {
                 m.release(a);
+            }
+            ret!(1)
+        }
+        "VirtualProtect" => {
+            if d != 0 {
+                m.w32(d, 4)?; // PAGE_READWRITE
             }
             ret!(1)
         }
@@ -568,6 +683,17 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
             }
             _ => wait(m, Wait::Critical(a), u64::MAX),
         },
+        "TryEnterCriticalSection" => match m.locks.get_mut(&a) {
+            None => {
+                m.locks.insert(a, (me, 1));
+                ret!(1)
+            }
+            Some((o, n)) if *o == me => {
+                *n += 1;
+                ret!(1)
+            }
+            _ => ret!(0),
+        },
         "LeaveCriticalSection" => {
             if let Some((_, n)) = m.locks.get_mut(&a) {
                 *n -= 1;
@@ -584,6 +710,10 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
                 None => wait(m, w, u64::MAX),
             }
         }
+        "TryAcquireSRWLockExclusive" | "TryAcquireSRWLockShared" => {
+            let w = Wait::Srw(a, name.ends_with("Shared"));
+            ret!(ready(m, me, &w)?.is_some())
+        }
         "ReleaseSRWLockExclusive" => {
             m.srw.remove(&a);
             ret!(0)
@@ -592,6 +722,83 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
             if let Some(v) = m.srw.get_mut(&a) {
                 *v -= 1;
             }
+            ret!(0)
+        }
+        "InitOnceExecuteOnce" => {
+            let state = m.r64(a)?;
+            if state & 2 != 0 {
+                if d != 0 {
+                    m.w64(d, state & !3)?;
+                }
+                return ret!(1);
+            }
+            let ctx = if d != 0 { d } else { m.alloc(8)? };
+            let ok = m.call(b, &[a, c, ctx])?;
+            if ok != 0 {
+                let val = m.r64(ctx)?;
+                m.w64(a, (val & !3) | 2)?;
+            }
+            if d == 0 {
+                m.dealloc(ctx);
+            }
+            ret!(ok != 0)
+        }
+        "InitOnceBeginInitialize" => {
+            let state = m.r64(a)?;
+            if state & 2 != 0 {
+                m.w32(c, 0)?;
+                if d != 0 {
+                    m.w64(d, state & !3)?;
+                }
+                ret!(1)
+            } else if b & 1 != 0 {
+                // INIT_ONCE_CHECK_ONLY
+                m.w32(c, 0)?;
+                err(m, 0, 0)
+            } else {
+                m.w32(c, 1)?;
+                ret!(1)
+            }
+        }
+        "InitOnceComplete" => {
+            if b & 4 == 0 {
+                // Not INIT_ONCE_INIT_FAILED
+                m.w64(a, (c & !3) | 2)?;
+            }
+            ret!(1)
+        }
+        "WaitOnAddress" => {
+            let size = (c as usize).clamp(1, 8);
+            let current = m.read(a, size)?;
+            let undesired = m.read(b, size)?;
+            if current != undesired {
+                ret!(1)
+            } else {
+                wait(
+                    m,
+                    Wait::Address {
+                        addr: a,
+                        size,
+                        undesired,
+                    },
+                    d,
+                )
+            }
+        }
+        "WakeByAddressSingle" | "WakeByAddressAll" => {
+            let n = m
+                .threads
+                .iter()
+                .filter(|t| matches!(&t.waiting, Some((Wait::Address { addr, .. }, _)) if *addr == a))
+                .count() as u32;
+            m.address_wakes.insert(
+                a,
+                if name.ends_with("All") {
+                    n
+                } else {
+                    n.min(m.address_wakes.get(&a).copied().unwrap_or(0) + 1)
+                },
+            );
             ret!(0)
         }
         "SleepConditionVariableCS" => {
@@ -847,6 +1054,33 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
                 None => err(m, 2, u64::MAX),
             }
         }
+        "CreateFileA" => {
+            if b & 0x4000_0000 != 0 {
+                return err(m, 5, u64::MAX);
+            }
+            let p = m.cstr(a)?;
+            match local(&p).and_then(|p| m.files.read(&p)) {
+                Some(data) => {
+                    m.threads[me].error = 0;
+                    ret!(m.handle(Object::File { data, pos: 0 }))
+                }
+                None => err(m, 2, u64::MAX),
+            }
+        }
+        "GetFileAttributesW" | "GetFileAttributesA" => {
+            let p = if name.ends_with('W') {
+                m.wstr(a)?
+            } else {
+                m.cstr(a)?
+            };
+            let Some(s) = local(&p).and_then(|p| m.files.stat(&p)) else {
+                return err(m, 2, 0xffff_ffffu32 as u64);
+            };
+            ret!(match s {
+                Stat::Directory => 0x10,
+                Stat::File(_) => 0x80,
+            })
+        }
         "GetFileSizeEx" => match m.objects.get(&a) {
             Some(Object::File { data, .. }) => {
                 let n = data.len() as u64;
@@ -959,12 +1193,25 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
             };
             copy_wide(m, &p, c, b)
         }
-        "IsValidLocale" => ret!(1),
+        "IsValidLocale" | "IsValidLocaleName" => ret!(1),
         "EnumSystemLocalesW" => ret!(1),
-        "GetLocaleInfoW" => {
+        "GetUserDefaultLocaleName" | "GetSystemDefaultLocaleName" => {
+            copy_wide(m, "en-US", a, b)?;
+            ret!(6)
+        }
+        "ResolveLocaleName" => {
+            copy_wide(m, "en-US", b, c)?;
+            ret!(6)
+        }
+        "LCIDToLocaleName" => {
+            copy_wide(m, "en-US", b, c)?;
+            ret!(6)
+        }
+        "LocaleNameToLCID" => ret!(0x409),
+        "GetLocaleInfoW" | "GetLocaleInfoEx" => {
             let k = b as u32;
             let Some(text) = locale(k & 0xffff) else {
-                return bad(format!("GetLocaleInfoW {k:#x}"));
+                return bad(format!("{name} {k:#x}"));
             };
             if k & 0x2000_0000 != 0 {
                 if d > 0 {
@@ -978,26 +1225,28 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
             copy_wide(m, text, c, d)?;
             ret!(text.len() + 1)
         }
-        "CompareStringW" => {
-            let mut get = |m: &mut Machine, at: u64, n: i32| -> Res<Vec<u16>> {
-                let mut v = vec![];
-                let mut i = 0;
-                loop {
-                    if n >= 0 && i >= n as u64 {
-                        break;
-                    }
-                    let x = m.r16(at + 2 * i)?;
-                    if n < 0 && x == 0 {
-                        break;
-                    }
-                    v.push(x);
-                    i += 1;
+        "CompareStringOrdinal" => {
+            let ignore = m.arg(4)? as u32 != 0;
+            let mut x = read_wchars(m, a, b as i32)?;
+            let mut y = read_wchars(m, c, d as i32)?;
+            if ignore {
+                for v in x.iter_mut().chain(&mut y) {
+                    *v = char::from_u32(*v as u32)
+                        .and_then(|ch| ch.to_uppercase().next())
+                        .filter(|ch| (*ch as u32) < 65536)
+                        .map_or(*v, |ch| ch as u16);
                 }
-                Ok(v)
-            };
+            }
+            ret!(match x.cmp(&y) {
+                std::cmp::Ordering::Less => 1,
+                std::cmp::Ordering::Equal => 2,
+                _ => 3,
+            })
+        }
+        "CompareStringW" | "CompareStringEx" => {
             let (p, n) = (m.arg(4)?, m.arg(5)? as i32);
-            let mut x = get(m, c, d as i32)?;
-            let mut y = get(m, p, n)?;
+            let mut x = read_wchars(m, c, d as i32)?;
+            let mut y = read_wchars(m, p, n)?;
             if b & 1 != 0 {
                 for v in x.iter_mut().chain(&mut y) {
                     *v = char::from_u32(*v as u32)
@@ -1022,11 +1271,17 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
         }
         "CryptReleaseContext" => ret!(1),
         "CryptGenRandom" => {
-            use std::io::Read;
-            let mut v = vec![0; b as u32 as usize];
-            std::fs::File::open("/dev/urandom")
-                .and_then(|mut f| f.read_exact(&mut v))
-                .or_else(|e| bad(e.to_string()))?;
+            use std::collections::hash_map::RandomState;
+            use std::hash::BuildHasher;
+            let len = b as u32 as usize;
+            let mut v = Vec::with_capacity(len);
+            let mut i = 0u64;
+            while v.len() < len {
+                let word = RandomState::new().hash_one(i).to_le_bytes();
+                let take = (len - v.len()).min(8);
+                v.extend_from_slice(&word[..take]);
+                i += 1;
+            }
             m.write(c, &v)?;
             ret!(1)
         }
@@ -1100,6 +1355,48 @@ pub fn call(m: &mut Machine, name: &str) -> Res<Out> {
         )),
     }
 }
+fn copy_ansi(m: &mut Machine, s: &str, at: u64, cap: u64) -> Res<Out> {
+    let mut b = s.as_bytes().to_vec();
+    b.push(0);
+    if cap < b.len() as u64 {
+        return err(m, 122, b.len() as u64);
+    }
+    m.write(at, &b)?;
+    Ok(Out::Ret(b.len() as u64 - 1))
+}
+
+fn read_wchars(m: &mut Machine, at: u64, n: i32) -> Res<Vec<u16>> {
+    let mut v = vec![];
+    let mut i = 0;
+    loop {
+        if n >= 0 && i >= n as u64 {
+            break;
+        }
+        let x = m.r16(at + 2 * i)?;
+        if n < 0 && x == 0 {
+            break;
+        }
+        v.push(x);
+        i += 1;
+    }
+    Ok(v)
+}
+
+fn civil_from_days(z: i64) -> (u16, u16, u16, u16) {
+    let dow = ((z + 4).rem_euclid(7)) as u16;
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (year as u16, m as u16, d as u16, dow)
+}
+
 impl Machine {
     pub fn cstr_bytes(&mut self, mut at: u64) -> Res<Vec<u8>> {
         let mut v = vec![];

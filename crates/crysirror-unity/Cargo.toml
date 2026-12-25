@@ -14,7 +14,7 @@ doctest = false
 [features]
 legacy-web = ["dep:crysirror-capfs", "dep:crysirror-resource", "dep:roxmltree", "dep:crc32fast"]
 player = ["managed-runtime", "dep:crysirror-substance", "dep:roxmltree", "dep:rayon", "dep:crysirror-audio", "dep:url", "dep:percent-encoding", "dep:http", "dep:crc32fast", "dep:crysirror-physics", "dep:crysirror-runtime", "dep:crysirror-tasks", "dep:crysirror-text", "dep:crysirror-video"]
-# Runs GameAssembly.dll itself; incomplete, see src/player_il2cpp.rs.
+# Runs GameAssembly.dll in crysirror-guest-x64 (Cranelift JIT) bound to Unity's native engine.
 il2cpp-guest = ["player", "dep:crysirror-guest-x64"]
 managed-cli = ["managed-runtime", "dep:crysirror-capfs", "dep:crysirror-network"]
 managed-runtime = ["crysirror-dotnet/managed-runtime", "dep:crysirror-il2cpp", "crysirror-il2cpp/runtime", "dep:crysirror-resource"]
