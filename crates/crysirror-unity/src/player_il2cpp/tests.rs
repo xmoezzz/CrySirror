@@ -194,6 +194,7 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
         "UnityEngine.TestOps::Overload(System.Int32)",
         "UnityEngine.TestOps::Overload(System.String)",
         "UnityEngine.TestOps::Fail()",
+        "UnityEngine.TestOps::EchoSpan(UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Bindings.ManagedSpanWrapper&)",
     ];
     let exports = [
         "il2cpp_set_data_dir",
@@ -274,12 +275,19 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
     // +0x50: overload_int_res (i32)
     // +0x58: overload_str_res (i32)
     // +0x60: raised_exc_ptr (u64)
+    // +0x70..+0x80: in_span (ManagedSpanWrapper { begin, length })
+    // +0x80..+0x90: out_span (ManagedSpanWrapper { begin, length })
     let scratch = m.alloc(0x100).unwrap();
     m.write(scratch + 0x10, &1.5f32.to_le_bytes()).unwrap();
     m.write(scratch + 0x14, &2.5f32.to_le_bytes()).unwrap();
     m.write(scratch + 0x18, &(-3.25f32).to_le_bytes()).unwrap();
+    let utf16_hi: Vec<u8> = "Hi6000".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let in_span_buf = m.alloc(utf16_hi.len() as u64).unwrap();
+    m.write(in_span_buf, &utf16_hi).unwrap();
+    m.w64(scratch + 0x70, in_span_buf).unwrap();
+    m.w32(scratch + 0x78, 6).unwrap();
 
-    let icall_table = m.alloc(0x80).unwrap(); // 10 function pointers at +0..+72
+    let icall_table = m.alloc(0x80).unwrap(); // 11 function pointers at +0..+80
 
     // Real x86-64 guest code for `TestScript::Awake(this)` executed under Cranelift JIT:
     //   push rbx; push r12; push r13; sub rsp, 0x20
@@ -356,6 +364,10 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
         0x89, 0x43, 0x58, // mov [rbx+0x58], eax
         // Call Fail() -> tail-calls il2cpp_raise_exception(exc) which records exc in [rbx+0x60] and returns:
         0x41, 0xff, 0x54, 0x24, 0x48,
+        // Call EchoSpan(ref in_span, out out_span):
+        0x48, 0x8d, 0x4b, 0x70, // lea rcx, [rbx+0x70]
+        0x48, 0x8d, 0x93, 0x80, 0x00, 0x00, 0x00, // lea rdx, [rbx+0x80]
+        0x41, 0xff, 0x54, 0x24, 0x50, // call [r12+80]
         0x31, 0xc0, // xor eax, eax
         0x48, 0x83, 0xc4, 0x20, // add rsp, 0x20
         0x41, 0x5d, // pop r13
@@ -408,6 +420,8 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
         let ty_script = 0x3019;
         let ty_ops = 0x301a;
         let ty_box = 0x301b;
+        let ty_span = 0x301c;
+        let ty_span_ref = 0x301d;
 
         let (
             cls_obj,
@@ -421,8 +435,10 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
             cls_script,
             cls_ops,
             cls_box,
+            cls_span,
         ) = (
             0x4001, 0x4002, 0x4003, 0x4004, 0x4005, 0x4006, 0x4007, 0x4008, 0x4009, 0x400a, 0x400b,
+            0x400c,
         );
 
         for (id, t) in [
@@ -443,6 +459,8 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
             (ty_script, MockType { kind: 0x12, byref: false, name: "TestScript", class: cls_script }),
             (ty_ops, MockType { kind: 0x12, byref: false, name: "UnityEngine.TestOps", class: cls_ops }),
             (ty_box, MockType { kind: 0x12, byref: false, name: "Game.Boxed`1", class: cls_box }),
+            (ty_span, MockType { kind: 0x11, byref: false, name: "UnityEngine.Bindings.ManagedSpanWrapper", class: cls_span }),
+            (ty_span_ref, MockType { kind: 0x11, byref: true, name: "UnityEngine.Bindings.ManagedSpanWrapper&", class: cls_span }),
         ] {
             st.types.insert(id, t);
         }
@@ -681,7 +699,32 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
                         return_type: ty_void,
                         params: vec![],
                     },
+                    MockMethod {
+                        ptr: 0x6024,
+                        name: "EchoSpan",
+                        flags: 0x0016, // static
+                        return_type: ty_void,
+                        params: vec![ty_span_ref, ty_span_ref],
+                    },
                 ],
+            },
+        );
+        st.classes.insert(
+            cls_span,
+            MockClass {
+                ptr: cls_span,
+                image: img_core,
+                ns: "UnityEngine.Bindings",
+                name: "ManagedSpanWrapper",
+                parent: 0,
+                flags: 0x0000_0109, // Sequential | Sealed | Public
+                is_valuetype: true,
+                ty: ty_span,
+                fields: vec![
+                    MockField { ptr: 0x5020, name: "begin", ty: ty_intptr, flags: 0x0006, offset: 16 },
+                    MockField { ptr: 0x5021, name: "length", ty: ty_i32, flags: 0x0006, offset: 24 },
+                ],
+                methods: vec![],
             },
         );
         st.classes.insert(
@@ -1405,7 +1448,7 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
     let mut vm = Runtime::with_game_config(RuntimeConfig::default());
     let map = metadata::populate(&mut m, &guest, &mut vm).unwrap();
     assert_eq!(map.assembly_count, 2);
-    assert_eq!(map.type_count, 11);
+    assert_eq!(map.type_count, 12);
 
     // Verify GenericParam row was emitted for `Game.Boxed`1`.
     let game_asm_id = vm
@@ -1498,6 +1541,43 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
             })
         },
     );
+    let span_ty = vm
+        .assemblies()
+        .find_map(|(id, _)| vm.find_type(id, "UnityEngine.Bindings.ManagedSpanWrapper").ok())
+        .expect("ManagedSpanWrapper");
+    vm.bind(
+        MethodKey {
+            type_name: "UnityEngine.TestOps".into(),
+            name: "EchoSpan".into(),
+            parameter_types: vec![
+                "UnityEngine.Bindings.ManagedSpanWrapper&".into(),
+                "UnityEngine.Bindings.ManagedSpanWrapper&".into(),
+            ],
+            is_static: true,
+        },
+        move |vm, args| {
+            let input = crate::native::math::deref(vm, &args[0])?;
+            let in_bytes = vm.native_value_image(&span_ty, &input)?;
+            let in_ptr = u64::from_le_bytes(in_bytes[0..8].try_into().unwrap()) as usize;
+            let in_len = i32::from_le_bytes(in_bytes[8..12].try_into().unwrap()) as usize;
+            let raw = vm.read_native(in_ptr, in_len * 2)?;
+            let text = String::from_utf16_lossy(
+                &raw.chunks_exact(2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                    .collect::<Vec<_>>(),
+            );
+            let reply = format!("{text}!");
+            let out_bytes: Vec<u8> = reply.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let out_ptr = vm.allocate_domain_storage(out_bytes.len(), 16)?;
+            vm.write_native(out_ptr, &out_bytes)?;
+            let mut img = vec![0u8; vm.unmanaged_size(&span_ty)?.unwrap_or(16)];
+            img[0..8].copy_from_slice(&(out_ptr as u64).to_le_bytes());
+            img[8..12].copy_from_slice(&(reply.encode_utf16().count() as i32).to_le_bytes());
+            let out_val = vm.native_value_from_image(&span_ty, &img)?;
+            crate::native::math::put(vm, &args[1], out_val)?;
+            Ok(None)
+        },
+    );
 
     // Prepare a fresh guest GameObject wrapper and "Hero" string for Awake() to use.
     let fresh_go = guest.new_object(&mut m, cls_go).unwrap();
@@ -1505,9 +1585,9 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
     m.w64(scratch + 0x28, fresh_go).unwrap();
     m.w64(scratch + 0x30, hero_str).unwrap();
 
-    // 4. Construct GuestBridge and verify all 10 engine calls connected!
+    // 4. Construct GuestBridge and verify all 11 engine calls connected!
     let (bridge, coverage) = GuestBridge::new(m, guest.clone(), engine.clone(), map, &mut vm, &pe).unwrap();
-    assert_eq!(coverage.connected, 10, "unbound={:?} unconverted={:?}", coverage.unbound, coverage.unconverted);
+    assert_eq!(coverage.connected, 11, "unbound={:?} unconverted={:?}", coverage.unbound, coverage.unconverted);
     assert!(coverage.unbound.is_empty());
     assert!(coverage.unconverted.is_empty());
 
@@ -1573,6 +1653,22 @@ fn unity_il2cpp_guest_jit_bridges_metadata_and_engine_calls_end_to_end() {
         *raised_msg.lock().unwrap(),
         "System.InvalidOperationException: boom"
     );
+
+    // Verify ManagedSpanWrapper& UTF-16 input + output round-trip across JIT!
+    let echoed = {
+        let mut m = bridge.machine.borrow_mut();
+        let out_ptr = m.r64(scratch + 0x80).unwrap();
+        let out_len = m.r32(scratch + 0x88).unwrap() as usize;
+        assert_ne!(out_ptr, 0);
+        assert_eq!(out_len, 7);
+        let raw = m.read(out_ptr, out_len * 2).unwrap();
+        let units: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    assert_eq!(echoed, "Hi6000!");
 
     // Verify CrySirror's Unity World holds the live GameObject and Transform!
     let world = engine.world().unwrap();

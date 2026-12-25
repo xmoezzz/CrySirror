@@ -95,6 +95,10 @@ enum Shape {
     /// A reference-free value type of this byte size.
     Plain(TypeHandle, usize),
     PlainRef(TypeHandle, usize),
+    /// Unity 2023.2–6000.7 `ManagedSpanWrapper&`, `BlittableArrayWrapper&`, `BlittableListWrapper&`.
+    ManagedSpanRef(TypeHandle, usize),
+    BlittableArrayRef(TypeHandle, usize),
+    BlittableListRef(TypeHandle, usize),
     ScalarRef(u8, bool),
     F32Ref,
     F64Ref,
@@ -265,6 +269,18 @@ fn shape(
                 "System.Single" => Shape::F32Ref,
                 "System.Double" => Shape::F64Ref,
                 "System.IntPtr" | "System.UIntPtr" => Shape::PointerRef,
+                "UnityEngine.Bindings.ManagedSpanWrapper" => {
+                    let (ty, size) = plain(vm, inner)?;
+                    Shape::ManagedSpanRef(ty, size)
+                }
+                "UnityEngine.Bindings.BlittableArrayWrapper" => {
+                    let (ty, size) = plain(vm, inner)?;
+                    Shape::BlittableArrayRef(ty, size)
+                }
+                "UnityEngine.Bindings.BlittableListWrapper" => {
+                    let (ty, size) = plain(vm, inner)?;
+                    Shape::BlittableListRef(ty, size)
+                }
                 _ => {
                     if let Some((ty, size)) = plain(vm, inner) {
                         Shape::PlainRef(ty, size)
@@ -413,6 +429,20 @@ enum After {
         from: ManagedByRef,
         ty: TypeHandle,
         to: u64,
+    },
+    StoreManagedSpan {
+        from: ManagedByRef,
+        ty: TypeHandle,
+        to: u64,
+        temp_clr_ptr: usize,
+        guest_orig_ptr: u64,
+    },
+    StoreBlittableWrapper {
+        from: ManagedByRef,
+        ty: TypeHandle,
+        to: u64,
+        temp_clr_ptr: usize,
+        guest_orig_ptr: u64,
     },
     StoreScalar {
         from: ManagedByRef,
@@ -1184,6 +1214,61 @@ impl GuestBridge {
                 });
                 Value::ByRef(from)
             }
+            Shape::ManagedSpanRef(ty, size) => {
+                let mut bytes = m.read(raw, (*size).max(12))?;
+                let guest_begin = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+                let len = i32::from_le_bytes(bytes[8..12].try_into().unwrap());
+                let mut temp_clr_ptr = 0usize;
+                if guest_begin > 1 && len > 0 {
+                    let n = len as usize;
+                    let data = m
+                        .read(guest_begin, n.saturating_mul(2))
+                        .or_else(|_| m.read(guest_begin, n))?;
+                    temp_clr_ptr = clr(vm.allocate_domain_storage(data.len().max(2), 16))?;
+                    clr(vm.write_native(temp_clr_ptr, &data))?;
+                    bytes[0..8].copy_from_slice(&(temp_clr_ptr as u64).to_le_bytes());
+                }
+                let value = clr(vm.native_value_from_image(ty, &bytes[..*size]))?;
+                let boxed = clr(clr(vm.box_value(value, ty))?.as_object())?;
+                let from = ManagedByRef::Boxed(boxed);
+                after.push(After::StoreManagedSpan {
+                    from: from.clone(),
+                    ty: ty.clone(),
+                    to: raw,
+                    temp_clr_ptr,
+                    guest_orig_ptr: guest_begin,
+                });
+                Value::ByRef(from)
+            }
+            Shape::BlittableArrayRef(ty, size) | Shape::BlittableListRef(ty, size) => {
+                let mut bytes = m.read(raw, (*size).max(16))?;
+                let guest_data = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+                let count = i32::from_le_bytes(bytes[8..12].try_into().unwrap());
+                let mut temp_clr_ptr = 0usize;
+                if guest_data > 1 && count > 0 {
+                    // Copy leading elements (assume up to 16 bytes per element if readable,
+                    // falling back to 4 then 1 byte per element for tight buffers).
+                    let n = count as usize;
+                    let data = m
+                        .read(guest_data, n.saturating_mul(16))
+                        .or_else(|_| m.read(guest_data, n.saturating_mul(4)))
+                        .or_else(|_| m.read(guest_data, n))?;
+                    temp_clr_ptr = clr(vm.allocate_domain_storage(data.len().max(16), 16))?;
+                    clr(vm.write_native(temp_clr_ptr, &data))?;
+                    bytes[0..8].copy_from_slice(&(temp_clr_ptr as u64).to_le_bytes());
+                }
+                let value = clr(vm.native_value_from_image(ty, &bytes[..*size]))?;
+                let boxed = clr(clr(vm.box_value(value, ty))?.as_object())?;
+                let from = ManagedByRef::Boxed(boxed);
+                after.push(After::StoreBlittableWrapper {
+                    from: from.clone(),
+                    ty: ty.clone(),
+                    to: raw,
+                    temp_clr_ptr,
+                    guest_orig_ptr: guest_data,
+                });
+                Value::ByRef(from)
+            }
             Shape::ScalarRef(size, signed) => {
                 let bytes = m.read(raw, usize::from(*size))?;
                 let mut padded = [0u8; 8];
@@ -1425,6 +1510,68 @@ impl GuestBridge {
                     let bytes = clr(vm.native_value_image(&ty, &value))?;
                     m.write(to, &bytes)?;
                 }
+                After::StoreManagedSpan {
+                    from,
+                    ty,
+                    to,
+                    temp_clr_ptr,
+                    guest_orig_ptr,
+                } => {
+                    let value = clr(vm.read_byref(&from))?;
+                    let mut bytes = clr(vm.native_value_image(&ty, &value))?;
+                    if bytes.len() >= 12 {
+                        let new_ptr = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+                        let new_len = i32::from_le_bytes(bytes[8..12].try_into().unwrap());
+                        if new_ptr == temp_clr_ptr as u64 {
+                            bytes[0..8].copy_from_slice(&guest_orig_ptr.to_le_bytes());
+                        } else if new_ptr > 1 && new_len > 0 {
+                            let n = new_len as usize;
+                            let out_data = vm
+                                .read_native(new_ptr as usize, n.saturating_mul(2))
+                                .or_else(|_| vm.read_native(new_ptr as usize, n));
+                            if let Ok(data) = out_data {
+                                let guest_buf = m.alloc(data.len().max(2) as u64)?;
+                                m.write(guest_buf, &data)?;
+                                bytes[0..8].copy_from_slice(&guest_buf.to_le_bytes());
+                            }
+                        }
+                    }
+                    m.write(to, &bytes)?;
+                    if temp_clr_ptr != 0 {
+                        let _ = vm.release_domain_storage(temp_clr_ptr);
+                    }
+                }
+                After::StoreBlittableWrapper {
+                    from,
+                    ty,
+                    to,
+                    temp_clr_ptr,
+                    guest_orig_ptr,
+                } => {
+                    let value = clr(vm.read_byref(&from))?;
+                    let mut bytes = clr(vm.native_value_image(&ty, &value))?;
+                    if bytes.len() >= 12 {
+                        let new_ptr = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+                        let new_size = i32::from_le_bytes(bytes[8..12].try_into().unwrap());
+                        if new_ptr == temp_clr_ptr as u64 {
+                            bytes[0..8].copy_from_slice(&guest_orig_ptr.to_le_bytes());
+                        } else if new_ptr > 1 && new_size > 0 {
+                            let n = new_size as usize;
+                            let out_data = vm
+                                .read_native(new_ptr as usize, n.saturating_mul(4))
+                                .or_else(|_| vm.read_native(new_ptr as usize, n));
+                            if let Ok(data) = out_data {
+                                let guest_buf = m.alloc(data.len().max(4) as u64)?;
+                                m.write(guest_buf, &data)?;
+                                bytes[0..8].copy_from_slice(&guest_buf.to_le_bytes());
+                            }
+                        }
+                    }
+                    m.write(to, &bytes)?;
+                    if temp_clr_ptr != 0 {
+                        let _ = vm.release_domain_storage(temp_clr_ptr);
+                    }
+                }
                 After::StoreScalar { from, size, to } => {
                     let value = clr(vm.read_byref(&from))?;
                     write_scalar(m, to, size, &value)?;
@@ -1548,6 +1695,9 @@ impl GuestBridge {
                 }
             }
             Shape::PlainRef(..)
+            | Shape::ManagedSpanRef(..)
+            | Shape::BlittableArrayRef(..)
+            | Shape::BlittableListRef(..)
             | Shape::ScalarRef(..)
             | Shape::F32Ref
             | Shape::F64Ref
