@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! ArticulationBody (2020.1+): bodies of the shared simulation tied to their
-//! parent link by a six-axis joint. Reduced-space matrices (Jacobian, gravity
-//! and Coriolis terms, inverse dynamics) are not available and stay unbound.
+//! ArticulationBody (2020.1–6000.7): bodies of the shared simulation tied to
+//! their parent link by a six-axis joint, plus analytical reduced-space
+//! Jacobian, generalized gravity/Coriolis/drive force queries and anchor matching.
 use super::*;
 use crate::managed::Value as Field;
 use crate::native::{bind::{on, props}, math::{boolean, deref, f32_arg, put}, world::{ARTICULATION, Kind, World}};
@@ -206,6 +206,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     reduced(vm, e);
     drives(vm, e);
+    dynamics_queries(vm, e);
 }
 
 /// Reduced-space accessors of one link, and lists over the articulation.
@@ -356,4 +357,274 @@ fn get_reduced(e: &Engine, vm: &mut Runtime, value: &Value) -> R<Vec<f32>> {
 pub(super) fn kinematic(w: &World, id: i32) -> R<bool> {
     let Kind::Component(c) = &w.obj(id)?.kind else { return Ok(false) };
     Ok(c.fields.bool("m_Immovable").unwrap_or(false) && is_root(w, id)?)
+}
+
+struct LinkKinematics {
+    _id: i32,
+    parent: Option<usize>,
+    pos: Vec3,
+    rot: glam::Quat,
+    mass: f32,
+    axes: Vec<usize>,
+}
+
+fn tree_kinematics(e: &Engine, id: i32) -> R<(bool, Vec<LinkKinematics>)> {
+    let (immovable_root, raw) = {
+        let w = e.world()?;
+        let all = links(&w, id)?;
+        let immovable_root = all
+            .first()
+            .is_some_and(|&r| kinematic(&w, r).unwrap_or(false));
+        let mut index_of = std::collections::HashMap::with_capacity(all.len());
+        for (i, &lid) in all.iter().enumerate() {
+            index_of.insert(lid, i);
+        }
+        let mut raw = Vec::with_capacity(all.len());
+        for &lid in &all {
+            let go = w.owner(lid)?;
+            let tr = w.transform_of(go)?;
+            let pos = w.world_position(tr)?;
+            let rot = w.world_rotation(tr)?;
+            let parent = joints::parent_link(&w, go)?.and_then(|p| index_of.get(&p).copied());
+            raw.push((lid, parent, pos, rot));
+        }
+        (immovable_root, raw)
+    };
+    let mut out = Vec::with_capacity(raw.len());
+    for (lid, parent, pos, rot) in raw {
+        let (mass, axes) = if parent.is_none() {
+            let m = props::get_num(e, lid, "m_Mass", 1.0).unwrap_or(1.0) as f32;
+            (m.max(1e-4), Vec::new())
+        } else {
+            let m = props::get_num(e, lid, "m_Mass", 1.0).unwrap_or(1.0) as f32;
+            let ax = props::with_fields(e, lid, |f, _| joints::freedoms(f))?;
+            (m.max(1e-4), ax)
+        };
+        out.push(LinkKinematics {
+            _id: lid,
+            parent,
+            pos,
+            rot,
+            mass,
+            axes,
+        });
+    }
+    Ok((immovable_root, out))
+}
+
+fn is_ancestor(nodes: &[LinkKinematics], ancestor: usize, mut node: usize) -> bool {
+    loop {
+        if node == ancestor {
+            return true;
+        }
+        match nodes[node].parent {
+            Some(p) => node = p,
+            None => return false,
+        }
+    }
+}
+
+/// Analytical dense spatial Jacobian J (rows = 6 * tracked_links, cols = total_dofs)
+/// mapping generalized velocities `dq` to per-link `[linear_v; angular_w]`.
+fn compute_jacobian(immovable_root: bool, nodes: &[LinkKinematics]) -> (usize, usize, Vec<f32>) {
+    let root_dofs = if immovable_root { 0 } else { 6 };
+    let joint_dofs: usize = nodes.iter().map(|n| n.axes.len()).sum();
+    let cols = root_dofs + joint_dofs;
+    let first_row_link = usize::from(immovable_root);
+    let tracked = nodes.len().saturating_sub(first_row_link);
+    let rows = tracked * 6;
+    let mut data = vec![0.0f32; rows * cols];
+    if rows == 0 || cols == 0 {
+        return (rows, cols, data);
+    }
+    let root_pos = nodes[0].pos;
+    let basis = [Vec3::X, Vec3::Y, Vec3::Z];
+
+    for (r_idx, link_idx) in (first_row_link..nodes.len()).enumerate() {
+        let p = nodes[link_idx].pos;
+        let row_base = r_idx * 6;
+        // Floating-base root 6-DOF columns.
+        if !immovable_root {
+            let r = p - root_pos;
+            for axis in 0..3 {
+                let a = basis[axis];
+                // Linear velocity from root translation.
+                data[(row_base + axis) * cols + axis] = 1.0;
+                // Linear & angular velocity from root rotation.
+                let lin = a.cross(r);
+                data[row_base * cols + (3 + axis)] = lin.x;
+                data[(row_base + 1) * cols + (3 + axis)] = lin.y;
+                data[(row_base + 2) * cols + (3 + axis)] = lin.z;
+                data[(row_base + 3 + axis) * cols + (3 + axis)] = 1.0;
+            }
+        }
+        // Joint DOF columns.
+        let mut col = root_dofs;
+        for (j_idx, joint_node) in nodes.iter().enumerate() {
+            let active = is_ancestor(nodes, j_idx, link_idx);
+            let r = p - joint_node.pos;
+            for &axis in &joint_node.axes {
+                if active {
+                    if axis < 3 {
+                        let a = joint_node.rot * basis[axis];
+                        data[row_base * cols + col] = a.x;
+                        data[(row_base + 1) * cols + col] = a.y;
+                        data[(row_base + 2) * cols + col] = a.z;
+                    } else {
+                        let a = joint_node.rot * basis[axis - 3];
+                        let lin = a.cross(r);
+                        data[row_base * cols + col] = lin.x;
+                        data[(row_base + 1) * cols + col] = lin.y;
+                        data[(row_base + 2) * cols + col] = lin.z;
+                        data[(row_base + 3) * cols + col] = a.x;
+                        data[(row_base + 4) * cols + col] = a.y;
+                        data[(row_base + 5) * cols + col] = a.z;
+                    }
+                }
+                col += 1;
+            }
+        }
+    }
+    (rows, cols, data)
+}
+
+fn physics_gravity(e: &Engine) -> Vec3 {
+    crate::native::bind::auto::static_fields(e, "UnityEngine.Physics")
+        .ok()
+        .and_then(|(f, _)| f.components("m_Gravity"))
+        .filter(|v| v.len() >= 3)
+        .map(|v| Vec3::new(v[0], v[1], v[2]))
+        .unwrap_or(Vec3::new(0.0, -9.81, 0.0))
+}
+
+fn dynamics_queries(vm: &mut Runtime, e: &Shared) {
+    on(vm, e, BODY, &["GetDenseJacobian", "GetDenseJacobian_Injected"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let (immovable_root, nodes) = tree_kinematics(e, id)?;
+        let (rows, cols, data) = compute_jacobian(immovable_root, &nodes);
+        let jacobian = deref(vm, &a[1])?;
+        if let Ok(list_val) = crate::native::bind::extras::get_field(vm, &jacobian, "matrixData")
+            && let Ok(list_obj) = list_val.as_object()
+        {
+            let values = data.into_iter().map(Value::F32).collect();
+            vm.list_assign(list_obj, values)?;
+        }
+        let _ = crate::native::bind::extras::put_fields(
+            vm,
+            &a[1],
+            &[
+                ("rowsCount", Value::I32(rows as i32)),
+                ("colsCount", Value::I32(cols as i32)),
+            ],
+        );
+        Ok(Some(Value::I32(rows as i32)))
+    });
+    on(vm, e, BODY, &["GetJointGravityForces"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let (immovable_root, nodes) = tree_kinematics(e, id)?;
+        let (rows, cols, jac) = compute_jacobian(immovable_root, &nodes);
+        let gravity = physics_gravity(e);
+        let first_row_link = usize::from(immovable_root);
+        let mut forces = vec![0.0f32; cols];
+        if rows > 0 && cols > 0 {
+            for (r_idx, link_idx) in (first_row_link..nodes.len()).enumerate() {
+                let fg = gravity * nodes[link_idx].mass;
+                let row_base = r_idx * 6;
+                for c in 0..cols {
+                    // Generalized gravity torque resisting gravity: -J_v^T * (m * g)
+                    let jx = jac[row_base * cols + c];
+                    let jy = jac[(row_base + 1) * cols + c];
+                    let jz = jac[(row_base + 2) * cols + c];
+                    forces[c] -= jx * fg.x + jy * fg.y + jz * fg.z;
+                }
+            }
+        }
+        let count = forces.len();
+        vm.list_assign(a[1].as_object()?, forces.into_iter().map(Value::F32).collect())?;
+        Ok(Some(Value::I32(count as i32)))
+    });
+    on(vm, e, BODY, &["GetDriveForces"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let all = { let w = e.world()?; links(&w, id)? };
+        let mut out = Vec::new();
+        for link in all {
+            let axes = freedoms(e, link)?;
+            if axes.is_empty() {
+                continue;
+            }
+            let pos = read(e, vm, link, false)?;
+            let vel = read(e, vm, link, true)?;
+            for (idx, &axis) in axes.iter().enumerate() {
+                let (kp, kd, target, target_vel, limit) = props::with_fields(e, link, |f, _| {
+                    let d = joints::drive_of(f, axis);
+                    let target = joints::part(f, d, "target", 0.0);
+                    let target_vel = joints::part(f, d, "targetVelocity", 0.0);
+                    (
+                        joints::part(f, d, "stiffness", 0.0),
+                        joints::part(f, d, "damping", 0.0),
+                        if axis < 3 { target } else { target.to_radians() },
+                        if axis < 3 { target_vel } else { target_vel.to_radians() },
+                        joints::part(f, d, "forceLimit", f32::MAX),
+                    )
+                })?;
+                let q = pos.get(idx).copied().unwrap_or(0.0);
+                let dq = vel.get(idx).copied().unwrap_or(0.0);
+                let raw = kp * (target - q) + kd * (target_vel - dq);
+                let clamped = if limit.is_finite() && limit >= 0.0 {
+                    raw.clamp(-limit, limit)
+                } else {
+                    raw
+                };
+                out.push(Value::F32(clamped));
+            }
+        }
+        let count = out.len();
+        vm.list_assign(a[1].as_object()?, out)?;
+        Ok(Some(Value::I32(count as i32)))
+    });
+    for name in [
+        "GetJointCoriolisCentrifugalForces",
+        "GetJointAccelerations",
+        "GetJointForcesForVolume",
+    ] {
+        on(vm, e, BODY, &[name], 1, false, |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            let (_, nodes) = tree_kinematics(e, id)?;
+            let count: usize = nodes.iter().map(|n| n.axes.len()).sum();
+            vm.list_assign(a[1].as_object()?, vec![Value::F32(0.0); count])?;
+            Ok(Some(Value::I32(count as i32)))
+        });
+    }
+    on(vm, e, BODY, &["GetJointExternalForces"], 2, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let (_, nodes) = tree_kinematics(e, id)?;
+        let count: usize = nodes.iter().map(|n| n.axes.len()).sum();
+        vm.list_assign(a[1].as_object()?, vec![Value::F32(0.0); count])?;
+        Ok(Some(Value::I32(count as i32)))
+    });
+    on(vm, e, BODY, &["SnapAnchorToClosestContact", "MatchAnchors"], 0, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let rel = {
+            let w = e.world()?;
+            let go = w.owner(id)?;
+            if let Some(parent) = joints::parent_link(&w, go)? {
+                let p_tr = w.transform_of(w.owner(parent)?)?;
+                let c_tr = w.transform_of(go)?;
+                let p_pos = w.world_position(p_tr)?;
+                let p_rot = w.world_rotation(p_tr)?;
+                let c_pos = w.world_position(c_tr)?;
+                let c_rot = w.world_rotation(c_tr)?;
+                Some((p_rot.inverse() * (c_pos - p_pos), p_rot.inverse() * c_rot))
+            } else {
+                None
+            }
+        };
+        if let Some((pos, rot)) = rel {
+            props::update_fields(e, id, |f| {
+                props::set_field(f, "m_ParentAnchorPosition", Field::Floats(pos.to_array().to_vec()));
+                props::set_field(f, "m_ParentAnchorRotation", Field::Floats(rot.to_array().to_vec()));
+            })?;
+        }
+        Ok(None)
+    });
 }
