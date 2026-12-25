@@ -152,6 +152,10 @@ pub(crate) struct Engine {
     pub unity_version: String,
     pub build_target: Option<i32>,
     pub physics_2d: Mutex<Option<bind::physics2d::Sim>>,
+    pub graphics_state_collections: Mutex<bind::graphics_state_collection::Collections>,
+    pub mipmap_limit_groups: Mutex<std::collections::BTreeMap<String, (i32, i32)>>,
+    pub audio_containers: Mutex<bind::audio::random_container::Containers>,
+    pub low_level_physics2d: Mutex<bind::physics2d::low_level::Worlds>,
 }
 
 const BUILTIN_TAGS: [(u32, &str); 7] = [

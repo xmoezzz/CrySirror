@@ -162,6 +162,10 @@ impl Managers {
             unity_version: setup.unity_version,
             build_target,
             physics_2d: Default::default(),
+            graphics_state_collections: Default::default(),
+            mipmap_limit_groups: Default::default(),
+            audio_containers: Default::default(),
+            low_level_physics2d: Default::default(),
             natives: Mutex::new((HashMap::new(), 0)),
             screen: Mutex::new(setup.canvas),
             settings: Mutex::new(bind::runtime::Settings { quality, ..Default::default() }),
@@ -223,6 +227,36 @@ impl Managers {
 #[cfg(test)]
 pub(crate) fn empty_engine(version: &str, canvas: [u32; 2]) -> Shared {
     empty_engine_for_target(version, canvas, None)
+}
+
+#[cfg(test)]
+pub(crate) fn empty_engine_with_storage(
+    version: &str,
+    canvas: [u32; 2],
+    storage: Arc<dyn ClientStorage>,
+) -> Shared {
+    let setup = Setup {
+        host_font: None,
+        script_aliases: Default::default(),
+        catalog: Default::default(),
+        storage,
+        data_dir: String::new(),
+        registry: TreeRegistry::default(),
+        build_scenes: vec![],
+        unity_version: version.into(),
+        canvas,
+        log: vec![],
+        identity: crate::player_settings::ApplicationInfo {
+            product: String::new(),
+            company: String::new(),
+            version: None,
+            cloud_project: None,
+            build_guid: None,
+            pro_build: None,
+        },
+    };
+    let files = Files::new(setup.storage.clone(), "", TreeRegistry::default());
+    Managers::default().into_engine(setup, files)
 }
 
 #[cfg(test)]

@@ -39,6 +39,7 @@ pub(crate) mod sprite_shape;
 pub(crate) mod core;
 pub(crate) mod graphics;
 pub(crate) mod graphics_format;
+pub(crate) mod graphics_state_collection;
 pub(crate) mod imgui;
 pub(crate) mod jobs;
 pub(crate) mod collections;
@@ -473,6 +474,7 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     runtime_services::install(vm, engine);
     device_settings::install(vm, engine);
     ray_tracing::install(vm, engine);
+    graphics_state_collection::install(vm, engine);
     batch_renderer_group::install(vm, engine);
     uir::install(vm, engine);
     dsp::install(vm, engine);
