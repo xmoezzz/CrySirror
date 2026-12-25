@@ -123,6 +123,9 @@ use crysirror_dotnet::clr::{
     Runtime, Value,
     metadata::{MethodDef, TypeSig},
 };
+use std::sync::Arc;
+
+pub(super) type BindFn = Arc<dyn Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync>;
 
 pub(in crate::native::bind) fn matches_static_icall(method: &MethodDef, params: &[TypeSig], ret: &TypeSig) -> bool {
     const STATIC: u16 = 0x10;
@@ -148,7 +151,19 @@ pub(crate) fn on(
     names: &[&str],
     arity: usize,
     is_static: bool,
-    f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + Clone + 'static,
+    f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + 'static,
+) {
+    on_arc(vm, engine, ty, names, arity, is_static, Arc::new(f));
+}
+
+fn on_arc(
+    vm: &mut Runtime,
+    engine: &Shared,
+    ty: &str,
+    names: &[&str],
+    arity: usize,
+    is_static: bool,
+    f: BindFn,
 ) {
     let release = generated_wrappers::release(&engine.unity_version);
     if release < 2017
@@ -171,7 +186,7 @@ fn on_type(
     names: &[&str],
     arity: usize,
     is_static: bool,
-    f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + Clone + 'static,
+    f: BindFn,
 ) {
     let managed_gui = release <= 3 && imgui::legacy::managed_class(ty);
     for &name in names {
@@ -184,10 +199,18 @@ fn on_type(
             for relay in relays {
                 let f = f.clone();
                 let out = relay.out.clone();
-                register(vm, engine, ty, &relay.name, relay.arity, true, move |e, vm, a| match &out {
-                    Some(ty) => early_wrappers::call_with_out(vm, ty, a, |vm, a| f(e, vm, a)),
-                    None => f(e, vm, a),
-                });
+                register(
+                    vm,
+                    engine,
+                    ty,
+                    &relay.name,
+                    relay.arity,
+                    true,
+                    Arc::new(move |e, vm, a| match &out {
+                        Some(ty) => early_wrappers::call_with_out(vm, ty, a, |vm, a| f(e, vm, a)),
+                        None => f(e, vm, a),
+                    }),
+                );
             }
             continue;
         }
@@ -203,7 +226,15 @@ fn on_type(
             }
             if release >= 6000 && generated_wrappers::extended_icall(vm, engine, ty, name, arity, is_static) {
                 let f = f.clone();
-                register(vm, engine, ty, name, arity + 1, is_static, move |e, vm, a| f(e, vm, &a[..a.len() - 1]));
+                register(
+                    vm,
+                    engine,
+                    ty,
+                    name,
+                    arity + 1,
+                    is_static,
+                    Arc::new(move |e, vm, a| f(e, vm, &a[..a.len() - 1])),
+                );
             }
             register(vm, engine, ty, name, arity, is_static, f.clone());
         } else {
@@ -267,15 +298,24 @@ pub(crate) fn on_defaulted(
     arity: usize,
     is_static: bool,
     defaults: &'static [i32],
-    f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + Clone + 'static,
+    f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + 'static,
 ) {
-    on(vm, engine, ty, names, arity, is_static, f.clone());
+    let f: BindFn = Arc::new(f);
+    on_arc(vm, engine, ty, names, arity, is_static, f.clone());
     if generated_wrappers::release(&engine.unity_version) < 2017 {
-        on(vm, engine, ty, names, arity - defaults.len(), is_static, move |e, vm, a| {
-            let mut all = a.to_vec();
-            all.extend(defaults.iter().map(|v| Value::I32(*v)));
-            f(e, vm, &all)
-        });
+        on_arc(
+            vm,
+            engine,
+            ty,
+            names,
+            arity - defaults.len(),
+            is_static,
+            Arc::new(move |e, vm, a| {
+                let mut all = a.to_vec();
+                all.extend(defaults.iter().map(|v| Value::I32(*v)));
+                f(e, vm, &all)
+            }),
+        );
     }
 }
 
@@ -286,7 +326,7 @@ fn bind_forms(
     name: &str,
     arity: usize,
     is_static: bool,
-    f: &(impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + Clone + 'static),
+    f: &BindFn,
 ) {
     for form in native_forms::forms(vm, engine, ty, name, arity, is_static).unwrap_or_default() {
         if vm.has_any_binding(ty, &form.name, form.arity, form.is_static) {
@@ -294,9 +334,17 @@ fn bind_forms(
         }
         let f = f.clone();
         let shape = form.shape;
-        register(vm, engine, ty, &form.name, form.arity, form.is_static, move |e, vm, a| {
-            native_forms::call(vm, &shape, a, |vm, a| f(e, vm, a))
-        });
+        register(
+            vm,
+            engine,
+            ty,
+            &form.name,
+            form.arity,
+            form.is_static,
+            Arc::new(move |e, vm, a| {
+                native_forms::call(vm, &shape, a, |vm, a| f(e, vm, a))
+            }),
+        );
     }
 }
 
@@ -307,7 +355,7 @@ fn register(
     name: &str,
     arity: usize,
     is_static: bool,
-    f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + 'static,
+    f: BindFn,
 ) {
     let label = format!("{ty}::{name}");
     let e = engine.clone();

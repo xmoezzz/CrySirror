@@ -151,7 +151,7 @@ pub(super) fn plan(
     handler: &str,
     arity: usize,
     is_static: bool,
-    f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + 'static,
+    f: Handler,
 ) -> R<bool> {
     let (name, byref_form) = early_wrappers::public_name(handler);
     let supplied = arity + usize::from(!is_static);
@@ -269,7 +269,7 @@ pub(super) fn plan(
         is_static,
         icall,
         out,
-        f: Arc::new(f),
+        f,
     };
     let mut plans = super::super::lock(&e.wrappers, "generated wrappers")?;
     if let Some(plans) = &mut plans.0 {
@@ -287,9 +287,9 @@ pub(super) fn plan(
     Ok(true)
 }
 
-pub(super) fn remember(e: &Engine, owner: &str, name: &str, arity: usize, is_static: bool, f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + 'static) {
+pub(super) fn remember(e: &Engine, owner: &str, name: &str, arity: usize, is_static: bool, f: Handler) {
     if let Ok(mut plans) = e.wrappers.lock() {
-        plans.2.insert((owner.into(), name.into(), arity, is_static), Arc::new(f));
+        plans.2.insert((owner.into(), name.into(), arity, is_static), f);
     }
 }
 
@@ -364,7 +364,7 @@ fn bind(vm: &mut Runtime, e: &Shared, p: Pending) {
         f,
         ..
     } = p;
-    super::register(vm, e, &owner, &name, arity, is_static, move |e, vm, a| call(&ids, extra, &out, e, vm, a, &f));
+    super::register(vm, e, &owner, &name, arity, is_static, Arc::new(move |e, vm, a| call(&ids, extra, &out, e, vm, a, &f)));
 }
 
 pub(super) fn finish(vm: &mut Runtime, e: &Shared) {
