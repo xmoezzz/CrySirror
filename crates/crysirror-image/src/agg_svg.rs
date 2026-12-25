@@ -684,7 +684,7 @@ impl AggSvg {
                         dash_offset: 0.,
                         start_cap: None,
                         end_cap: None,
-                        inset: false, outset: false, compound: vec![],
+                        inset: false, outset: false, side: 0, compound: vec![],
                         min_device_width: 0.,
                     }),
                     even_odd: false,

@@ -277,7 +277,7 @@ pub(crate) fn pen(rt: &mut Rt, color_or_brush: &Variant, option: &Variant) -> Re
         dash_offset: 0.,
         start_cap: None,
         end_cap: None,
-        inset: false, outset: false, compound: vec![],
+        inset: false, outset: false, side: 0, compound: vec![],
         min_device_width: 0.,
     };
     let Some(h) = object_arg(option) else {
@@ -291,7 +291,9 @@ pub(crate) fn pen(rt: &mut Rt, color_or_brush: &Variant, option: &Variant) -> Re
             0 => {}
             1 => stroke.inset = true,
             2 => stroke.outset = true,
-            _ => return Err(unsupported("directed pen alignment", "left/right of path")),
+            3 => stroke.side = -1,
+            4 => stroke.side = 1,
+            _ => return Err(unsupported("pen alignment", "GDI+ values 0 through 4")),
         }
     }
     if let Some(v) = has(rt, h, "compoundArray") {

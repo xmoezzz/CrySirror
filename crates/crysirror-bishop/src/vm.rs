@@ -83,7 +83,7 @@
 //!   Three commands are executed under a **declared mapping** (module §
 //!   "Compact command mapping"): `0x1E` starts the named object's animation
 //!   track (its `eyecatch_<name>.txt` keyframe timeline when one is mounted),
-//!   and `0x27`/`0x35` wait a frame count. The rest stay refused by name with
+//!   `0x27` commits the picture and `0x35` waits. The rest stay refused by name with
 //!   their measured arguments.
 //! - `0x1E(name, mode)` is the one command the shipped data ties to a decoded
 //!   asset family: all 5,177 sites carry a descriptor 2/3 name (`black`,
@@ -94,11 +94,9 @@
 //!   the object→track catalog is installed through [`Machine::mount_eyecatch`],
 //!   because nothing in the readable program names a `define.bsa` mount.
 //! - `0x27` (7,036 sites) and `0x35` (28 sites) both carry two integer
-//!   arguments and sit at statement boundaries; their dominant pairs are
-//!   `(1,5)` (5,153 sites) and, in `boot`, `(0,150)` — 150 is exactly
-//!   `eyecatch_black.txt`'s last frame. Executed as a **frame wait** of the
-//!   second argument on the active timeline's frame clock (module § "Compact
-//!   command mapping"); the first argument is recorded but unassigned.
+//!   arguments: a transition id or a wait mode, then a time in tenths of a
+//!   second. Read from the engine (module § "Compact command mapping"): `0x27`
+//!   commits the picture and goes on, `0x35` holds the script.
 //! - `0x37` (26 sites) carries one name argument: the engine-entry bodies end
 //!   on it (`title` → `title`, `opening` → `op`, `staffroll` → `staffroll`,
 //!   `map_main` → `custom map`) and the `eyecatch_*` blocks use expression
@@ -191,11 +189,12 @@
 //! and starts it at the track's first frame (objects without a mounted track
 //! play nothing — the corpus names 18,209 objects but `define.bsa` carries 15
 //! `eyecatch_*.txt` tracks, so "no track" is a measured state, not an error);
-//! `0x27`/`0x35` wait their second argument in frames of the active timeline
-//! clock (the machine frame constant when none plays). `boot`'s `0x35(0,150)`
-//! therefore waits exactly the black timeline's 150 frames (4,950 ms at
-//! 29.97 fps). What stays undeclared: what the leading integers select, why
-//! two wait opcodes exist, and how the sampled opacity/position reach a
+//! `0x27` and `0x35` are read from the engine (`snskdl.exe`, SHA-256
+//! `3aafb764…`): both times are tenths of a second, `0x27` starts a transition
+//! and goes on, and only `0x35` holds the script (`Machine::exec_commit`,
+//! `Machine::exec_wait`). `boot`'s `0x35(0,150)` is therefore 15 seconds unless
+//! a click ends it. What stays undeclared: what the leading integer of `0x1E`
+//! selects, and how the sampled opacity/position reach a
 //! screen — the machine exposes the per-frame samples ([`EyecatchPlayback`]),
 //! and no `Command` visual is fabricated (the shared `Visual` enum has no
 //! solid/alpha rectangle). All of it stays under `BSX semantics`.
@@ -233,9 +232,16 @@
 //! | `0x30` voice play | 1,432 | `arg1` = voice name (`NN_NNNNN_NNN`) | 0x40EFCE resolves the name and stores the current voice at `scene+0x6C94` |
 //! | `0x31` voice stop | 1,220 | `arg1` = -1 (1,172) or a voice name (48) | 0x40F0A9 takes the negative path for the whole family |
 //!
-//! The declared reading: BGM loops (the native flag is a constant 1) and SE and
-//! voice are one-shot; the channels are BGM 0 / SE 1 / voice 2 (a port
-//! convention, not a native measurement). The native fade ramps have no shared
+//! All three start commands loop until stopped. Read in `snskdl.exe` (SHA-256
+//! `3aafb764…`): `0x2E` passes the loop counter -1 (0x40F054) to the effect
+//! player 0x464180, which stores it in the track at +0x68 (0x4642EB); `0x32`
+//! calls the same player with its own second argument, so it is the one-shot
+//! form. `0x30` starts a kind 5 voice (0x40F1FB), and the voice player sets the
+//! same field to 0 for kind 4 and to -1 for every other kind
+//! (0x469216..0x46921D). `0x2C` loops unless the name starts with `*`, which is
+//! dropped and means play once (0x40EF2C..0x40EF37). A `0x2E` name that already
+//! loops starts nothing (0x40F03F). The channels are BGM 0 / SE 1 / voice 2 (a
+//! port convention, not a native measurement). The native fade ramps have no shared
 //! timed ramp: a BGM stop submits the fade target as one `SetAudioGain 0`
 //! before `StopAudio` only when the channel is live, and every note records the
 //! native fade in tenths. A name that does not resolve to a mounted audio
@@ -458,8 +464,9 @@ const FLAG_OF: u32 = 0x800;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// BSA volumes in mount order, asset-root relative. The boot volume
-    /// `data/embed.bsa` must be listed: it carries `boot.lua`.
+    /// BSA volumes in mount order, asset-root relative. When the boot volume
+    /// `data/embed.bsa` is listed its `boot.lua` runs first; the programs of
+    /// 2014 to 2020 have no Lua and ship no such volume.
     pub archives: Vec<String>,
     /// Native canvas extent.
     pub canvas: [u32; 2],
@@ -475,10 +482,6 @@ impl Config {
                 "Bishop archive path `{archive}` is not canonical"
             );
         }
-        ensure!(
-            self.archives.iter().any(|archive| archive == BOOT_ARCHIVE),
-            "Bishop archive list must carry the boot volume `{BOOT_ARCHIVE}`"
-        );
         ensure!(
             self.canvas.iter().all(|axis| (1..=8192).contains(axis)),
             "Bishop canvas dimensions {:?} are out of range",
@@ -589,7 +592,7 @@ pub enum SaveRequest {
     Input { slot: u32 },
 }
 
-/// The frame clock declared for `0x27`/`0x35` waits when no timeline plays.
+/// The machine's own tick.
 /// It is the machine's own tick constant, not an observed engine rate.
 pub const FRAME_MS: u64 = 16;
 
@@ -647,16 +650,17 @@ impl EyecatchPlayback {
     }
 }
 
-/// One executed `0x27`/`0x35` frame wait.
+/// One executed `0x27` commit or `0x35` wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FrameWait {
-    /// The opcode that issued the wait (`0x27` or `0x35`).
+pub struct TimedCommand {
+    /// The opcode (`0x27` or `0x35`).
     pub op: u8,
-    /// The leading integer argument, recorded; its meaning is undecoded.
+    /// The first argument: the transition id for `0x27`, the wait mode for
+    /// `0x35`.
     pub mode: i32,
-    /// The waited frame count (the second argument).
-    pub frames: i32,
-    /// The deadline the wait yielded, in host milliseconds.
+    /// The second argument, in tenths of a second.
+    pub tenths: i32,
+    /// When the transition or the wait is over, in host milliseconds.
     pub until_ms: u64,
 }
 
@@ -816,8 +820,12 @@ const SCRIPT_SELECT_END: u8 = 0x34;
 /// table maps it to the script variable the post-select comparison reads
 /// (`#select_type`, slot 4 in the sample).
 pub const SELECTION_RESULT_ID: u32 = 1000;
-/// The unmeasured `arg1` of the select record: every sample site stages `-2`.
-const SELECT_OPTION_MODE_MESSAGE: i32 = -2;
+/// The `0x33` mode whose value is argument 2 instead of the second operand.
+///
+/// Argument 1 selects the form (`snskdl.exe` 0x44A74B..0x44A769): 0 and up make
+/// the second operand a label the pick jumps to, -1 takes the value from
+/// argument 2, and every other value (the sample stages -2) keeps the operand.
+const SELECT_OPTION_MODE_STAGED: i32 = -1;
 /// Safety valve on the return stack, not a claim about the engine: a script
 /// that recurses this deep is treated as a defect instead of exhausting memory.
 const RETURN_STACK_LIMIT: usize = 65_536;
@@ -862,6 +870,8 @@ pub struct ChoiceOption {
     pub value: u32,
     pub message: u32,
     pub text: String,
+    /// The code offset a pick goes to, for an option that names a label.
+    pub jump: Option<u32>,
 }
 
 impl ChoiceOption {
@@ -957,8 +967,12 @@ pub struct Machine {
     eyecatch_tracks: BTreeMap<String, Arc<EyecatchTimeline>>,
     /// The `0x1E` playback started by the script, advanced by owner ticks.
     eyecatch: Option<EyecatchPlayback>,
-    /// The last `0x27`/`0x35` frame wait the script executed, for evidence.
-    last_wait: Option<FrameWait>,
+    /// The last `0x27` commit or `0x35` wait the script executed, for evidence.
+    last_timed: Option<TimedCommand>,
+    /// The deadline of the `0x35` wait the script is held by.
+    timed_wait: Option<u64>,
+    /// When the transition the last `0x27` started is over.
+    transition_until: u64,
     /// The last `0x37` engine-entry handoff recorded by a step (02.10g): the
     /// current label names the entry body and the machine suspends at the
     /// site. Taken by the adapter's scene manager through
@@ -1044,6 +1058,8 @@ pub struct Machine {
     /// can submit `SetAudioGain` only on a live channel (the shared model
     /// refuses a gain on an absent voice).
     audio_live: [bool; AUDIO_CHANNELS],
+    /// The effect name `0x2E` loops; starting it again changes nothing.
+    looping_effect: Option<String>,
     /// The lazily opened `data/Graphics.bsa` capability stream the Game-scene
     /// background objects (`0x1e` `bg*`) read through. `None` until the first
     /// background lookup; `graphics_missing` records a host without the volume
@@ -1087,7 +1103,9 @@ impl Machine {
             rep_pending: false,
             eyecatch_tracks: BTreeMap::new(),
             eyecatch: None,
-            last_wait: None,
+            last_timed: None,
+            timed_wait: None,
+            transition_until: 0,
             handoff: None,
             script_end: None,
             handoff_pc: None,
@@ -1114,6 +1132,7 @@ impl Machine {
             save_requests: Vec::new(),
             audio: AudioCatalog::default(),
             audio_live: [false; AUDIO_CHANNELS],
+            looping_effect: None,
             graphics: None,
             graphics_missing: false,
             background_object: None,
@@ -1358,6 +1377,8 @@ impl Machine {
         self.text_started = session.text_started;
         self.message = session.message.as_ref().map(SavedMessage::to_line);
         self.message_wait = session.message_wait;
+        self.timed_wait = None;
+        self.transition_until = 0;
         // The backlog and the auto/skip modes are adapter UI state the schema
         // does not carry: the restored line is the history, the modes start
         // off, and the speaker layer is not on screen until a line redraws it.
@@ -1379,7 +1400,7 @@ impl Machine {
         self.handoff_pc = None;
         self.rep_pending = false;
         self.eyecatch = None;
-        self.last_wait = None;
+        self.last_timed = None;
         Ok(())
     }
 
@@ -1514,9 +1535,9 @@ impl Machine {
         self.eyecatch.as_ref()
     }
 
-    /// The last `0x27`/`0x35` frame wait the script executed.
-    pub fn last_wait(&self) -> Option<FrameWait> {
-        self.last_wait
+    /// The last `0x27` commit or `0x35` wait the script executed.
+    pub fn last_timed(&self) -> Option<TimedCommand> {
+        self.last_timed
     }
 
     /// The last `0x1D` line the script displayed, for evidence and diagnostics.
@@ -1624,6 +1645,7 @@ impl Machine {
         host.submit(self.client, &commands)
             .context("Bishop audio channel reset")?;
         self.audio_live = [false; AUDIO_CHANNELS];
+        self.looping_effect = None;
         Ok(())
     }
 
@@ -1940,6 +1962,8 @@ impl Machine {
         self.handoff_pc = None;
         self.message = None;
         self.message_wait = false;
+        self.timed_wait = None;
+        self.transition_until = 0;
         self.return_stack.clear();
         self.text_started = true;
         // The declared text start is a Game-scene path: the operators the
@@ -2116,6 +2140,16 @@ impl Machine {
                 self.draw_status(host)?;
             }
             self.message_wait = false;
+        }
+        // A `0x35` wait ends at its deadline or on a click: the engine's input
+        // handlers move the deadline into the past (`snskdl.exe` 0x40BE95,
+        // 0x40C6C6).
+        if let Some(until) = self.timed_wait {
+            let click = input.buttons_pressed & buttons::MOUSE_LEFT != 0;
+            if now < until && !click && !message_advance(input) {
+                return Ok(VmYield::WaitUntil(until.min(now + FRAME_MS)));
+            }
+            self.timed_wait = None;
         }
         // A select menu waits for the player: directions move the highlighted
         // row, a confirm writes the selection cell.
@@ -2373,6 +2407,8 @@ impl Machine {
     pub fn clear_game_visuals(&mut self, host: &mut dyn HostServices) -> Result<()> {
         self.message = None;
         self.message_wait = false;
+        self.timed_wait = None;
+        self.transition_until = 0;
         self.choices.clear();
         self.choice_focus = 0;
         self.choice_wait = false;
@@ -2557,7 +2593,7 @@ impl Machine {
     /// halts on the strict face; see [`Machine::exec_script_end`]), the
     /// transfers `0x03`/`0x09`/`0x0A`/`0x04` (goto/call/return/jump), the
     /// compact commands `0x1E` (start the named object's animation track) and
-    /// `0x27`/`0x35` (frame waits) under the module's declared mapping, the
+    /// `0x27`/`0x35` (transition commit and wait), the
     /// audio family `0x2C`–`0x31` (BGM/SE/voice play and stop through the
     /// shared `PlayAudio`/`StopAudio`/`SetAudioGain` commands, see
     /// [`Machine::exec_audio`]), `0x1D` (display message — its operands and
@@ -2651,8 +2687,11 @@ impl Machine {
                 0x1E => {
                     self.exec_eyecatch_start(program, host, instruction, now)?;
                 }
-                0x27 | 0x35 => {
-                    return self.exec_frame_wait(program, instruction, now);
+                0x27 => {
+                    return self.exec_commit(program, instruction, now);
+                }
+                0x35 => {
+                    return self.exec_wait(program, host, instruction, now);
                 }
                 SCRIPT_MESSAGE => {
                     self.exec_message(program, host, instruction, now)?;
@@ -3076,8 +3115,9 @@ impl Machine {
         Ok(())
     }
 
-    /// One audio play (`0x2C`/`0x2E`/`0x30`): resolve the staged name and
-    /// submit its `PlayAudio` on the family channel.
+    /// One audio start (`0x2C`/`0x2E`/`0x30`): resolve the staged name and
+    /// submit its `PlayAudio` on the family channel. All three loop until
+    /// stopped, except a BGM name with a leading `*` (module § "Audio family").
     fn exec_audio_play(
         &mut self,
         program: &BsxProgram,
@@ -3086,13 +3126,25 @@ impl Machine {
         role: AudioRole,
     ) -> Result<()> {
         let at = instruction.offset as usize;
-        let name = self.audio_name_argument(program, instruction, role)?;
+        let staged = self.audio_name_argument(program, instruction, role)?;
+        let (name, looping) = match staged.strip_prefix('*') {
+            Some(once) if role == AudioRole::Bgm => (once.to_owned(), false),
+            _ => (staged, true),
+        };
+        if role == AudioRole::Se && self.looping_effect.as_deref() == Some(name.as_str()) {
+            self.note_once_keyed(
+                instruction,
+                "audio",
+                format!("SE `{name}` already loops; the engine starts nothing"),
+            );
+            return Ok(());
+        }
         let fade_tenths = if role == AudioRole::Bgm {
             self.audio_integer_argument(1)
         } else {
             None
         };
-        match self.audio.play_command(role, &name) {
+        match self.audio.play_command(role, &name, looping) {
             Ok(command) => {
                 let asset = match &command {
                     Command::PlayAudio { voice, .. } => voice.asset.relative().to_owned(),
@@ -3105,6 +3157,9 @@ impl Machine {
                     )
                 })?;
                 self.mark_audio_live(role.channel(), true);
+                if role == AudioRole::Se {
+                    self.looping_effect = Some(name.clone());
+                }
                 let fade = fade_tenths.map_or_else(
                     || "none staged".to_string(),
                     |tenths| {
@@ -3122,11 +3177,7 @@ impl Machine {
                          shared PlayAudio carries no timed ramp)",
                         role.label(),
                         role.channel(),
-                        if role.looping() {
-                            "looping, the native 0x2c loop flag"
-                        } else {
-                            "one shot"
-                        },
+                        if looping { "looping" } else { "once" },
                     ),
                 );
             }
@@ -3261,6 +3312,9 @@ impl Machine {
             .and_then(|index| self.audio_live.get_mut(index))
         {
             *slot = live;
+        }
+        if channel == crate::audio::SE_CHANNEL && !live {
+            self.looping_effect = None;
         }
     }
 
@@ -3407,6 +3461,8 @@ impl Machine {
         self.choice_wait = false;
         self.message = None;
         self.message_wait = false;
+        self.timed_wait = None;
+        self.transition_until = 0;
         self.history.clear();
         self.backlog_open = false;
         self.backlog_scroll = 0;
@@ -3610,10 +3666,10 @@ impl Machine {
     /// Handler 0x44A680 reads the current `arg1`/`arg2` beside the three
     /// `u32` operands (+1 slot, +5 value, +9 message) into a 24-byte record
     /// and queues it on the script object (`this+0x194`). Every sample site
-    /// stages `arg1 = -2` and `arg2 = <value>` (86/86, both values 1/2), and
-    /// the third operand is a message-pool index: the 86 values pair up into
-    /// the game's choice captions. The machine records the option and refuses
-    /// a site whose staged operands differ from that measured shape.
+    /// stages `arg1 = -2` and `arg2 = <value>` (86/86, both values 1/2);
+    /// [`SELECT_OPTION_MODE_STAGED`] has the other two forms. The third operand
+    /// is a message-pool index: the 86 values pair up into the game's choice
+    /// captions.
     fn exec_select_option(
         &mut self,
         program: &BsxProgram,
@@ -3635,26 +3691,34 @@ impl Machine {
                 argument_text(program, arg1)
             );
         };
-        ensure!(
-            mode == SELECT_OPTION_MODE_MESSAGE,
-            "Bishop BSXScript pc 0x{at:x}: 0x33 argument 1 is {mode}, not the measured option mode {SELECT_OPTION_MODE_MESSAGE}"
-        );
-        let ScriptValue::Integer(staged) = arg2 else {
-            bail!(
-                "Bishop BSXScript pc 0x{at:x}: 0x33 argument 2 is {}, not the integer value every sample site stages",
-                argument_text(program, arg2)
-            );
+        let (value, jump) = match mode {
+            0.. => {
+                let label = program.label(value).with_context(|| {
+                    format!(
+                        "Bishop BSXScript pc 0x{at:x}: 0x33 option target label {value} is outside the {}-label table",
+                        program.labels().len()
+                    )
+                })?;
+                (value, Some(label.code_offset))
+            }
+            SELECT_OPTION_MODE_STAGED => {
+                let ScriptValue::Integer(staged) = arg2 else {
+                    bail!(
+                        "Bishop BSXScript pc 0x{at:x}: 0x33 argument 2 is {}, not the integer value mode -1 takes from it",
+                        argument_text(program, arg2)
+                    );
+                };
+                (staged as u32, None)
+            }
+            _ => (value, None),
         };
-        ensure!(
-            staged as u32 == value,
-            "Bishop BSXScript pc 0x{at:x}: 0x33 staged value {staged} differs from the instruction's value operand {value}; all 86 sample sites stage the operand verbatim"
-        );
         let text = program.message(message)?;
         self.choices.push(ChoiceOption {
             slot,
             value,
             message,
             text: text.clone(),
+            jump,
         });
         self.note_once(
             instruction,
@@ -3695,7 +3759,8 @@ impl Machine {
             "Bishop BSXScript pc 0x{at:x}: 0x34 closes a menu with no registered 0x33 options; every sample site registers two, and the empty-menu handler path has no site"
         );
         ensure!(
-            program.alias(SELECTION_RESULT_ID).is_some(),
+            self.choices.iter().all(|choice| choice.jump.is_some())
+                || program.alias(SELECTION_RESULT_ID).is_some(),
             "Bishop BSXScript pc 0x{at:x}: the container has no alias for API variable id {SELECTION_RESULT_ID}, so the selection write-back has no destination; the engine resolves it through the header alias table (0x44b2f0)"
         );
         self.submit_choice_menu(host)?;
@@ -3732,8 +3797,16 @@ impl Machine {
         }
         let pick = self.choices[self.choice_focus].clone();
         let index = self.choice_focus;
-        self.write_selection(pick.value)?;
-        self.write_selection_cells(&pick, index)?;
+        // A label option jumps and writes nothing; the others write the value
+        // (`snskdl.exe` 0x44B479..0x44B4B0 and 0x44B4CC).
+        if let Some(target) = pick.jump {
+            self.pc = target as usize;
+            self.execution_notes
+                .push(format!("select: pick {index} jumps to pc 0x{target:x}"));
+        } else {
+            self.write_selection(pick.value)?;
+            self.write_selection_cells(&pick, index)?;
+        }
         host.submit(self.client, &[Command::RemoveVisual { id: SELECT_VISUAL_ID }])?;
         self.choices.clear();
         self.choice_focus = 0;
@@ -3913,52 +3986,95 @@ impl Machine {
         Ok(())
     }
 
-    /// `0x27`/`0x35(mode, frames)`: waits `frames` frames and yields the
-    /// deadline to the host.
+    /// The two integers a `0x27`/`0x35` site stages.
+    fn timed_arguments(
+        &self,
+        program: &BsxProgram,
+        instruction: &BsxInstruction,
+    ) -> Result<(i32, i32)> {
+        match self.command_arguments(instruction)? {
+            [ScriptValue::Integer(first), ScriptValue::Integer(tenths)] => Ok((first, tenths)),
+            [first, second] => bail!(
+                "Bishop BSXScript pc 0x{:x}: 0x{:02x} stages ({}, {}), not the integer pair every sample site stages",
+                instruction.offset,
+                instruction.op,
+                argument_text(program, first),
+                argument_text(program, second)
+            ),
+        }
+    }
+
+    /// `0x27(transition, tenths)`: shows what the layer commands set up, with a
+    /// transition over `tenths` × 100 ms.
     ///
-    /// The declared mapping (module § "Compact command mapping"): both
-    /// arguments are integers (the sample stages nothing else); the wait runs
-    /// on the active timeline's frame clock when one plays, the machine frame
-    /// constant otherwise. The leading integer is recorded in
-    /// [`Machine::last_wait`]; what it selects is undecoded, and so is why two
-    /// wait opcodes exist.
-    fn exec_frame_wait(
+    /// The command never blocks: the handler scales the time by 100
+    /// (`snskdl.exe` 0x40ECA0), clears the id while skip is on (0x40ECBD),
+    /// starts the transition (0x40ED4F, 0x4108F0) and returns, and the host
+    /// loop runs one command per frame. Id 0 or time 0 is a cut (0x4108F9,
+    /// 0x41090A). The transition itself is not drawn here; its end is kept
+    /// because `0x35` mode 2 waits for it.
+    fn exec_commit(
         &mut self,
         program: &BsxProgram,
         instruction: &BsxInstruction,
         now: u64,
     ) -> Result<VmYield> {
-        let [arg1, arg2] = self.command_arguments(instruction)?;
-        let (ScriptValue::Integer(mode), ScriptValue::Integer(frames)) = (arg1, arg2) else {
-            bail!(
-                "Bishop BSXScript pc 0x{:x}: 0x{:02x} stages ({}, {}), not the integer pair every sample site stages",
-                instruction.offset,
-                instruction.op,
-                argument_text(program, arg1),
-                argument_text(program, arg2)
-            );
+        let (transition, tenths) = self.timed_arguments(program, instruction)?;
+        let duration = if transition == 0 || self.skip {
+            0
+        } else {
+            tenths_ms(tenths)
         };
-        ensure!(
-            frames >= 0,
-            "Bishop BSXScript pc 0x{:x}: 0x{:02x} waits {frames} frames, not a count",
-            instruction.offset,
-            instruction.op
-        );
-        let interval = self
-            .eyecatch
-            .as_ref()
-            .and_then(|playback| playback.track.as_ref())
-            .map(|track| track.interval_ms())
-            .unwrap_or(FRAME_MS);
-        let until_ms = now.saturating_add(frames as u64 * interval);
-        self.last_wait = Some(FrameWait {
+        self.transition_until = now.saturating_add(duration);
+        self.last_timed = Some(TimedCommand {
             op: instruction.op,
-            mode,
-            frames,
-            until_ms,
+            mode: transition,
+            tenths,
+            until_ms: self.transition_until,
         });
         self.pc += instruction.length as usize;
-        Ok(VmYield::WaitUntil(until_ms))
+        Ok(VmYield::WaitUntil(now + FRAME_MS))
+    }
+
+    /// `0x35(mode, tenths)`: holds the script.
+    ///
+    /// Modes 0 and 1 wait `tenths` × 100 ms (`snskdl.exe` 0x40F490: the clock
+    /// plus the product goes to `scene+0x6CF0`, which the frame update compares
+    /// with the clock at 0x40B5FA). Mode 2 waits until running effects end
+    /// (-1, 0x40F4B1..0x40F4BA, tested at 0x40B584); the transition is the only
+    /// such effect this machine tracks. Mode 1, and mode 2 with time 0, also
+    /// turn skip and auto off (0x40F458..0x40F47C). Any other mode stores -2
+    /// and is ended by something this machine does not model, so it is refused.
+    fn exec_wait(
+        &mut self,
+        program: &BsxProgram,
+        host: &mut dyn HostServices,
+        instruction: &BsxInstruction,
+        now: u64,
+    ) -> Result<VmYield> {
+        let (mode, tenths) = self.timed_arguments(program, instruction)?;
+        let until_ms = match mode {
+            0 | 1 => now.saturating_add(tenths_ms(tenths)),
+            2 => self.transition_until.max(now),
+            _ => bail!(
+                "Bishop BSXScript pc 0x{:x}: 0x35 wait mode {mode} is ended by an engine event this machine does not model (modes 0 to 2 are)",
+                instruction.offset
+            ),
+        };
+        if mode == 1 || (mode == 2 && tenths == 0) {
+            self.skip = false;
+            self.auto_advance = false;
+            self.draw_status(host)?;
+        }
+        self.last_timed = Some(TimedCommand {
+            op: instruction.op,
+            mode,
+            tenths,
+            until_ms,
+        });
+        self.timed_wait = Some(until_ms);
+        self.pc += instruction.length as usize;
+        Ok(VmYield::WaitUntil(until_ms.min(now + FRAME_MS)))
     }
 
     /// The scene a `0x37` site stages, if its staged name is one of the four
@@ -4351,6 +4467,22 @@ impl Machine {
     /// `boot` label) or the pre-installed Enigma record program. `Some` reports
     /// a yield raised while booting.
     fn boot(&mut self, host: &mut dyn HostServices, budget: u64) -> Result<Option<VmYield>> {
+        if self.config.archives.iter().any(|name| name == BOOT_ARCHIVE) {
+            if let Some(yielded) = self.run_boot_script(host, budget)? {
+                return Ok(Some(yielded));
+            }
+        }
+        self.open_program(host)?;
+        self.booted = true;
+        Ok(None)
+    }
+
+    /// Runs `boot.lua` from the boot volume. `Some` reports budget exhaustion.
+    fn run_boot_script(
+        &mut self,
+        host: &mut dyn HostServices,
+        budget: u64,
+    ) -> Result<Option<VmYield>> {
         let volume = self.read_asset(host, BOOT_ARCHIVE)?;
         let script = open_boot_script(self.client, volume)?;
         let name = format!("{BOOT_ARCHIVE}:{BOOT_SCRIPT}");
@@ -4386,6 +4518,11 @@ impl Machine {
             }
             return Err(error.context(format!("Bishop boot script `{name}`")));
         }
+        Ok(None)
+    }
+
+    /// Mounts the audio volumes and opens the post-boot stream.
+    fn open_program(&mut self, host: &mut dyn HostServices) -> Result<()> {
         // The audio volumes are declared beside the boot volume. Mounting is
         // the boot tick's job because the script audio commands resolve
         // against the mounted entries (07.1).
@@ -4413,8 +4550,7 @@ impl Machine {
             };
             self.program = Some(Arc::new(program));
         }
-        self.booted = true;
-        Ok(None)
+        Ok(())
     }
 
     fn read_asset(&self, host: &mut dyn HostServices, name: &str) -> Result<Vec<u8>> {
@@ -4422,6 +4558,12 @@ impl Machine {
         host.read(self.client, &path)
             .with_context(|| format!("Bishop asset `{name}`"))
     }
+}
+
+/// A script time in tenths of a second as milliseconds; a negative time is
+/// already over.
+fn tenths_ms(tenths: i32) -> u64 {
+    u64::try_from(tenths).unwrap_or(0) * 100
 }
 
 /// Whether an input frame advances the displayed line.

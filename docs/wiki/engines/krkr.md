@@ -14,17 +14,23 @@ The browser WebP encoder supports a subset of libwebp controls.
 
 Known gaps include SWF playback on hosts without the Flash feature. The gameswf `drawSWF` scales the
 stage-sized frame instead of rendering vectors at the layer size; scroll, scanline and zoom-fade subtree
-transitions on console packages lacking the current composite shader; cross-model Join, outline rendering, queued fades,
-independently timed child-clip actions and physics state in the script save dictionary of motionplayer.dll (no
-original source or SDK documents them and physics integrators snapshot for host saves only).
-The layerExDraw plain EMF reader rejects unsupported records, including destination-dependent
-raster operations, partial DIB scans and transfers from external devices.
-Dual files play the EMF+ stream once. Re-export writes EMF+ Only.
-With `updateWhenDraw` enabled, drawing and clearing require the built-in `Layer.update`.
-Pens accept centre, inset and outset alignment. Left and right alignment remain unsupported.
+transitions on console packages lacking the current composite shader. Motion outlines approximate silhouettes with translated meshes.
+Cross-model particle joins approximate renamed children by emitter slot and drop
+particles without a compatible destination. Parameter-driven events sample the endpoints of each progress call. Feedback
+reprojects only the preceding pose, so older trails and unrelated layers are absent. Script physics snapshots use optional
+CrySirror fields that the original DLL does not supply.
+The layerExDraw EMF reader needs embedded pixels for source-dependent blits.
+External driver escapes and OpenGL commands cannot replay on the portable canvas.
+The host colour profile replaces device-specific ICM settings. Hatch patterns in
+three-input raster operations use their foreground colour. EMF+ export flattens
+destination-dependent operations. StrokeFillPath uses the most recent brush
+and pen slots when no style data is present. Flood fill needs locally resolved
+pixels. A post-draw script override of Layer.update runs after publication and
+cannot start another suspended operation during that callback.
+Directed pens choose sides in path coordinates. Closed contour winding uses the control polygon.
 Embedded images use their intrinsic resolution. Filter kernels, tone curves,
 eye correction, flattened gradient contours and font fallback can differ
-from GDI+. Driver glyph indices require the matching font face. Layer getters before the first draw lack accumulated transforms. Intersecting asymmetric pen bands
+from GDI+. Driver glyph indices require the matching font face. Intersecting asymmetric pen bands
 and custom caps can differ at cusps. Decorative hatch tiles, synthetic font
 styles and line breaks can differ from the native rasterizer.
 
@@ -34,8 +40,10 @@ Scalable MPEG-4 layers are unavailable.
 [Recording](../../../crates/crysirror-video/README.md#recording) uses built-in DIB, MJPEG and
 WMV3 codecs. WMV3 motion search uses exact even-pixel matches. Subpixel estimation and system codec configuration remain unavailable. The original
 videoEncoder exposes video samples only and layerExAVI queues a single WAV buffer. Other limitations include
-late publication of live DSP ramps, PSD adjustments that require ICC profiles,
-external-only smart objects without cached pixels, smart filters and mesh warps without a saved rendering,
+late publication of live DSP ramps, unsupported ICC colour spaces, approximate warp
+presets and smart filters, unsupported Liquify grid formats, missing displacement maps,
+legacy Illustrator text and graphics state transforms,
+PDF fonts without embedded glyphs,
 Squirrel foreign bytecode loading, full XPath and XML edits that would merge adjacent text nodes, additional OLE classes,
 Steam and DMM online services, OS-level secondary windows, system menu handles,
 custom Win32 control classes and binary dialog resources. Modeless windows share the game canvas.

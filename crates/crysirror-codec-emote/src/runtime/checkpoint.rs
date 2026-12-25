@@ -17,7 +17,7 @@ pub(super) fn physics(metadata: &PsbValue) -> Vec<PhysicsControl> {
 
 impl ElunaPlayer {
     /// The physics integrators (bust springs, pendulums, wind pulses), for a
-    /// host save; the TJS-visible dictionary does not carry them.
+    /// host save or the optional portable script extension.
     pub fn physics_snapshot(&self) -> crysirror_puppet_physics::emote::EmotePhysicsSnapshot {
         crysirror_puppet_physics::emote::EmotePhysicsSnapshot { bust: self.bust_states.clone(), pend: self.hair_states.clone(), wind: self.wind.clone() }
     }
@@ -136,6 +136,15 @@ impl ElunaPlayer {
                     ]),
                 ));
             }
+            if include_blend && !s.blend_queue.is_empty() {
+                let queue = s.blend_queue.iter().map(|cmd| Object(vec![
+                    ("to".into(), Float(cmd.target_value)),
+                    ("duration".into(), Float(cmd.duration_ticks)),
+                    ("easing".into(), Float(cmd.easing)),
+                ])).collect();
+                fields.push(("blendQueue".into(), List(queue)));
+                fields.push(("stopWhenIdle".into(), Int(s.stop_when_blend_idle.into())));
+            }
             items.push(Object(fields));
         }
         items
@@ -185,6 +194,19 @@ impl ElunaPlayer {
                         });
                         state.stop_when_blend_idle = t.field_i64("autoStop").unwrap_or(0) != 0;
                     }
+                }
+                if let Some(list) = item.field("blendQueue") {
+                    let commands = list.as_list().ok_or("invalid saved blend queue")?;
+                    if commands.len() > 1024 { return Err("saved blend queue too large".into()) }
+                    for cmd in commands {
+                        let param = |k| cmd.field_f32(k).filter(|n| n.is_finite()).ok_or("invalid saved blend command");
+                        let duration_ticks = param("duration")?;
+                        if duration_ticks <= 0. { return Err("invalid queued duration".into()) }
+                        state.blend_queue.push_back(TimelineBlendCommand {
+                            target_value: param("to")?, duration_ticks, easing: param("easing")?,
+                        });
+                    }
+                    state.stop_when_blend_idle = item.field_i64("stopWhenIdle").unwrap_or(0) != 0;
                 }
             }
         }

@@ -6,13 +6,16 @@
 //!
 //! The engine image is packed (`bishop-packed` in `docs/native-api/bishop.md`),
 //! so no executable name or digest is a stable signature. The three files the
-//! engine itself cannot boot without are:
+//! 2022 and later engines cannot boot without are:
 //!
 //! | Path | Why it is a signature |
 //! | --- | --- |
 //! | `bsxx.ini` | the UTF-16LE title identity (`INGK2DL@BISHOP` plus the title strings) beside the engine image |
 //! | `data/embed.bsa` | the one-entry boot volume holding `boot.lua` |
-//! | `data/bsxx.dat` | the compiled `BSXScript 3.3` scenario container, header-checked |
+//! | `data/bsxx.dat` | the compiled `BSXScript` scenario container, header-checked |
+//!
+//! Programs from 2014 to 2020 have no Lua at all, so their installs carry no
+//! `embed.bsa`; for them the title file and the container are the signature.
 //!
 //! [`BISHOP_SIGNATURES`] is that triple and [`SCRIPT_SIGNATURE`] is the
 //! container header, so the launch detector and the packaging tooling share one
@@ -63,9 +66,19 @@ pub struct Probe {
     pub has_boot_lua: bool,
 }
 
-/// Whether a bounded file prefix opens with the `BSXScript 3.3` header.
+/// Whether a bounded file prefix opens with the header of a supported
+/// `BSXScript` version ([`crate::script::SUPPORTED_PROFILES`]).
 pub fn has_script_signature(prefix: &[u8]) -> bool {
-    prefix.starts_with(SCRIPT_SIGNATURE)
+    let Some(version) = prefix.strip_prefix(b"BSXScript ") else {
+        return false;
+    };
+    crate::script::SUPPORTED_PROFILES
+        .iter()
+        .any(|(supported, _)| {
+            version
+                .strip_prefix(supported.as_bytes())
+                .is_some_and(|rest| rest.first() == Some(&0))
+        })
 }
 
 /// The boot volume as an asset path, for callers that hold a host rather than a
@@ -134,10 +147,14 @@ mod tests {
     }
 
     #[test]
-    fn script_signature_is_the_3_3_header_only() {
+    fn script_signature_covers_the_supported_versions() {
         assert_eq!(SCRIPT_SIGNATURE.len(), 14);
         assert!(has_script_signature(b"BSXScript 3.3\0\0\0"));
-        assert!(!has_script_signature(b"BSXScript 3.2\0\0\0"));
+        assert!(has_script_signature(b"BSXScript 3.2\0\0\0"));
+        assert!(has_script_signature(b"BSXScript 3.1\0"));
+        assert!(!has_script_signature(b"BSXScript 3.0\0\0\0"));
+        assert!(!has_script_signature(b"BSXScript 2.0\0\0\0"));
+        assert!(!has_script_signature(b"BSXScript 3.11\0"));
         assert!(!has_script_signature(b"BSXScript 3."));
         assert!(!has_script_signature(b""));
     }

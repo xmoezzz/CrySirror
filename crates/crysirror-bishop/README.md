@@ -16,6 +16,7 @@ Reference: [`docs/native-api/bishop.md`](../../docs/native-api/bishop.md)
 | --- | --- | --- | --- |
 | `bishop-bsa-v3` | header `BSArc` + `c` @4, version i16 @8 = 3, index at the tail with 12-byte entries and a NUL-terminated name area | all 15 sample `data/*.bsa` | read path implemented |
 | `bishop-bsa-v1` | version 1, 0x28-byte entries with fixed 0x20-byte names (GARbro `ArcBSA.cs`) | no retail archive | read path implemented, never reached |
+| `bishop-bsa-v2` | version 2, the same 0x28-byte entries as version 1 (`snskdl.exe` 0x47D330, 0x47D3DC) | `sesys.bsa` of 三射面談, 学園3 and しりこん☆まじっく, read by bsxx-rs | read path implemented |
 | `bishop-bsx-3.3` | header `BSXScript 3.3\0`, payload at the declared offset | `data/bsxx.dat`, 4,573,162 B | container opens; instruction effects `Open` |
 | `bishop-packed` | six all-zero section names with `0xE0000040` characteristics, entry RVA inside `.data`, entropy 7.9949 | `kkmp.exe` / `kkmp.exe.org` | recognised; the engine registry is unreadable, so the denominator comes from the unpacked image (private analysis output) |
 | `bishop-canvas-d3d9` | `Canvas.dll` exports `InitDIB`/`Render`/`ResizeScreen`, delay-loads `d3d9.dll` | `data/Canvas.dll` | boundary recognised; the host owns the window and the GPU |
@@ -30,24 +31,17 @@ Launch detection reads the folder only, and never the executable name:
 
 | Gate | Value |
 | --- | --- |
-| Layout | `bsxx.ini` ∧ `data/*.bsa` ∧ `data/embed.bsa` opens as `bishop/bsa` with a `boot.lua` entry |
-| Container | `data/bsxx.dat` begins with `BSXScript 3.3\0` (`bootstrap::SCRIPT_SIGNATURE`) |
+| Layout | `bsxx.ini` ∧ `data/*.bsa`; `data/embed.bsa`, when present, opens as `bishop/bsa` with a `boot.lua` entry (the 2014 to 2020 programs have no Lua and ship none) |
+| Container | `data/bsxx.dat` begins with `BSXScript 3.1\0`, `3.2\0` or `3.3\0` (`script::SUPPORTED_PROFILES`) |
 | Names | `bootstrap::BISHOP_SIGNATURES` = `bsxx.ini`, `data/embed.bsa`, `data/bsxx.dat` |
 
-Boot order, as the engine performs it (`docs/native-api/bishop.md`
-§Execution):
-
-1. `data/embed.bsa` is mounted through the shared `FormatRegistry` and its one
-   entry, `boot.lua`, runs on the shared `crysirror_lua` VM in `Dialect::Lua51`
-   ([`vm::DIALECT`](src/vm.rs)).
-2. `boot.lua` seeds `math.randomseed`, declares the key constants, `split` and
-   the `CommonData`/`PrivateData` helpers, then asks for six `LoadExScript`
-   units.
-3. `data/bsxx.dat` supplies the scenario flow as `bishop-bsx-3.3` records.
-
-Step 2 is where the retail boot stops: the six unit bodies are in no shipped
-`data/` file, so `LoadExScript` fails with the unit's name instead of returning nil. Step 3 decodes the
-record form and refuses every effect it has not recovered.
+Installs without a boot volume start directly from `data/bsxx.dat`. In the
+3.3 reference build, the shared `FormatRegistry` mounts `data/embed.bsa`
+first. The shared `crysirror_lua` VM runs `boot.lua` in
+[`Dialect::Lua51`](src/vm.rs). It seeds the random generator, defines the
+key constants and data helpers, then requests six `LoadExScript` units.
+The reference install lacks those units, so boot stops with the missing
+unit's name before scenario execution.
 
 ## Rewritten title scene
 

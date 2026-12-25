@@ -2,7 +2,10 @@
 //! Plain MS-EMF (2024-04-23) §§2.3.1, 2.3.2, 2.3.5 and 2.3.7–2.3.11.
 //! Object handles index a file-local table. GDI state never leaves this reader.
 use super::*;
+#[path = "dib.rs"]
+mod dib;
 use crysirror_core::vector_scene::VectorHatch;
+use dib::Dib;
 
 impl Input<'_> {
     fn coord(&mut self) -> Result<f32> {
@@ -46,6 +49,8 @@ enum Handle {
     Pen(Option<Pen>),
     Brush(Option<Brush>),
     Font(Font),
+    Palette(Vec<Color>),
+    Pattern(Brush, Bitmap),
 }
 #[derive(Clone)]
 struct Dc {
@@ -65,6 +70,14 @@ struct Dc {
     background: Color,
     opaque: bool,
     align: u32,
+    rtl: bool,
+    meta: Option<Region>,
+    justification: [f32; 2],
+    palette: Vec<Color>,
+    selected_palette: u32,
+    pattern: Option<Bitmap>,
+    origin: Point,
+    rop2: u8,
 }
 
 fn solid(color: Color) -> Brush {
@@ -111,6 +124,7 @@ fn stroke(style: u32, width: f32, brush: Brush, mut dash: Vec<f32>) -> Result<Op
         end_cap: Some(end),
         inset: style & 15 == 6,
         outset: false,
+        side: 0,
         compound: vec![],
         min_device_width: 1.,
     }))
@@ -120,6 +134,9 @@ fn stock(id: u32) -> Result<Handle> {
     Ok(match id {
         0..=4 => Handle::Brush(Some(gray([255, 192, 128, 64, 0][id as usize]))),
         5 => Handle::Brush(None),
+        15 => Handle::Palette(default_palette()),
+        18 => Handle::Brush(Some(gray(255))),
+        19 => Handle::Pen(stroke(0, 0., gray(0), vec![])?),
         6 | 7 => Handle::Pen(stroke(0, 0., gray(if id == 6 { 255 } else { 0 }), vec![])?),
         8 => Handle::Pen(None),
         10..=14 | 16 | 17 => Handle::Font(Font::default()),
@@ -202,7 +219,21 @@ impl Dc {
         if pen.is_none() && fill.is_none() {
             return Ok(());
         }
-        reader.path(cmds, self.odd, fill, pen, None, m)
+        if cmds.is_empty() || self.rop2 == 11 {
+            return Ok(());
+        }
+        let mut fill = fill;
+        let bitmap = if let Some(Brush::Texture { transform, .. }) = &mut fill {
+            *transform = geo::append_affine(
+                geo::translation(self.origin[0], self.origin[1])?,
+                geo::invert_affine(m).context("GDI brush transform")?,
+            )?;
+            self.pattern.clone()
+        } else {
+            None
+        };
+        reader.path(cmds, self.odd, fill, pen, bitmap, m)?;
+        raster_mode(reader, self, u32::from((self.rop2 - 1) * 17) << 16)
     }
 }
 
@@ -395,15 +426,37 @@ pub(super) fn replay(
         background: [255; 4],
         opaque: true,
         align: 0,
+        rtl: false,
+        meta: reader.state.clip.clone(),
+        justification: [0.; 2],
+        palette: default_palette(),
+        selected_palette: 0,
+        pattern: None,
+        origin: [0.; 2],
+        rop2: 13,
     };
     let mut handles = BTreeMap::<u32, Handle>::new();
+    let mut spaces = BTreeSet::new();
     let mut stack = Vec::new();
     let mut collecting = false;
     let mut path = Vec::<Cmd>::new();
     reader.state.smooth = false;
     for (kind, data) in records {
         let mut r = Input(&data[8..]);
-        let m = dc.matrix(reader.state.world, pixels, mm)?;
+        let mut m = dc.matrix(reader.state.world, pixels, mm)?;
+        if dc.rtl {
+            m = geo::append_affine(
+                m,
+                [
+                    -1.,
+                    0.,
+                    0.,
+                    1.,
+                    reader.recording.intrinsic.context("GDI viewport")?[0] as f32,
+                    0.,
+                ],
+            )?;
+        }
         match kind {
             2..=8 | 41..=47 | 54..=56 | 85..=92 => {
                 let old = dc.position;
@@ -478,8 +531,9 @@ pub(super) fn replay(
             11 => dc.scale = r.xy()?,
             12 => dc.viewport = r.xy()?,
             13 => {
-                r.xy()?;
-            } // Device-aligned hatch origin.
+                dc.origin = r.xy()?;
+                reader.state.origin = dc.origin
+            }
             15 => {
                 let [x, y] = geo::transform_point(m, r.xy()?);
                 reader.path(
@@ -494,7 +548,10 @@ pub(super) fn replay(
             17 => dc.mode = r.dword()?,
             18 => dc.opaque = r.dword()? == 2,
             19 => dc.odd = r.dword()? == 1,
-            20 => ensure!(r.dword()? == 13, "non-copy GDI ROP2"),
+            20 => {
+                dc.rop2 = u8::try_from(r.dword()?)?;
+                ensure!((1..=16).contains(&dc.rop2), "invalid ROP2");
+            }
             21 => reader.state.smooth = r.dword()? == 4,
             22 => dc.align = r.dword()?,
             24 => dc.text = r.rgb()?,
@@ -560,7 +617,7 @@ pub(super) fn replay(
                     _ => bail!("GDI transform mode"),
                 }
             }
-            37 => {
+            37 | 48 => {
                 let id = r.dword()?;
                 let obj = if id >> 31 == 1 {
                     stock(id & 0x7fff_ffff)?
@@ -568,12 +625,40 @@ pub(super) fn replay(
                     handles.get(&id).context("unknown GDI handle")?.clone()
                 };
                 match obj {
-                    Handle::Brush(b) => dc.brush = b,
+                    Handle::Brush(b) => {
+                        dc.pattern = None;
+                        dc.brush = b
+                    }
+                    Handle::Pattern(b, source) => {
+                        dc.pattern = Some(source);
+                        dc.brush = Some(b)
+                    }
                     Handle::Pen(p) => dc.pen = p,
                     Handle::Font(f) => dc.font = f,
+                    Handle::Palette(p) => {
+                        dc.palette = p;
+                        dc.selected_palette = id
+                    }
                 }
             }
-            38 | 39 | 82 | 95 => {
+            50 | 51 => {
+                let id = r.dword()?;
+                let Some(Handle::Palette(p)) = handles.get_mut(&id) else {
+                    bail!("unknown logical palette")
+                };
+                if kind == 51 {
+                    p.resize(r.count(256)?, [0, 0, 0, 255]);
+                } else {
+                    let at = r.count(p.len())?;
+                    let n = r.count(p.len() - at)?;
+                    read_palette(&mut r, &mut p[at..at + n])?;
+                }
+                if dc.selected_palette == id {
+                    dc.palette.clone_from(p)
+                }
+            }
+            52 => {} // Realization is immediate on an RGBA surface.
+            38 | 39 | 49 | 82 | 93 | 94 | 95 => {
                 let id = r.dword()?;
                 ensure!(
                     (1..65536).contains(&id) && !handles.contains_key(&id),
@@ -587,6 +672,39 @@ pub(super) fn replay(
                     }
                     39 => Handle::Brush(dc.brush(&mut r)?),
                     82 => Handle::Font(font(&mut r)?),
+                    49 => {
+                        ensure!(r.word()? == 0x300, "GDI palette version");
+                        let n = r.word()? as usize;
+                        ensure!(n <= 256, "GDI palette length");
+                        let mut p = vec![[0; 4]; n];
+                        read_palette(&mut r, &mut p)?;
+                        Handle::Palette(p)
+                    }
+                    93 | 94 => {
+                        let usage = r.dword()?;
+                        let dib = Dib::read(data, &mut r)?.context("empty GDI pattern")?;
+                        let mut img = dib.decode(&dc, usage, 0, dib.height)?;
+                        for p in img.rgba.chunks_exact_mut(4) {
+                            p[3] = 255;
+                        }
+                        let size = [img.width, img.height];
+                        let input = ImageInput::Encoded {
+                            name: "pattern".into(),
+                            size,
+                            bytes: crate::encode_png_pixels(img.width, img.height, &img.rgba)?
+                                .into(),
+                        };
+                        Handle::Pattern(
+                            Brush::Texture {
+                                id: 0,
+                                source: [0., 0., img.width as f32, img.height as f32],
+                                wrap: Wrap::Tile,
+                                transform: IDENTITY,
+                                smoothing: false,
+                            },
+                            (input, size),
+                        )
+                    }
                     _ => {
                         r.take(16)?;
                         let style = r.dword()?;
@@ -607,6 +725,7 @@ pub(super) fn replay(
             40 => {
                 handles.remove(&r.dword()?).context("missing GDI object")?;
             }
+            53 => flood(reader, &mut r, &dc, m)?,
             57 => dc.clockwise = r.dword()? == 2,
             58 => dc.miter = r.dword()? as f32,
             59 => {
@@ -632,6 +751,19 @@ pub(super) fn replay(
                     kind != 62,
                 )?;
             }
+            65 | 66 => {
+                ensure!(!collecting, "unfinished GDI path");
+                if !path.is_empty() {
+                    path = change_path(
+                        &path,
+                        if kind == 66 {
+                            Some(dc.pen.as_ref().context("no widening pen")?)
+                        } else {
+                            None
+                        },
+                    )?;
+                }
+            }
             67 => {
                 let op = clip_op(r.dword()?)?;
                 clip(reader, Region::path(std::mem::take(&mut path), dc.odd)?, op)?;
@@ -640,9 +772,70 @@ pub(super) fn replay(
                 path.clear();
                 collecting = false
             }
-            75 => region(reader, &mut r)?,
-            76 | 77 | 80 | 81 | 114 | 116 => bitmap(reader, kind, data, m, &dc)?,
-            83 | 84 => text(reader, kind, data, m, &mut dc)?,
+            71..=74 => paint_region(reader, kind, &mut r, &dc, &handles, m)?,
+            75 => {
+                region(reader, &mut r)?;
+                if let Some(meta) = &dc.meta {
+                    clip(reader, meta.clone(), 1)?;
+                }
+            }
+            118 => gradient(reader, &mut r, m)?,
+            76..=81 | 114 | 116 => bitmap(reader, kind, data, m, &dc)?,
+            83 | 84 | 96 | 97 | 108 => text(reader, kind, data, m, &mut dc)?,
+            28 => {
+                dc.meta = reader.state.clip.clone();
+            }
+            23 => {
+                r.take(24)?;
+            } // COLORADJUSTMENT is device-specific.
+            115 => {
+                let bits = r.dword()?;
+                ensure!(bits & !9 == 0, "GDI layout");
+                dc.rtl = bits & 1 != 0;
+            }
+            120 => dc.justification = r.xy()?,
+            // A portable RGBA surface uses its host colour and font profile.
+            // Validate the resources locally, never open embedded filenames.
+            99 | 122 => {
+                let id = r.dword()?;
+                ensure!(
+                    (1..65536).contains(&id) && spaces.insert(id),
+                    "invalid colour space handle"
+                );
+                r.take(if kind == 99 { 328 } else { 588 })?;
+                if kind == 122 {
+                    r.dword()?;
+                    let n = r.count(MAX_BYTES)?;
+                    r.take(n)?;
+                }
+            }
+            100 => ensure!(spaces.contains(&r.dword()?), "unknown colour space"),
+            101 => ensure!(spaces.remove(&r.dword()?), "unknown colour space"),
+            104 => {
+                r.take(40)?;
+            }
+            109 => {
+                r.take(8)?;
+            }
+            111 => {
+                r.take(16)?;
+            }
+            112 | 113 | 121 => {
+                if kind == 121 {
+                    r.dword()?;
+                }
+                r.dword()?;
+                let name = r.count(MAX_BYTES)?;
+                let profile = r.count(MAX_BYTES)?;
+                r.take(name + profile)?;
+            }
+            119 => {
+                let n = r.count(MAX_BYTES / 8)?;
+                r.take(n * 8)?;
+            }
+            102 | 103 | 105 | 106 | 110 => {
+                bail!("external GDI driver command {kind} has no portable drawing data")
+            }
             16 | 98 => {
                 r.dword()?;
             } // Font mapper flags and ICM selection are host policy.
@@ -667,7 +860,12 @@ fn region(reader: &mut Reader, r: &mut Input) -> Result<()> {
         reader.state.clip = None;
         return Ok(());
     }
-    let mut data = Input(r.take(n)?);
+    let cmds = region_commands(r.take(n)?)?;
+    clip(reader, Region::path(cmds, false)?, op)
+}
+
+fn region_commands(bytes: &[u8]) -> Result<Vec<Cmd>> {
+    let mut data = Input(bytes);
     ensure!(
         data.dword()? == 32 && data.dword()? == 1,
         "GDI region header"
@@ -678,7 +876,7 @@ fn region(reader: &mut Reader, r: &mut Input) -> Result<()> {
     for _ in 0..count {
         cmds.extend(geo::gdi_rectangle(data.box_l()?));
     }
-    clip(reader, Region::path(cmds, false)?, op)
+    Ok(cmds)
 }
 
 fn font(r: &mut Input) -> Result<Font> {
@@ -712,20 +910,77 @@ fn block(data: &[u8], start: usize, len: usize) -> Result<&[u8]> {
 
 fn text(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &mut Dc) -> Result<()> {
     let mut r = Input(&data[8..]);
-    r.take(28)?;
-    let mut origin = r.xy()?;
-    if dc.align & 1 != 0 {
-        origin = dc.position
+    if kind == 108 {
+        let origin = r.xy()?;
+        let n = r.count(65536)?;
+        let flags = r.dword()?;
+        r.take(12)?;
+        let rect = if flags & 0x100 == 0 {
+            r.box_l()?
+        } else {
+            [0.; 4]
+        };
+        let offset = data.len() - r.0.len();
+        return draw_text(
+            reader,
+            if flags & 0x200 != 0 { 108 } else { 84 },
+            data,
+            m,
+            dc,
+            origin,
+            n,
+            offset,
+            flags,
+            rect,
+            0,
+        );
     }
-    let n = r.count(65536)?;
-    let offset = r.count(data.len())?;
-    let flags = r.dword()?;
-    let rect = if flags & 0x100 == 0 {
-        r.box_l()?
-    } else {
-        [0.; 4]
-    };
-    let advances = r.count(data.len())?;
+    r.take(28)?;
+    let count = if kind >= 96 { r.count(MAX_NODES)? } else { 1 };
+    for _ in 0..count {
+        let origin = r.xy()?;
+        let n = r.count(65536)?;
+        let offset = r.count(data.len())?;
+        let flags = r.dword()?;
+        let rect = if flags & 0x100 == 0 {
+            r.box_l()?
+        } else {
+            [0.; 4]
+        };
+        let advances = r.count(data.len())?;
+        draw_text(
+            reader,
+            if kind == 97 { 84 } else { kind },
+            data,
+            m,
+            dc,
+            origin,
+            n,
+            offset,
+            flags,
+            rect,
+            advances,
+        )?;
+    }
+    Ok(())
+}
+#[allow(clippy::too_many_arguments)]
+fn draw_text(
+    reader: &mut Reader,
+    kind: u32,
+    data: &[u8],
+    m: Affine2,
+    dc: &mut Dc,
+    mut origin: Point,
+    n: usize,
+    offset: usize,
+    flags: u32,
+    rect: [f32; 4],
+    advances: usize,
+) -> Result<()> {
+    if dc.align & 1 != 0 {
+        origin = dc.position;
+    }
     if flags & 2 != 0 {
         reader.path(
             geo::gdi_rectangle(rect),
@@ -748,6 +1003,8 @@ fn text(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &mut Dc) ->
         .collect();
     let text = if indices {
         String::new()
+    } else if kind == 108 {
+        bytes.iter().copied().map(char::from).collect()
     } else if wide {
         String::from_utf16(&units)?
     } else {
@@ -769,8 +1026,12 @@ fn text(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &mut Dc) ->
             advances,
             n * if flags & 0x2000 != 0 { 8 } else { 4 },
         )?);
-        for _ in 0..n {
+        let [extra, spaces] = dc.justification;
+        for i in 0..n {
             positions.push(end);
+            if spaces > 0. && !indices && wide && units[i] == 32 {
+                end[0] += extra / spaces;
+            }
             end[0] += dx.coord()?;
             if flags & 0x2000 != 0 {
                 end[1] += dx.coord()?
@@ -871,84 +1132,133 @@ fn text(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &mut Dc) ->
     Ok(())
 }
 
+fn raster_mode(reader: &mut Reader, dc: &Dc, code: u32) -> Result<()> {
+    let table = (code >> 16) as u8;
+    if table == 0xcc {
+        return Ok(());
+    }
+    let pattern = match &dc.brush {
+        Some(Brush::Solid { color }) => [color[0], color[1], color[2]],
+        Some(Brush::Hatch { fore, .. }) => [fore[0], fore[1], fore[2]],
+        _ => [0; 3],
+    };
+    let pass = reader
+        .recording
+        .passes
+        .last_mut()
+        .context("missing raster pass")?;
+    let index = pass
+        .nodes
+        .len()
+        .checked_sub(1)
+        .context("missing raster node")?;
+    pass.raster.insert(
+        index,
+        crysirror_core::vector_scene::VectorBlend::RasterOp { table, pattern },
+    );
+    Ok(())
+}
 fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> Result<()> {
     let mut r = Input(&data[8..]);
     r.take(16)?;
-    let [x, y] = r.xy()?;
+    let [x, mut y] = r.xy()?;
+    let mut source_transform = IDENTITY;
+    let usage;
+    let mut target = m;
+    let mut scans = None;
     let mut blend = 0x00cc0020;
     let (mut dst, mut src, mut span);
     if kind == 80 || kind == 81 {
         src = r.xy()?;
         span = r.xy()?;
         dst = span;
+        usage = 0;
+    } else if kind == 79 {
+        let [bx, by] = r.xy()?;
+        let [cx, cy] = r.xy()?;
+        src = r.xy()?;
+        span = r.xy()?;
+        dst = [1., 1.];
+        let (a, b, c, d) = (bx - x, by - y, cx - x, cy - y);
+        target = geo::append_affine([a, b, c, d, x - a * x - c * y, y - b * x - d * y], m)?;
+        source_transform = r.matrix()?;
+        r.take(4)?;
+        usage = r.dword()?;
     } else {
         dst = r.xy()?;
         span = dst;
         blend = r.dword()?;
         src = r.xy()?;
-        let source_transform = r.floats()?;
+        source_transform = r.floats()?;
         r.take(4)?;
-        ensure!(r.dword()? == 0, "GDI indexed palette");
-        if matches!(kind, 76 | 77) && matches!(blend, 0x00000042 | 0x00ff0062 | 0x00f00021) {
-            let rect = geo::gdi_rectangle([x, y, dst[0], dst[1]]);
-            let fill = match blend {
-                0x42 => Some(solid([0, 0, 0, 255])),
-                0xff0062 => Some(solid([255; 4])),
-                _ => dc.brush.clone(),
-            };
-            return if fill.is_some() {
-                reader.path(rect, false, fill, None, None, m)
-            } else {
-                Ok(())
-            };
-        }
-        ensure!(source_transform == IDENTITY, "GDI transformed source DC");
+        usage = r.dword()?;
     }
-    let off = r.count(data.len())?;
-    let len = r.count(data.len())?;
-    let bits = r.count(data.len())?;
-    let n = r.count(data.len())?;
-    let info = block(data, off, len)?;
-    let pixels = block(data, bits, n)?;
+    let bitmap = Dib::read(data, &mut r)?;
+    let mut usage = usage;
+    let mut mask = None;
     if kind == 80 || kind == 81 {
-        ensure!(r.dword()? == 0, "GDI indexed palette");
+        usage = r.dword()?;
         if kind == 81 {
             blend = r.dword()?;
             dst = r.xy()?
         } else {
             let start = r.dword()?;
             let lines = r.dword()?;
-            ensure!(
-                start == 0 && lines as f32 == span[1].abs(),
-                "partial DIB scans"
-            );
+            if lines == 0 {
+                return Ok(());
+            }
+            scans = Some((start, lines));
         }
+    } else if matches!(kind, 78 | 79) {
+        let origin = r.xy()?;
+        r.dword()?;
+        mask = Dib::read(data, &mut r)?.map(|m| (m, origin));
     } else if kind != 76 {
         span = r.xy()?;
     }
-    let mut bmi = Input(info);
-    ensure!(bmi.dword()? >= 40, "GDI bitmap header");
-    let (w, h) = (bmi.dword()?, bmi.dword()? as i32);
-    let height = h.unsigned_abs();
-    let length = crate::rgba_len(w, height)?;
-    ensure!(
-        length <= MAX_BYTES && bmi.word()? == 1,
-        "GDI bitmap dimensions"
-    );
-    let depth = bmi.word()?;
-    let codec = bmi.dword()?;
-    ensure!(matches!(codec, 0..=3), "unsupported DIB codec");
-    let mut file = b"BM".to_vec();
-    for value in [14 + len + n, 0, 14 + len] {
-        file.extend((value as u32).to_le_bytes())
+    let table = (blend >> 16) as u8;
+    if matches!(kind, 76 | 77 | 81) && (table ^ (table >> 2)) & 0x33 == 0 {
+        // These operations use only the pattern and destination. Fold the
+        // pattern operand into the source so hatch and tiled brushes work too.
+        let mut local = dc.clone();
+        let nibble = (table & 3) | ((table >> 2) & 12);
+        local.rop2 = nibble + 1;
+        if nibble & 3 == nibble >> 2 {
+            local.brush = Some(solid([255; 4]));
+        }
+        return local.draw(
+            reader,
+            geo::gdi_rectangle([x, y, dst[0], dst[1]]),
+            m,
+            true,
+            false,
+        );
     }
-    file.extend(info);
-    file.extend(pixels);
-    let mut image = crate::decode_standard(&file)?;
+    let Some(bitmap) = bitmap else {
+        bail!("source-dependent GDI transfer has no embedded pixels")
+    };
+    let (w, depth, codec, pixels) = (bitmap.width, bitmap.depth, bitmap.codec, bitmap.bits);
+    let (start, height) = scans.unwrap_or((0, bitmap.height));
     ensure!(
-        [w, height] == [image.width, image.height],
-        "GDI bitmap header mismatch"
+        start <= bitmap.height && height <= bitmap.height - start,
+        "GDI scan range"
     );
+    if scans.is_some() && height != bitmap.height {
+        let lo = src[1].max(start as f32);
+        let hi = (src[1] + span[1]).min((start + height) as f32);
+        if lo >= hi {
+            return Ok(());
+        }
+        y += if bitmap.bottom_up {
+            src[1] + span[1] - hi
+        } else {
+            lo - src[1]
+        };
+        src[1] = lo - start as f32;
+        span[1] = hi - lo;
+        dst[1] = span[1];
+    }
+    let mut image = bitmap.decode(dc, usage, start, height)?;
     let [op, flags, opacity, alpha] = blend.to_le_bytes();
     if kind == 114 {
         ensure!(
@@ -956,10 +1266,10 @@ fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> R
             "GDI alpha format"
         );
         if alpha != 0 {
-            ensure!(pixels.len() >= length, "short GDI alpha bitmap");
+            ensure!(pixels.len() >= image.rgba.len(), "short GDI alpha bitmap");
             for (i, p) in image.rgba.chunks_exact_mut(4).enumerate() {
                 let row = i / w as usize;
-                let row = if h < 0 {
+                let row = if !bitmap.bottom_up {
                     row
                 } else {
                     height as usize - 1 - row
@@ -975,8 +1285,6 @@ fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> R
                 p[3] = a;
             }
         }
-    } else if kind != 116 {
-        ensure!(blend == 0xcc0020, "GDI raster operation {blend:#x}");
     }
     for p in image.rgba.chunks_exact_mut(4) {
         if kind == 116 {
@@ -995,49 +1303,436 @@ fn bitmap(reader: &mut Reader, kind: u32, data: &[u8], m: Affine2, dc: &Dc) -> R
     if span.contains(&0.) || dst.contains(&0.) {
         return Ok(());
     }
-    if h > 0 && matches!(kind, 80 | 81) {
+    if bitmap.bottom_up && matches!(kind, 80 | 81) {
         src[1] = height as f32 - src[1] - span[1];
     }
     let [sx, sy] = src;
     let [sw, sh] = span;
     let [dw, dh] = dst;
-    let left = sx.min(sx + sw).max(0.);
-    let top = sy.min(sy + sh).max(0.);
-    let cw = sx.max(sx + sw).min(w as f32) - left;
-    let ch = sy.max(sy + sh).min(height as f32) - top;
-    if cw <= 0. || ch <= 0. {
+    let size = [w, height];
+    let path = dib::crop(src, span, source_transform, size)?;
+    if path.is_empty() {
         return Ok(());
     }
-    let transform = geo::append_affine(
-        [
-            dw / sw,
-            0.,
-            0.,
-            dh / sh,
-            x + (left - sx) * dw / sw,
-            y + (top - sy) * dh / sh,
-        ],
-        m,
-    )?;
-    let size = [w, height];
-    let input = ImageInput::Encoded {
-        name: "embedded".into(),
-        bytes: crate::encode_png_pixels(w, height, &image.rgba)?.into(),
-        size,
+    let inverse = geo::invert_affine(source_transform).context("singular GDI source transform")?;
+    let mapping = [dw / sw, 0., 0., dh / sh, x - sx * dw / sw, y - sy * dh / sh];
+    let transform = geo::append_affine(geo::append_affine(inverse, mapping)?, target)?;
+    let origin = geo::transform_point(source_transform, src);
+    let table = if matches!(kind, 76..=78 | 81) {
+        (blend >> 16) as u8
+    } else {
+        0xcc
     };
-    let brush = Brush::Texture {
-        id: 0,
-        source: [left, top, cw, ch],
-        wrap: Wrap::Clamp,
-        transform: IDENTITY,
-        smoothing: reader.state.smooth,
+    let back = if kind == 78 {
+        (blend >> 24) as u8
+    } else {
+        0xaa
     };
-    reader.path(
-        geo::gdi_rectangle([0., 0., cw, ch]),
-        false,
-        Some(brush),
-        None,
-        Some((input, size)),
-        transform,
-    )
+    for (foreground, op) in [(true, table), (false, back)] {
+        if op == 0xaa || (!foreground && mask.is_none()) {
+            continue;
+        }
+        let mut masked;
+        let rgba = if let Some((mask, offset)) = &mask {
+            masked = image.rgba.clone();
+            for (i, p) in masked.chunks_exact_mut(4).enumerate() {
+                let mx = (i % w as usize) as i64 - origin[0].floor() as i64 + offset[0] as i64;
+                let my = (i / w as usize) as i64 - origin[1].floor() as i64 + offset[1] as i64;
+                if mask.mask(mx, my)? != foreground {
+                    p.fill(0)
+                }
+            }
+            &masked
+        } else {
+            &image.rgba
+        };
+        let input = ImageInput::Encoded {
+            name: "embedded".into(),
+            bytes: crate::encode_png_pixels(w, height, rgba)?.into(),
+            size,
+        };
+        let brush = Brush::Texture {
+            id: 0,
+            source: [0., 0., w as f32, height as f32],
+            wrap: Wrap::Clamp,
+            transform: IDENTITY,
+            smoothing: reader.state.smooth && mask.is_none(),
+        };
+        reader.path(
+            path.clone(),
+            false,
+            Some(brush),
+            None,
+            Some((input, size)),
+            transform,
+        )?;
+        raster_mode(reader, dc, u32::from(op) << 16)?;
+    }
+    Ok(())
+}
+
+fn default_palette() -> Vec<Color> {
+    [
+        0x000000u32,
+        0x800000,
+        0x008000,
+        0x808000,
+        0x000080,
+        0x800080,
+        0x008080,
+        0xc0c0c0,
+        0xc0dcc0,
+        0xa6caf0,
+        0xfffbf0,
+        0xa0a0a4,
+        0x808080,
+        0xff0000,
+        0x00ff00,
+        0xffff00,
+        0x0000ff,
+        0xff00ff,
+        0x00ffff,
+        0xffffff,
+    ]
+    .map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255])
+    .to_vec()
+}
+
+fn read_palette(r: &mut Input, p: &mut [Color]) -> Result<()> {
+    for c in p {
+        *c = r.dword()?.to_le_bytes();
+        c[3] = 255;
+    }
+    Ok(())
+}
+
+fn paint_region(
+    reader: &mut Reader,
+    kind: u32,
+    r: &mut Input,
+    dc: &Dc,
+    objects: &BTreeMap<u32, Handle>,
+    m: Affine2,
+) -> Result<()> {
+    r.take(16)?;
+    let n = r.count(MAX_BYTES)?;
+    let mut local = dc.clone();
+    if kind <= 72 {
+        let id = r.dword()?;
+        let handle = if id >> 31 != 0 {
+            stock(id & 0x7fff_ffff)?
+        } else {
+            objects.get(&id).context("missing region brush")?.clone()
+        };
+        local.pattern = None;
+        match handle {
+            Handle::Brush(brush) => local.brush = brush,
+            Handle::Pattern(b, input) => {
+                local.brush = Some(b);
+                local.pattern = Some(input)
+            }
+            _ => bail!("invalid region brush"),
+        }
+    }
+    let border = if kind == 72 { Some(r.xy()?) } else { None };
+    let mut path = region_commands(r.take(n)?)?;
+    if let Some([x, y]) = border {
+        ensure!(x > 0. && y > 0., "region frame thickness");
+        let mut inner = vec![];
+        for rect in path.chunks_exact(5) {
+            let (
+                Cmd::Move { to: [l, t] },
+                Cmd::Line {
+                    to: [right, bottom],
+                },
+            ) = (&rect[0], &rect[2])
+            else {
+                bail!("GDI region rectangle")
+            };
+            if right - l > 2. * x && bottom - t > 2. * y {
+                inner.extend(geo::gdi_rectangle([
+                    l + x,
+                    t + y,
+                    right - l - 2. * x,
+                    bottom - t - 2. * y,
+                ]));
+            }
+        }
+        path.extend(inner);
+    }
+    if kind == 73 {
+        local.brush = Some(solid([255; 4]));
+        local.rop2 = 6;
+    } else {
+        local.rop2 = 13;
+    }
+    local.odd = kind == 72;
+    local.draw(reader, path, m, true, false)
+}
+
+fn change_path(path: &[Cmd], pen: Option<&Pen>) -> Result<Vec<Cmd>> {
+    let path = geo::build_path(path)?;
+    let outlines = if let Some(p) = pen {
+        crate::vector_scene::stroke_outlines(&path, p, tiny_skia::Transform::identity())?
+    } else {
+        vec![path]
+    };
+    let mut result = vec![];
+    use tiny_skia::PathSegment::*;
+    let xy = |p: tiny_skia::Point| [p.x, p.y];
+    for shape in outlines {
+        let mut start = [0.; 2];
+        for segment in shape.segments() {
+            let mut points = vec![start];
+            match segment {
+                MoveTo(p) => {
+                    start = xy(p);
+                    result.push(Cmd::Move { to: start });
+                }
+                LineTo(p) => {
+                    start = xy(p);
+                    result.push(Cmd::Line { to: start });
+                }
+                Close => result.push(Cmd::Close),
+                QuadTo(a, b) => points.extend([xy(a), xy(b)]),
+                CubicTo(a, b, c) => points.extend([xy(a), xy(b), xy(c)]),
+            }
+            if points.len() > 1 {
+                let len = points
+                    .windows(2)
+                    .map(|p| (p[0][0] - p[1][0]).hypot(p[0][1] - p[1][1]))
+                    .sum::<f32>();
+                let count = (len.sqrt() * 2.).ceil().clamp(2., 256.) as usize;
+                for j in 1..=count {
+                    let t = j as f32 / count as f32;
+                    let mut q = points.clone();
+                    for k in (1..q.len()).rev() {
+                        for i in 0..k {
+                            for c in 0..2 {
+                                q[i][c] += (q[i + 1][c] - q[i][c]) * t;
+                            }
+                        }
+                    }
+                    result.push(Cmd::Line { to: q[0] });
+                }
+                start = *points.last().unwrap();
+            }
+            ensure!(result.len() <= MAX_COMMANDS, "GDI flattened path limit");
+        }
+    }
+    Ok(result)
+}
+
+fn gradient(reader: &mut Reader, r: &mut Input, m: Affine2) -> Result<()> {
+    r.take(16)?;
+    let n = r.count(MAX_COMMANDS)?;
+    let count = r.count(MAX_NODES)?;
+    let mode = r.dword()?;
+    ensure!(n > 0 && mode <= 2, "GDI gradient mesh");
+    let mut vertices = Vec::with_capacity(n);
+    for _ in 0..n {
+        let point = r.xy()?;
+        let mut color = [255; 4];
+        for c in &mut color[..3] {
+            *c = (r.word()? >> 8) as u8;
+        }
+        r.word()?;
+        vertices.push((point, color));
+    }
+    let mut budget = MAX_BYTES;
+    for _ in 0..count {
+        let (a, c0) = vertices[r.count(n - 1)?];
+        let (b, c1) = vertices[r.count(n - 1)?];
+        if mode < 2 {
+            let rect = [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                (b[0] - a[0]).abs(),
+                (b[1] - a[1]).abs(),
+            ];
+            if rect[2] == 0. || rect[3] == 0. {
+                continue;
+            }
+            let mut end = a;
+            end[mode as usize] = b[mode as usize];
+            let brush = Brush::LinearGradient {
+                start: a,
+                end,
+                stops: vec![
+                    Stop {
+                        offset: 0.,
+                        color: c0,
+                    },
+                    Stop {
+                        offset: 1.,
+                        color: c1,
+                    },
+                ],
+                spread: Spread::Pad,
+                transform: IDENTITY,
+            };
+            reader.path(geo::gdi_rectangle(rect), false, Some(brush), None, None, m)?;
+        } else {
+            let (c, c2) = vertices[r.count(n - 1)?];
+            let matrix = [
+                b[0] - a[0],
+                b[1] - a[1],
+                c[0] - a[0],
+                c[1] - a[1],
+                a[0],
+                a[1],
+            ];
+            let Some(inv) = geo::invert_affine(matrix) else {
+                continue;
+            };
+            let lo = [a[0].min(b[0]).min(c[0]), a[1].min(b[1]).min(c[1])];
+            let w = (a[0].max(b[0]).max(c[0]) - lo[0]) as u32;
+            let h = (a[1].max(b[1]).max(c[1]) - lo[1]) as u32;
+            budget = budget
+                .checked_sub(crate::rgba_len(w, h)?)
+                .context("GDI gradient limit")?;
+            let mut tile = crate::ImageSurface::filled(w, h, [255; 4])?;
+            for (idx, p) in tile.rgba.chunks_exact_mut(4).enumerate() {
+                let [x, y] = geo::transform_point(
+                    inv,
+                    [
+                        lo[0] + (idx % w as usize) as f32 + 0.5,
+                        lo[1] + (idx / w as usize) as f32 + 0.5,
+                    ],
+                );
+                for i in 0..3 {
+                    p[i] = (c0[i] as f32 * (1. - x - y) + c1[i] as f32 * x + c2[i] as f32 * y)
+                        .round() as u8;
+                }
+            }
+            let size = [w, h];
+            let input = ImageInput::Encoded {
+                name: "gradient".into(),
+                bytes: crate::encode_png_pixels(w, h, &tile.rgba)?.into(),
+                size,
+            };
+            let brush = Brush::Texture {
+                id: 0,
+                source: [0., 0., w as f32, h as f32],
+                wrap: Wrap::Clamp,
+                transform: geo::translation(lo[0], lo[1])?,
+                smoothing: true,
+            };
+            reader.path(
+                geo::gdi_polygon(&[a, b, c]),
+                false,
+                Some(brush),
+                None,
+                Some((input, size)),
+                m,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// Flood connectivity depends on preceding pixels. Replay an isolated bounded
+// snapshot, then retain only the filled horizontal spans for future views.
+fn flood(reader: &mut Reader, r: &mut Input, dc: &Dc, m: Affine2) -> Result<()> {
+    let [x, y] = geo::transform_point(m, r.xy()?);
+    let key = r.rgb()?;
+    let mode = r.dword()?;
+    ensure!(mode <= 1, "invalid flood fill mode");
+    let rec = &reader.recording;
+    let [w, h] = rec.intrinsic.context("GDI flood viewport")?;
+    let [ox, oy] = rec.origin;
+    let (x, y) = ((x - ox).floor(), (y - oy).floor());
+    if x < 0. || y < 0. || x >= w as f32 || y >= h as f32 {
+        return Ok(());
+    }
+    let bytes = crate::rgba_len(w, h)?;
+    let work = reader
+        .expanded
+        .get()
+        .saturating_add(bytes.saturating_mul(rec.passes.len() + 1));
+    ensure!(work <= MAX_BYTES * 2, "flood snapshot budget");
+    reader.expanded.set(work);
+    let mut canvas = crate::ImageSurface::filled(w, h, rec.color)?;
+    let local = geo::translation(-ox, -oy)?;
+    for pass in &rec.passes {
+        let mut nodes = pass.replay_nodes()?;
+        remap(&mut nodes, local)?;
+        let mut textures = BTreeMap::new();
+        let image;
+        if let Some(input) = &pass.source {
+            let ImageInput::Encoded { bytes, .. } = input else {
+                bail!("GDI flood requires resolved pixels")
+            };
+            image = crate::decode_standard(bytes)?;
+            textures.insert(0, &image);
+        }
+        canvas = crate::vector_scene::draw_onto(&canvas, &nodes, &textures, &|| Ok(()))?;
+    }
+    let mask = if let Some(clip) = &reader.state.clip {
+        let shape = VectorNode::Path {
+            commands: geo::gdi_rectangle([ox, oy, w as f32, h as f32]),
+            transform: IDENTITY,
+            fill: Some(solid([255; 4])),
+            stroke: None,
+            anti_alias: false,
+            even_odd: false,
+        };
+        let mut nodes = vec![clip.apply(shape)?];
+        remap(&mut nodes, local)?;
+        Some(crate::vector_scene::draw_onto(
+            &crate::ImageSurface::filled(w, h, [0; 4])?,
+            &nodes,
+            &BTreeMap::new(),
+            &|| Ok(()),
+        )?)
+    } else {
+        None
+    };
+    let mut open: Vec<_> = canvas
+        .rgba
+        .chunks_exact(4)
+        .enumerate()
+        .map(|(i, c)| {
+            ((c[..3] == key[..3]) == (mode == 1))
+                && mask.as_ref().is_none_or(|v| v.rgba[i * 4 + 3] != 0)
+        })
+        .collect();
+    let (w, h) = (w as usize, h as usize);
+    let mut stack = vec![(x as usize, y as usize)];
+    let mut path = vec![];
+    while let Some((x, y)) = stack.pop() {
+        if !open[y * w + x] {
+            continue;
+        }
+        let (mut left, mut right) = (x, x + 1);
+        while left > 0 && open[y * w + left - 1] {
+            left -= 1;
+        }
+        while right < w && open[y * w + right] {
+            right += 1;
+        }
+        open[y * w + left..y * w + right].fill(false);
+        path.extend(geo::gdi_rectangle([
+            ox + left as f32,
+            oy + y as f32,
+            (right - left) as f32,
+            1.,
+        ]));
+        ensure!(path.len() <= MAX_COMMANDS, "flood span budget");
+        for row in [y.checked_sub(1), (y + 1 < h).then_some(y + 1)]
+            .into_iter()
+            .flatten()
+        {
+            let mut prev = false;
+            for col in left..right {
+                let ok = open[row * w + col];
+                if ok && !prev {
+                    stack.push((col, row));
+                }
+                prev = ok;
+            }
+            ensure!(stack.len() <= MAX_COMMANDS, "flood stack budget");
+        }
+    }
+    dc.draw(reader, path, IDENTITY, true, false)
 }

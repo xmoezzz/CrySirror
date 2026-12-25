@@ -40,6 +40,8 @@ bodies come from the runtime dump (02.1c, §Native API denominator).
 | --- | --- | --- | --- |
 | `bishop-bsa-v3` | Header `BSArc` + `c` @4, version i16 @8 = 3, index offset u32 @0xC; entries are 12 bytes (name offset u32 relative to the name area, data offset u32, size u32) and the NUL-terminated names follow the entry array | 15 sample archives (`embed.bsa` count 1, `define.bsa` 37, `sesys.bsa` 4) | Recognised ✅ |
 | `bishop-bsa-v1` | Version 1 with 0x28-byte entries and fixed 0x20-byte names | GARbro `ArcFormats/Bishop/ArcBSA.cs` | Not reached by this sample; read path belongs to domain task 02.2 |
+| `bishop-bsa-v2` | Version 2 with the version 1 entry shape; the version factory (0x47DC55) builds `UBSAIndex2` for 2 and its subclass `UBSAIndex1` for 1, and both load through 0x47D330 (0x28-byte reads at 0x47D3DC); `UBSAIndex3` loads through 0x47D730 (12-byte reads at 0x47D80E) | `snskdl.exe`, SHA-256 `3aafb764b0ec05703c016f36a80e57eed9a4b7da1c94d632cee7f838f9881ca2`; not in this sample | Read path implemented |
+| `bishop-bsx-3.1`, `bishop-bsx-3.2` | Header `BSXScript 3.1\0` or `BSXScript 3.2\0` | Earlier `data/bsxx.dat` containers | Shared container reader, optional Lua boot volume |
 | `bishop-bsx-3.3` | Header `BSXScript 3.3\0` at 0x00; SHA-256 `2693ce5050e619f9…` | `data/bsxx.dat`, 4,573,162 B | Container, label table and instruction lengths decoded ✅ (02.10d); operand/flow semantics open ❓ (02.10e) |
 | `bishop-canvas-d3d9` | `Canvas.dll` exports `?InitDIB@Canvas@@IAE_NHH@Z`, `?Render@Canvas@@QAE_NXZ`, `?ResizeScreen@Canvas@@QAEJHH@Z`; delay-load `d3d9.dll`; `Direct3DCreate9` present; GDI fallback imports `StretchDIBits`, `GetDC` | `data/Canvas.dll`, 397,312 B, PE32 x86, timestamp 1,389,172,944 | Boundary recognised ✅; pixel path unobserved |
 | `bishop-packed` | 8 sections; 6 with all-zero names and characteristics `0xE0000040` (read+write+execute); entry RVA 0xbd9700 inside `.data`; whole-file entropy 7.9949; section-0 entropy 7.9996; the import table resolves one representative function per DLL (four for `kernel32.dll`); zero engine/Lua strings | `kkmp.exe` 9,737,216 B, SHA-256 `03abd735f4d2e844…`; `kkmp.exe.org` SHA-256 `107bfb99454cdcdc…` | Recognised ✅; packer identity not established |
@@ -605,10 +607,18 @@ as such — pinned by tests, never presented as an observed engine effect:
 The declared reading: `0x1E` starts the named object's animation track at the
 track's first frame (objects without a mounted track play nothing — the corpus
 names 18,209 objects but `define.bsa` carries 15 `eyecatch_*.txt` tracks, so
-"no track" is a measured state, not an error); `0x27`/`0x35` wait their second
-argument in frames of the active track's clock (the machine frame constant when
-none plays). `boot`'s `0x35(0,150)` therefore waits exactly the black
-timeline's 150 frames. The machine exposes the per-frame `opacity`/`pos`
+"no track" is a measured state, not an error); `0x27` and `0x35` are read from the
+[`snskdl.exe` build identified under ABI profiles](#abi-profiles).
+Both times are tenths of a second.
+`0x27(transition, time)` shows what the layer commands set up: it multiplies the
+time by 100 (0x40ECA0), clears the id while skip is on (0x40ECBD), starts the
+transition (0x40ED4F, 0x4108F0) and returns without holding the script; id 0 or
+time 0 is a cut (0x4108F9, 0x41090A). `0x35(mode, time)` holds the script: modes
+0 and 1 until the clock passes time × 100 ms (0x40F490, compared at 0x40B5FA),
+mode 2 until running effects end (0x40F4B1, 0x40B584). Mode 1, and mode 2 with
+time 0, turn skip and auto off (0x40F458..0x40F47C). A click ends a wait
+(0x40BE95, 0x40C6C6). `boot`'s `0x35(0,150)` is therefore 15 seconds, or less
+with a click. The machine exposes the per-frame `opacity`/`pos`
 samples ([`vm::EyecatchPlayback`](../../crates/crysirror-bishop/src/vm.rs)) and
 mounts the decoded tracks through `Machine::mount_eyecatch`; no visual is
 fabricated (the shared `Visual` enum has no solid/alpha rectangle). `0x37`
@@ -616,9 +626,8 @@ keeps no decoded effect: the command table that would tell the engine what to
 do with it remains outside the readable image. The four engine-entry-body
 sites hand off to the adapter scene manager as a declared rewrite (next
 section); the other 22 sites stay the named stop.
-What stays undeclared: what the leading integers select, why two wait opcodes
-exist, and how the sampled opacity/position reach a screen — all under
-`BSX semantics`.
+What stays undeclared: what the leading integer of `0x1E` selects, and how the
+sampled opacity/position reach a screen — all under `BSX semantics`.
 
 ### Audio family (`0x2C`–`0x31`, 07.1)
 
@@ -632,10 +641,19 @@ archive entry:
 | --- | ---: | --- | --- |
 | `0x2C` BGM play | 452 | `arg2` = BGM name (all `bgmNN`; `bgm04` ×115), `arg1` = 5 | 0x40ED6F resolves the name through 0x403EA0, logs the UTF-16 `BGM : %s` at 0x5749AC, stores the name id at `scene+0x6C74`, and scales `arg1` by 0.1 (`0x57E9A8`) |
 | `0x2D` BGM stop | 213 | `arg1` = 5 (212) or 10 (1) | 0x40EE04 sets `scene+0x6C74 = -1` and scales `arg1` by 0.1 |
-| `0x2E` SE play | 811 | `arg1` = SE name (all `seNNNNN`; `se09232` ×210) | 0x40EE4B resolves the name and plays the entry |
+| `0x2E` looping SE start | 811 | `arg1` = SE name (all `seNNNNN`; `se09232` ×210) | 0x40EE4B resolves the name and plays the entry |
 | `0x2F` SE stop | 474 | `arg1` = −1 at every site | 0x40EF0A takes the negative path for the whole family |
-| `0x30` voice play | 1,432 | `arg1` = voice name (`NN_NNNNN_NNN`; `03_03999_008` ×23) | 0x40EFCE resolves the name and stores the current voice at `scene+0x6C94` |
+| `0x30` looping voice start | 1,432 | `arg1` = voice name (`NN_NNNNN_NNN`; `03_03999_008` ×23) | 0x40EFCE resolves the name and stores the current voice at `scene+0x6C94` |
 | `0x31` voice stop | 1,220 | `arg1` = −1 (1,172) or a voice name (48) | 0x40F0A9 takes the negative path for the whole family |
+
+In [`snskdl.exe`](#abi-profiles), `0x2E`
+pushes the loop counter -1 (0x40F054) into the effect player 0x464180, which
+stores it in the track at +0x68 (0x4642EB); the one-shot `0x32` calls the same
+player with its own second argument (0x40F31D). `0x30` starts a kind 5 voice
+(0x40F1FB), and the voice player stores 0 for kind 4 and -1 for any other kind
+in the same field (0x469216..0x46921D). A BGM name starting with `*` plays once
+(0x40EF2C..0x40EF37). A `0x2E` name that already loops starts nothing
+(0x40F03F).
 
 The volumes (retail index, measured): `bgm.bsa` 17 entries `bgm01.ogg` …
 `bgm17.ogg`; `sesys.bsa` 4 entries `achievement.ogg`/`cancel.ogg`/
@@ -665,8 +683,7 @@ The retail `boot` body (0xd8c–0xeab) is: `mov engine,-1`; the
 `0x37` (§The title body census). Cross-reference: the
 `black` argument resolves to the `eyecatch_black.txt` timeline in `define.bsa`
 (fps 29.97, frames 0–150, opacity 0 → 100), which is where the boot body's
-`150` also appears — the declared mapping acts on that pointer: `0x35(0,150)`
-waits the same 150 frames on the mounted track's clock.
+`150` also appears. The two are unrelated: the wait's 150 is 15 seconds.
 
 ### Engine entry handoff (declared rewrite, 02.10g)
 
@@ -965,9 +982,9 @@ handler addresses below are the original program's VAs, not adapter code.
 | `0x1B`/`0x1C` | 12 | step the script variable ±1 into `temp[d]` (Game policy) | 0x44A513 (`add [cell], ecx` at 0x44A559) |
 | `0x1D` | 6+4·v2+v1 | display message; waits for input | 0x44A825 → command 3, 0x40F428 |
 | `0x1E`–`0x32` | 1 + staged `0x12` arg run | compact commands: recorded no-op (Game policy) except the declared `0x1E`/`0x27`/`0x35` mapping | 0x44A873…0x44A9ED → commands 4–24 (0x40E561…0x40F16E) |
-| `0x33` | 13 | stage one select option | 0x44A680 (not a host command) |
+| `0x33` | 13 | stage one select option; argument 1 selects the form: 0 and up jump to the label in the second operand, -1 takes the value from argument 2, anything else keeps the operand (`snskdl.exe` 0x44A74B..0x44A769, resolved at 0x44B380) | 0x44A680 (not a host command) |
 | `0x34` | 5 | surface the menu and wait; the pick writes the alias variable | 0x44A9FF → command 25, 0x40F21F |
-| `0x35` | 1 | declared frame wait | 0x44AA1B → command 26, 0x40F2CA |
+| `0x35` | 1 | timed wait, or wait for effects | 0x44AA1B → command 26, 0x40F2CA |
 | `0x36` | 5 | **replay host command**: records the operand and the resolved label, advances 5 (Game policy) | 0x44AA2D → command 27, 0x40F354; operand ≥ 0 is a label id resolved by 0x403EC0 and passed to `(scene+0x558)`'s `vtable+0x10` (0x40F36C), operand < 0 calls the scene's `vtable+0x34` (0x40F35E) |
 | `0x37` | 1 | entry-body handoff or recorded no-op (Game policy) | 0x44AA64 → command 28, 0x40E489 (name id → 0x418C10) |
 | `0x38` | 5 | label marker: sets the current label; clears the pending target and guard byte when the marker is that target | 0x44AA76 → command 29, 0x40E4C3 (label log) |

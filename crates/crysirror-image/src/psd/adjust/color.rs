@@ -182,7 +182,7 @@ pub(super) fn gradient(c: &mut Cursor<'_>) -> Result<Option<Adjustment>> {
         return Ok(None);
     }
     let reverse = c.u8()? != 0;
-    c.skip(1)?;
+    let dither = c.u8()? != 0;
     if version == 3 && c.key()? != *b"Gcls" {
         return Ok(None);
     }
@@ -235,7 +235,7 @@ pub(super) fn gradient(c: &mut Cursor<'_>) -> Result<Option<Adjustment>> {
     if reverse {
         table.reverse();
     }
-    Ok(Some(Adjustment::Gradient(table)))
+    Ok(Some(Adjustment::Gradient(table, dither)))
 }
 
 #[cfg(test)]

@@ -208,6 +208,10 @@ pub struct VectorStroke {
     /// Place the full width outside a closed figure.
     #[serde(default)]
     pub outset: bool,
+    /// Signed alignment in path coordinates. -1 selects the left side,
+    /// 1 the right side and 0 uses the ordinary centre/inset/outset rule.
+    #[serde(default)]
+    pub side: i8,
     /// Normalized start/end pairs across the pen, from outside to inside.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compound: Vec<f32>,
@@ -233,6 +237,8 @@ pub enum VectorBlend {
     HardLight,
     /// Porter-Duff exclusive union.
     Xor,
+    /// Bitwise three-input raster operation over pattern, source and destination.
+    RasterOp { table: u8, pattern: [u8; 3] },
 }
 /// Straight, normalized RGBA. Additions are normalized units, not byte values.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -552,6 +558,8 @@ fn validate_nodes_into(
                                 || !s.miter_limit.is_finite()
                                 || !(1.0..=1024.0).contains(&s.miter_limit)
                                 || (s.inset && s.outset)
+                                || !(-1..=1).contains(&s.side)
+                                || (s.side != 0 && (s.inset || s.outset))
                                 || s.compound.len() > 64
                                 || s.compound.len() % 2 != 0
                                 || s.compound.iter().any(|x| !opacity(*x))

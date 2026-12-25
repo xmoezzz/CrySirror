@@ -57,20 +57,30 @@
 //! under the label count; code-offset operands (`0x04`/`0x05`/`0x06`) must lie
 //! on an instruction boundary. Every violation fails by name.
 //!
-//! Only `bishop-bsx-3.3` is accepted. Any other header version fails by name so
-//! an unclassified container never reaches the machine.
+//! Only the versions in [`SUPPORTED_PROFILES`] are accepted. Any other header
+//! version fails by name so an unclassified container never reaches the machine.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeSet;
 
-/// The one container profile with evidence in this sample.
+/// The container profile of this crate's own sample.
 pub const PROFILE: &str = "bishop-bsx-3.3";
 /// Name of the executable region inside [`ScriptPack::chunks`].
 pub const CODE_CHUNK: &str = "code";
 
 const MAGIC: &[u8] = b"BSXScript ";
 const HEADER_LEN: usize = 0x10;
-const SUPPORTED_VERSION: &str = "3.3";
+/// The accepted container versions and their profile ids.
+///
+/// 3.1 and 3.2 share the header, table and instruction layout of 3.3: the
+/// opcode byte tables of five programs from 2014 to 2020 equal the 2023 one's
+/// byte for byte, and bsxx-rs walks the scripts of eleven 3.1/3.2 games with
+/// no gap. Nothing older was checked, so everything else is refused.
+pub const SUPPORTED_PROFILES: [(&str, &str); 3] = [
+    ("3.1", "bishop-bsx-3.1"),
+    ("3.2", "bishop-bsx-3.2"),
+    ("3.3", PROFILE),
+];
 /// End of the fixed header, the 14 descriptors included (design §02.10.6).
 pub const HEADER_END: usize = 0xA8;
 /// The API-variable alias table: a `(offset, count)` header pair pointing at
@@ -142,7 +152,7 @@ pub struct ScriptChunk {
 }
 
 /// An opened `BSXScript` container. `profile` is the canonical profile id, not
-/// the header text: an accepted container always reports [`PROFILE`].
+/// the header text: see [`SUPPORTED_PROFILES`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptPack {
     pub profile: &'static str,
@@ -296,13 +306,10 @@ pub struct BsxProgram {
 }
 
 impl BsxProgram {
-    /// Opens a `BSXScript 3.3` container and decodes its program.
+    /// Opens a supported `BSXScript` container and decodes its program.
     pub fn open(bytes: &[u8]) -> Result<Self> {
         let version = profile(bytes)?;
-        ensure!(
-            version == SUPPORTED_VERSION,
-            "unsupported BSXScript profile {version}"
-        );
+        profile_id(version)?;
         ensure!(
             bytes.len() >= HEADER_END,
             "BSXScript table header is truncated"
@@ -791,15 +798,11 @@ impl BsxProgram {
 
 /// Opens a `BSXScript` container and exposes the executable region.
 ///
-/// The 02.4 profile gate: only `bishop-bsx-3.3` opens and the returned chunk is
-/// the code block `[0x2C, 0x2C + 0x30)`. Decoding the block is
-/// [`BsxProgram::open`]'s job; this view never claims the bytes are aligned.
+/// For each entry in [`SUPPORTED_PROFILES`], the fields at 0x2C and 0x30
+/// give the code offset and length. [`BsxProgram::open`] decodes the block.
 pub fn open_script_pack(bytes: &[u8]) -> Result<ScriptPack> {
     let version = profile(bytes)?;
-    ensure!(
-        version == SUPPORTED_VERSION,
-        "unsupported BSXScript profile {version}"
-    );
+    let profile = profile_id(version)?;
     ensure!(
         bytes.len() >= HEADER_END,
         "BSXScript table header is truncated"
@@ -820,7 +823,7 @@ pub fn open_script_pack(bytes: &[u8]) -> Result<ScriptPack> {
     );
     let code = bytes[code_offset..code_end].to_vec();
     Ok(ScriptPack {
-        profile: PROFILE,
+        profile,
         chunks: vec![ScriptChunk {
             name: CODE_CHUNK.to_string(),
             bytes: code,
@@ -829,6 +832,14 @@ pub fn open_script_pack(bytes: &[u8]) -> Result<ScriptPack> {
 }
 
 /// The header version text, checked for the signature and the NUL framing.
+fn profile_id(version: &str) -> Result<&'static str> {
+    SUPPORTED_PROFILES
+        .iter()
+        .find(|(supported, _)| *supported == version)
+        .map(|(_, id)| *id)
+        .with_context(|| format!("unsupported BSXScript profile {version}"))
+}
+
 fn profile(bytes: &[u8]) -> Result<&str> {
     ensure!(bytes.len() >= HEADER_LEN, "BSXScript header is truncated");
     ensure!(

@@ -2,6 +2,7 @@
 //! 8BIM phfl and clrL. Layouts follow psd-tools fe4cf82a and the ag-psd
 //! 27.0.0 additionalInfo handlers. Never resolve file names from a PSD.
 use super::*;
+mod icc;
 
 fn lab(l: f32, a: f32, b: f32) -> [f32; 3] {
     // Lab to D50 XYZ, then D50-adapted sRGB.
@@ -87,8 +88,12 @@ pub(super) fn lookup(c: &mut Cursor<'_>) -> Result<Option<Adjustment>> {
     let Ok(d) = descriptor(c) else {
         return Ok(None);
     };
+    let profile = || match d.get("profile") {
+        Some(Item::Raw(bytes)) => icc::bake(bytes),
+        _ => None,
+    };
     let Some(Item::Raw(bytes)) = d.get("LUT3DFileData") else {
-        return Ok(None);
+        return Ok(profile().map(|v| Adjustment::Lookup(std::sync::Arc::new(v))));
     };
     let reversed = |key| matches!(d.get(key),Some(Item::Enum(t)) if t=="bgrOrder");
     let bgr = reversed("dataOrder");
@@ -107,7 +112,9 @@ pub(super) fn lookup(c: &mut Cursor<'_>) -> Result<Option<Adjustment>> {
         "LUTFormat3DL" => Cube::three_dl(bytes, bgr, table.unwrap_or(true)),
         _ => None,
     };
-    Ok(cube.map(|v| Adjustment::Lookup(std::sync::Arc::new(v))))
+    Ok(cube
+        .or_else(profile)
+        .map(|v| Adjustment::Lookup(std::sync::Arc::new(v))))
 }
 fn triple(mut words: std::str::SplitAsciiWhitespace<'_>) -> Option<[f32; 3]> {
     let mut values = [0f32; 3];

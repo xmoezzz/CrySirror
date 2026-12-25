@@ -110,9 +110,13 @@ pub(super) fn side_mask(
     let scale = tiny_skia::PathStroker::compute_resolution_scale(&t);
     let mut figure = PathBuilder::new();
     let mut closed = PathBuilder::new();
-    let mut flush = |figure: &mut PathBuilder| -> Result<()> {
+    let mut directed_count = 0u64;
+    // A directed stroke consumes the full pen width on one side.
+    // The ordinary compound mask splits a centred stroke in half.
+    let mask_width = if pen.side == 0 { width } else { width * 2. };
+    let flush = |figure: &mut PathBuilder, mask: &mut Mask| -> Result<()> {
         if let Some(p) = std::mem::replace(figure, PathBuilder::new()).finish()
-            && let Some(region) = half(&p, pen, width, scale)?
+            && let Some(region) = half(&p, pen, mask_width, scale)?
         {
             mask.fill_path(&region, FillRule::Winding, aa, t);
         }
@@ -120,17 +124,66 @@ pub(super) fn side_mask(
     };
     for seg in path.segments() {
         if matches!(seg, Segment::MoveTo(_)) && !figure.is_empty() {
-            flush(&mut figure)?;
+            flush(&mut figure, mask)?;
         }
         append(&mut figure, seg);
         if matches!(seg, Segment::Close) {
             if let Some(p) = figure.finish() {
-                closed.push_path(&p);
+                if pen.side == 0 {
+                    closed.push_path(&p);
+                } else {
+                    // In screen coordinates clockwise contours have their
+                    // interior to the right. Resolve each subpath separately.
+                    directed_count += 1;
+                    ensure!(
+                        directed_count <= 4096
+                            && directed_count * u64::from(mask.width()) * u64::from(mask.height())
+                                <= 1 << 29,
+                        "directed stroke contour limit"
+                    );
+                    let mut previous = p.points()[p.points().len() - 1];
+                    let mut area = 0f64;
+                    for &next in p.points() {
+                        area +=
+                            previous.x as f64 * next.y as f64 - previous.y as f64 * next.x as f64;
+                        previous = next;
+                    }
+                    if area >= 0. {
+                        mask.fill_path(&p, FillRule::Winding, aa, t);
+                    } else {
+                        let mut ring = PathBuilder::new();
+                        let mut outline = pen.clone();
+                        outline.side = 0;
+                        outline.width = width * 2.;
+                        outline.compound.clear();
+                        for band in stroke_outlines(&p, &outline, t)? {
+                            ring.push_path(&band);
+                        }
+                        ring.push_path(&p);
+                        if let Some(region) = ring.finish() {
+                            // Keep only exterior coverage, excluding the deep interior.
+                            let mut edge = Mask::new(mask.width(), mask.height())
+                                .context("directed pen mask")?;
+                            edge.fill_path(&region, FillRule::EvenOdd, aa, t);
+                            let mut inside = Mask::new(mask.width(), mask.height())
+                                .context("directed pen interior")?;
+                            inside.fill_path(&p, FillRule::Winding, aa, t);
+                            for ((v, &a), &b) in mask
+                                .data_mut()
+                                .iter_mut()
+                                .zip(edge.data())
+                                .zip(inside.data())
+                            {
+                                *v = (*v).max(a.saturating_sub(b));
+                            }
+                        }
+                    }
+                }
             }
             figure = PathBuilder::new();
         }
     }
-    flush(&mut figure)?;
+    flush(&mut figure, mask)?;
     if let Some(p) = closed.finish() {
         mask.fill_path(&p, FillRule::Winding, aa, t);
     }

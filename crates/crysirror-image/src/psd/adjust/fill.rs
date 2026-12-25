@@ -11,6 +11,7 @@ pub(in crate::psd) struct Gradient {
     scale: f64,
     offset: [f64; 2],
     align: bool,
+    dither: bool,
 }
 
 fn ramp<const N: usize>(
@@ -103,6 +104,7 @@ impl Gradient {
                 .unwrap_or(100.)
                 .clamp(1., 10000.)
                 / 100.,
+            dither: d.get("Dthr").and_then(Item::boolean).unwrap_or(false),
             align: d.get("Algn").and_then(Item::boolean).unwrap_or(true),
         })
     }
@@ -138,9 +140,22 @@ impl Gradient {
                     "Dmnd" => 2. * (u.abs() + v.abs()),
                     _ => 0.5 + u,
                 };
-                out.extend(self.ramp[(f.clamp(0., 1.) * 255.).round() as usize]);
+                let t = f.clamp(0., 1.) * 255.;
+                let index = if self.dither {
+                    dither(t, col, row)
+                } else {
+                    t.round() as usize
+                };
+                out.extend(self.ramp[index]);
             }
         }
         out
     }
+}
+
+// Bayer thresholds are anchored to the document, including cropped renders.
+pub(super) fn dither(t: f64, x: u32, y: u32) -> usize {
+    const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    let threshold = (f64::from(BAYER[((y % 4) * 4 + x % 4) as usize]) + 0.5) / 16.;
+    ((t + threshold).floor() as usize).min(255)
 }

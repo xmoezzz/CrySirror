@@ -35,7 +35,7 @@ pub(in crate::psd) struct Styles {
     modern: bool,
     effects: Vec<Effect>,
 }
-fn mode(d: &Descriptor, key: &str, default: BlendMode) -> Result<BlendMode> {
+pub(in crate::psd) fn mode(d: &Descriptor, key: &str, default: BlendMode) -> Result<BlendMode> {
     let Some(Item::Enum(name)) = d.get(key) else {
         return Ok(default);
     };

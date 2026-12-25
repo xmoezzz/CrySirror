@@ -265,7 +265,11 @@ impl Bytes {
                 self.f(*n / unit);
             }
         }
-        self.u(if p.inset {
+        self.u(if p.side < 0 {
+            3
+        } else if p.side > 0 {
+            4
+        } else if p.inset {
             1
         } else if p.outset {
             2
@@ -613,29 +617,69 @@ pub(super) fn encode(
     out.emit(0x4009, 0, &[b, g, r, a])?;
     let mut images = textures.iter();
     let mut copy = false;
-    for pass in &record.passes {
-        let image = if pass.source.is_some() {
-            Some(images.next().context("missing texture")?.as_ref())
-        } else {
-            None
-        };
-        for (index, node) in pass.nodes.iter().enumerate() {
-            if copy != pass.copies.contains(&index) {
-                copy = !copy;
-                out.emit(0x4023, u16::from(copy), &[])?;
-            }
-            let clip = pass.clips.get(&index);
-            if let Some(area) = clip {
-                let mut data = Bytes::default();
-                data.words([VERSION, area.children()]);
-                data.region(area, IDENTITY)?;
-                out.object(4, 4, data)?;
-                out.matrix(IDENTITY)?;
-                out.emit(0x4034, 4, &[])?;
-            }
-            out.node(node, image, IDENTITY)?;
-            if clip.is_some() {
-                out.emit(0x4031, 0, &[])?;
+    // EMF+ has no ROP3 instruction. Preserve the rendered appearance of
+    // destination-dependent draws on export, without emitting a second stream.
+    if record.passes.iter().any(|p| !p.raster.is_empty()) {
+        let mut result = crate::ImageSurface::filled(w, h, record.color)?;
+        for pass in &record.passes {
+            let bitmap = if pass.source.is_some() {
+                let image = images.next().context("missing GDI texture")?;
+                let [width, height] = image.size();
+                Some(crate::ImageSurface {
+                    width,
+                    height,
+                    rgba: image.rgba().to_vec(),
+                })
+            } else {
+                None
+            };
+            let maps = bitmap
+                .as_ref()
+                .map(|b| BTreeMap::from([(0, b)]))
+                .unwrap_or_default();
+            result =
+                crate::vector_scene::draw_onto(&result, &pass.replay_nodes()?, &maps, &|| Ok(()))?;
+        }
+        let png = crate::encode_png_pixels(w, h, &result.rgba)?;
+        ensure!(png.len() <= MAX_BYTES, "GDI snapshot size");
+        let mut image = Bytes::default();
+        image.words([VERSION, 1, 0, 0, 0, 0, 1]);
+        image.0.extend(png);
+        image.pad();
+        out.object(5, 3, image)?;
+        out.emit(0x4023, 1, &[])?;
+        out.matrix(IDENTITY)?;
+        let mut args = Bytes::default();
+        args.words([u32::MAX, 2]);
+        for _ in 0..2 {
+            args.floats([0., 0., w as f32, h as f32]);
+        }
+        out.emit(0x401a, 3, &args.0)?;
+    } else {
+        for pass in &record.passes {
+            let image = if pass.source.is_some() {
+                Some(images.next().context("missing texture")?.as_ref())
+            } else {
+                None
+            };
+            for (index, node) in pass.nodes.iter().enumerate() {
+                if copy != pass.copies.contains(&index) {
+                    copy = !copy;
+                    out.emit(0x4023, u16::from(copy), &[])?;
+                }
+                let clip = pass.clips.get(&index);
+                if let Some(area) = clip {
+                    let mut data = Bytes::default();
+                    data.words([VERSION, area.children()]);
+                    data.region(area, IDENTITY)?;
+                    out.object(4, 4, data)?;
+                    out.matrix(IDENTITY)?;
+                    out.emit(0x4034, 4, &[])?;
+                }
+                out.node(node, image, IDENTITY)?;
+                if clip.is_some() {
+                    out.emit(0x4031, 0, &[])?;
+                }
             }
         }
     }

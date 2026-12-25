@@ -15,7 +15,7 @@ pub(super) enum Adjustment {
     Pattern(pattern::Pattern),
     GradientFill(fill::Gradient),
     Selective(bool, [[i16; 4]; 9]),
-    Gradient(Box<[[u8; 3]; 256]>),
+    Gradient(Box<[[u8; 3]; 256]>, bool),
     Monochrome([f32; 6], Option<[u8; 3]>),
     Vibrance(f32, f32),
     Mixer([[i16; 5]; 3]),
@@ -214,7 +214,7 @@ impl Adjustment {
             Self::Monochrome(weights, tint) => color::monochrome(rgb, *weights, *tint),
             Self::Vibrance(v, s) => color::vibrance(rgb, *v, *s),
             Self::Selective(abs, plates) => color::correct(rgb, *abs, plates),
-            Self::Gradient(table) => {
+            Self::Gradient(table, _) => {
                 let [r, g, b] = rgb.map(usize::from);
                 table[(77 * r + 151 * g + 28 * b) >> 8]
             }
@@ -505,7 +505,17 @@ impl Document {
                             weight = dissolve_weight(weight, px[3], t);
                         }
                         let rgb = [px[0], px[1], px[2]];
-                        let color = layer_blend::color(mode, rgb, op.apply(rgb));
+                        let adjusted = if let Adjustment::Gradient(table, true) = op {
+                            let [r, g, b] = rgb.map(f64::from);
+                            table[fill::dither(
+                                (77. * r + 151. * g + 28. * b) / 256.,
+                                col as u32,
+                                row as u32,
+                            )]
+                        } else {
+                            op.apply(rgb)
+                        };
+                        let color = layer_blend::color(mode, rgb, adjusted);
                         for (d, v) in px.iter_mut().zip(color) {
                             *d = ((u32::from(*d) * (255 - weight) + u32::from(v) * weight + 127)
                                 / 255) as u8;
@@ -540,7 +550,7 @@ fn dissolve_weight(alpha: u32, dst: u8, noise: u32) -> u32 {
     if noise <= mix { 255 } else { 0 }
 }
 // Natural cubic spline through the authored input/output pairs.
-fn curve_lut(points: &[(u16, u16)]) -> [u8; 256] {
+pub(super) fn curve_lut(points: &[(u16, u16)]) -> [u8; 256] {
     let n = points.len();
     let mut second = vec![0.; n];
     let mut rhs = vec![0.; n];

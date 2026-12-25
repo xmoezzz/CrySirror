@@ -148,14 +148,12 @@ fn bishop_invalid_config_is_rejected() {
         .contains("empty"),
         "an empty archive list is refused"
     );
-    assert!(
-        message(Config {
-            archives: vec![SCRIPT_PACK.to_owned()],
-            canvas: CANVAS,
-        })
-        .contains(BOOT_ARCHIVE),
-        "the boot volume must be listed"
-    );
+    Config {
+        archives: vec!["data/bgm.bsa".to_owned()],
+        canvas: CANVAS,
+    }
+    .validate()
+    .expect("programs without Lua list no boot volume");
     assert!(
         message(Config {
             archives: vec!["../embed.bsa".to_owned()],

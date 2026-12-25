@@ -125,29 +125,73 @@ fn image(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>) -> Result<Bit
         ensure!(data_type == 0, "unknown bitmap storage");
         let length = crate::rgba_len(w, h)?;
         ensure!(length <= MAX_BYTES, "raw EMF+ bitmap budget");
-        let bpp = match format & 255 {
-            8 => 3,
-            9..=11 => 4,
+        let id = format & 255;
+        let bits = match id {
+            1 => 1,
+            2 => 4,
+            3 => 8,
+            4..=7 => 16,
+            8 => 24,
+            9..=11 | 15 => 32,
+            12 => 48,
+            13 | 14 => 64,
             _ => bail!("unsupported EMF+ pixel format {format:#x}"),
         };
+        let mut palette = Vec::new();
+        if id <= 3 {
+            r.dword()?;
+            let count = r.count(1 << bits)?;
+            for _ in 0..count {
+                palette.push(r.color()?);
+            }
+        }
         let pitch = stride.unsigned_abs() as usize;
         ensure!(
-            pitch >= w as usize * bpp && pitch <= r.0.len() / h as usize,
+            pitch >= (w as usize * bits).div_ceil(8) && pitch <= r.0.len() / h as usize,
             "invalid EMF+ stride"
         );
         let mut rgba = Vec::with_capacity(length);
         for y in 0..h as usize {
-            let row = if stride < 0 { h as usize - 1 - y } else { y } * pitch;
-            for p in r.0[row..row + w as usize * bpp].chunks_exact(bpp) {
-                let a = if format & 255 >= 10 { p[3] } else { 255 };
-                let ch = |v: u8| {
-                    if format & 255 == 11 && a != 0 {
-                        ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
-                    } else {
-                        v
+            let offset = if stride < 0 { h as usize - 1 - y } else { y } * pitch;
+            let row = &r.0[offset..offset + pitch];
+            for x in 0..w as usize {
+                let px = &row[x * bits / 8..];
+                let mut c = match id {
+                    1..=3 => {
+                        let idx = (px[0] >> (8 - bits - (x * bits % 8))) & (255 >> (8 - bits));
+                        *palette.get(idx as usize).context("EMF+ palette index")?
                     }
+                    4 => [px[1], px[1], px[1], 255],
+                    5..=7 => {
+                        let v = u16::from_le_bytes([px[0], px[1]]);
+                        let scale =
+                            |v: u16, mask: u16| (((v & mask) * 255 + mask / 2) / mask) as u8;
+                        [
+                            scale(v >> if id == 6 { 11 } else { 10 }, 31),
+                            scale(v >> 5, if id == 6 { 63 } else { 31 }),
+                            scale(v, 31),
+                            if id == 7 && v & 0x8000 == 0 { 0 } else { 255 },
+                        ]
+                    }
+                    8..=11 => [px[2], px[1], px[0], if id >= 10 { px[3] } else { 255 }],
+                    12..=14 => [px[5], px[3], px[1], if id == 12 { 255 } else { px[7] }],
+                    15 => {
+                        let ink = |v: u8| ((255 - v as u16) * (255 - px[3] as u16) / 255) as u8;
+                        [ink(px[0]), ink(px[1]), ink(px[2]), 255]
+                    }
+                    _ => unreachable!(),
                 };
-                rgba.extend_from_slice(&[ch(p[2]), ch(p[1]), ch(p[0]), a]);
+                if matches!(id, 11 | 14) {
+                    let a = u32::from(c[3]);
+                    for ch in &mut c[..3] {
+                        *ch = if a == 0 {
+                            0
+                        } else {
+                            ((u32::from(*ch) * 255 + a / 2) / a).min(255) as u8
+                        };
+                    }
+                }
+                rgba.extend(c);
             }
         }
         (crate::encode_png_pixels(w, h, &rgba)?.into(), [w, h])
@@ -380,7 +424,7 @@ fn pen(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>, dpi: u32) -> Re
     for v in &mut dash {
         *v *= unit;
     }
-    let alignment = if field(512) { r.count(2)? } else { 0 };
+    let alignment = if field(512) { r.count(4)? } else { 0 };
     let compound = if field(1024) {
         let n = r.count(64)?;
         values(r, n)?
@@ -411,6 +455,11 @@ fn pen(r: &mut Input, depth: usize, layout: &MetafileLayout<'_>, dpi: u32) -> Re
             end_cap,
             inset: alignment == 1,
             outset: alignment == 2,
+            side: match alignment {
+                3 => -1,
+                4 => 1,
+                _ => 0,
+            },
             compound,
             min_device_width: if width == 0. { 1. } else { 0. },
         },

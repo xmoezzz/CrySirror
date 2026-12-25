@@ -280,7 +280,7 @@ fn tile_x(r: &Runtime) -> Option<(f32, bool)> {
     let frame = r.host.engine.layers.frame([1920, 1080]).ok()?;
     let p = frame.iter().find_map(|p| p.puppet.as_ref().filter(|f| f.parts.iter().any(|p| p.visible)))?;
     p.validate().unwrap();
-    let x = p.parts.iter().find(|p| p.visible)?.positions.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min);
+    let x = p.parts.iter().rev().find(|p| p.visible)?.positions.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min);
     Some((x, p.coverage_masks))
 }
 fn run_until(r: &mut Runtime, marker: &str) {
@@ -307,6 +307,8 @@ if(!basic.isExistMotion('rest')||basic.isExistMotion('absent'))throw new Excepti
 if(basic.getLayerNames()[0]!='tile'||basic.getLayerMotion('tile').type!=0)throw new Exception('layers');
 var edit=basic.getLayerSetter('tile');edit.setCoord(12,34);edit.angleDeg=90;
 if(edit.left!=12||edit.top!=34||Math.abs(edit.angleRad-Math.PI/2)>0.001)throw new Exception('layer edit');
+var pose=basic.getLayerGetter("tile");
+if(pose.left!=12||pose.top!=34)throw new Exception("pre-draw pose "+pose.left+","+pose.top);
 if(basic.getLayerGetterList()[0].label!='tile'||basic.getLayerGetter('absent')!==void)throw new Exception('getter');
 basic.motion='';if(basic.playing)throw new Exception('empty motion still playing');
 var p=new Motion.EmotePlayer(rm);
@@ -345,6 +347,24 @@ copy.progress(1000);
 check(!copy.getTimelinePlaying("handmade-overlay"),"restored fade stops");
 copy.playTimeline("handmade-motion");
 copy.playTimeline("handmade-overlay",3);
+copy.queing=true;
+check(copy.queuing,"queue alias");
+copy.setTimelineBlendRatio("handmade-overlay",0.25,15,0);
+copy.fadeOutTimeline("handmade-overlay",45,0);
+var queued=copy.serialize();
+copy.queuing=false;
+copy.unserialize(queued);
+check(copy.queing,"restore queue");
+copy.progress(100);
+check(copy.getTimelineBlendRatio("handmade-overlay")>0.55,"first queued fade");
+copy.progress(200);
+check(copy.getTimelineBlendRatio("handmade-overlay")<=0.25,"second queued fade");
+copy.queing=false;
+var badPhysics=copy.serialize();
+badPhysics.crysirrorPhysics="{}";
+var rejected=false;
+try{copy.unserialize(badPhysics);}catch(e){rejected=true;}
+check(rejected && copy.motion=="rest","reject invalid physics snapshot");
 copy.skipToSync();
 check(!copy.getTimelinePlaying("handmade-motion") && copy.getTimelinePlaying("handmade-overlay"),"sync seek");
 saved.motion="missing";
@@ -405,7 +425,259 @@ var timer=new Timer(step,'');timer.interval=1;timer.enabled=true;
         std::thread::yield_now();
     };
     assert!((x.0 - 120.).abs() < 1. && x.1, "variable-driven tile x and alpha masks {x:?}");
+    let frame = r.host.engine.layers.frame([1920, 1080]).unwrap();
+    let mesh = frame.iter().find_map(|p| p.puppet.as_ref().filter(|f| !f.parts.is_empty())).unwrap();
+    assert_eq!(mesh.parts.len(),9);
+    assert_eq!(mesh.parts[0].colors[0][..3],[0.;3]);
+    assert_eq!(mesh.parts[0].positions[0][0], mesh.parts[8].positions[0][0]+1.);
     run_until(&mut r, "physics-ok");
     let x = tile_x(&r).unwrap();
     assert!(x.0 < 120. && !x.1, "slid tile x and stencil masks {x:?}");
+}
+
+#[test]
+fn child_actions_observe_offset_and_stop_at_the_replacement_key() {
+    let model = PlainFixture::default().pack(json!({
+        "object":{"actor":{"motion":{
+            "root":{"lastTime":30,"layer":[{"type":3,"label":"inner","frameList":[
+                {"time":4,"type":3,"content":{"src":"motion/actor/sub","motion":{"timeOffset":1}}},
+                {"time":18,"type":3,"content":{}}
+            ]}]},
+            "sub":{"lastTime":8,"loopTime":2,"layer":[{"type":0,"label":"eye","frameList":[
+                {"time":3,"type":3,"content":{"action":"blink"}},
+                {"time":5,"type":3,"content":{"sync":1}}
+            ]}]}
+        }}},
+        "source":{"atlas":{"texture":{"pixel":0,"width":32,"height":32,"type":"BERGBA8"},"icon":{"tile":{"left":0,"top":0,"width":32,"height":32}}}}
+    }),[0;4096].to_vec());
+    let (_d, mut runtime) = fixture(
+        r#"
+        Plugins.link('motionplayer.dll');
+        var m=new Motion.ResourceManager();m.load('motion.mtn');
+        var p=new Motion.Player(m);p.play('root');
+        var result='';
+        p.onAction=function(a,l){result+=a+l;};
+        p.onSync=function(){result+='!';};
+        p.frameProgress(5);
+        if(result!='')throw 'early child event';
+        p.frameProgress(15);
+        if(result!='blinkeye!blinkeye!')throw 'child event window '+result;
+        Debug.message('child-actions-ok');
+    "#,
+        Some(&model),
+    );
+    run_until(&mut runtime, "child-actions-ok");
+}
+
+#[test]
+fn cross_model_join_reuses_pose_but_resolves_the_destination_atlas() {
+    use crysirror_puppet_eluna::motion::MotionModel;
+    let make = |hold: bool| {
+        let frames = if hold {
+            json!([{"time":0,"type":0}])
+        } else {
+            json!([{"time":0,"type":3,"content":{"coord":[15,0,0],"src":"atlas","icon":"tile","opa":255}}])
+        };
+        let bytes=PlainFixture::default().pack(json!({
+            "object":{"actor":{"motion":{"pose":{"lastTime":10,"layer":[{
+                "label":if hold {"other"}else{"first"},"type":0,"joinTarget":1,"frameList":frames
+            }]}}}},
+            "source":{"atlas":{"texture":{"pixel":0,"width":32,"height":32,"type":"BERGBA8"},"icon":{"tile":{"left":0,"top":0,"width":32,"height":32}}}}
+        }),[if hold {22}else{88};4096].to_vec());
+        MotionModel::from_vec(bytes).unwrap()
+    };
+    let (from, to) = (make(false), make(true));
+    let affine = [1., 0., 0., 1., 0., 0.];
+    let (_, scene) = from
+        .step(
+            "actor",
+            "pose",
+            0.,
+            &BTreeMap::new(),
+            affine,
+            [32., 32.],
+            1.,
+            None,
+        )
+        .unwrap();
+    let seed = scene.join_seed(to.psb());
+    assert!(seed.sprites.is_empty());
+    let (_, joined) = to
+        .step(
+            "actor",
+            "pose",
+            0.,
+            &BTreeMap::new(),
+            affine,
+            [32., 32.],
+            1.,
+            Some(&seed),
+        )
+        .unwrap();
+    assert_eq!(joined.layer_states[0].position[0], 15.);
+    assert_eq!(joined.layer_states[0].source_and_origin().0, "atlas");
+}
+
+#[test]
+fn cross_model_join_keeps_live_particles_until_destination_clip_expires() {
+    use crysirror_puppet_eluna::motion::MotionModel;
+    let make = |source: bool| {
+        let rate = if source { 60 } else { 0 };
+        let name = if source { "spark" } else { "ember" };
+        let bytes = PlainFixture::default().pack(json!({
+            "object":{
+                "actor":{"motion":{"pose":{"lastTime":60,"layer":[{
+                    "label":if source {"old"}else{"new"},"type":4,"joinTarget":1,
+                    "particleMaxNum":1,"particleMotionList":[["child",name]],
+                    "frameList":[{"time":0,"type":3,"content":{
+                        "coord":[0,0,0],"opa":255,"prt":{"fmin":rate,"fmax":rate}
+                    }}]
+                }]}}},
+                "child":{"motion":{(name):{"lastTime":4,"layer":[{
+                    "label":name,"type":0,"frameList":[{"time":0,"type":3,"content":{
+                        "src":"atlas","icon":"tile","opa":255
+                    }}]
+                }]}}}
+            },
+            "source":{"atlas":{"texture":{"pixel":0,"width":32,"height":32,"type":"BERGBA8"},"icon":{"tile":{"left":0,"top":0,"width":32,"height":32}}}}
+        }),vec![255;4096]);
+        MotionModel::from_vec(bytes).unwrap()
+    };
+    let (from, to) = (make(true), make(false));
+    let pose = |model: &MotionModel, tick, prev| {
+        model
+            .pose(
+                "actor",
+                "pose",
+                tick,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                prev,
+            )
+            .unwrap()
+    };
+    let initial = pose(&from, 0., None);
+    let live = pose(&from, 1., Some(&initial));
+    assert!(
+        live.layer_states
+            .iter()
+            .any(|l| l.path.contains("/@particle/"))
+    );
+    let seed = live.join_seed(to.psb());
+    // Seeking the new model must not advance the inherited child by 20 ticks.
+    let joined = pose(&to, 20., Some(&seed));
+    assert!(
+        joined
+            .layer_states
+            .iter()
+            .any(|l| l.path.contains("/@particle/") && l.path.ends_with("ember"))
+    );
+    let expired = pose(&to, 24., Some(&joined));
+    assert!(
+        !expired
+            .layer_states
+            .iter()
+            .any(|l| l.path.contains("/@particle/"))
+    );
+}
+
+#[test]
+fn motion_feedback_reuses_one_pose_and_accepts_buffered_blends() {
+    use crysirror_puppet::PartBlend;
+    use crysirror_puppet_eluna::motion::MotionModel;
+    let bytes=PlainFixture::default().pack(json!({
+        "object":{"actor":{"motion":{"pose":{"lastTime":60,"layer":[
+            {"type":0,"label":"tile","frameList":[{"time":0,"type":3,"content":{
+                "src":"atlas","icon":"tile","opa":255,"bm":274
+            }}]},
+            {"type":10,"label":"echo","screenBounds":{"left":-16,"top":-16,"right":16,"bottom":16},
+            "frameList":[{"time":0,"type":3,"content":{"opa":255,"feedback":{"timespan":1}}}]}
+        ]}}}},
+        "source":{"atlas":{"texture":{"pixel":0,"width":32,"height":32,"type":"BERGBA8"},"icon":{"tile":{"left":0,"top":0,"width":32,"height":32}}}}
+    }),vec![255;4096]);
+    let model = MotionModel::from_vec(bytes).unwrap();
+    let sample = |tick, previous| {
+        model
+            .step(
+                "actor",
+                "pose",
+                tick,
+                &BTreeMap::new(),
+                [1., 0., 0., 1., 16., 16.],
+                [32., 32.],
+                1.,
+                previous,
+            )
+            .unwrap()
+    };
+    let (frame, first) = sample(0., None);
+    assert_eq!(frame.parts.len(), 1);
+    assert_eq!(frame.parts[0].blend, PartBlend::Overlay);
+    let (frame, second) = sample(1., Some(&first));
+    frame.validate().unwrap();
+    assert_eq!(frame.parts.len(), 2);
+    assert!(
+        frame
+            .parts
+            .iter()
+            .any(|p| p.id.starts_with("feedback/") && !p.positions.is_empty())
+    );
+    let (frame, _) = sample(2., Some(&second));
+    assert_eq!(frame.parts.len(), 2);
+}
+
+#[test]
+fn child_event_keys_follow_parameter_crossings_and_reverse() {
+    use crysirror_puppet_eluna::motion::{MotionClock, MotionEvent, MotionModel};
+    let bytes=PlainFixture::default().pack(json!({
+        "object":{"actor":{"motion":{
+            "pose":{"lastTime":60,"layer":[{"type":3,"frameList":[
+                {"time":0,"type":3,"content":{"src":"motion/actor/sub"}},
+                {"time":20,"type":3,"content":{}}
+            ]}]},
+            "sub":{"lastTime":10,"parameterize":{"id":"eye","rangeBegin":0,"rangeEnd":100,"division":10},
+                "layer":[{"type":0,"label":"lid","frameList":[
+                    {"time":2,"type":3,"content":{"action":"first"}},
+                    {"time":6,"type":3,"content":{"sync":1}}
+                ]}]}
+        }}},
+        "source":{"atlas":{"texture":{"pixel":0,"width":32,"height":32,"type":"BERGBA8"},"icon":{"tile":{"left":0,"top":0,"width":32,"height":32}}}}
+    }),vec![255;4096]);
+    let model = MotionModel::from_vec(bytes).unwrap();
+    let mut clock = MotionClock::new(model.timing("actor", "pose").unwrap());
+    let values = |v| BTreeMap::from([("eye".to_owned(), v)]);
+    let mut advance = |a, b| {
+        model
+            .advance_sampled("actor", "pose", &mut clock, 100., &values(a), &values(b))
+            .unwrap()
+            .1
+    };
+    assert!(advance(0., 0.).is_empty());
+    let action = MotionEvent::Action {
+        action: "first".into(),
+        layer: "lid".into(),
+    };
+    assert_eq!(advance(0., 80.), [action.clone(), MotionEvent::Sync]);
+    assert_eq!(advance(80., 0.), [MotionEvent::Sync, action]);
+    assert!(advance(0., 30.).is_empty());
+}
+
+#[test]
+fn motion_texture_payloads_are_bounded_by_declared_size() {
+    use crysirror_puppet_eluna::motion::decode_pixels;
+    let rgba = [1, 2, 3, 255];
+    let png = crysirror_image::encode_png_pixels(1, 1, &rgba).unwrap();
+    assert_eq!(decode_pixels(&png, None, 1, 1, Some("PNG")).unwrap(), rgba);
+    assert!(decode_pixels(&png, None, 1, 2, Some("PNG")).is_err());
+    for (name, data) in [
+        ("lz4", vec![0x40, 1, 2, 3, 255]),
+        ("deflate", vec![1, 4, 0, 251, 255, 1, 2, 3, 255]),
+        (
+            "zlib",
+            vec![120, 1, 1, 4, 0, 251, 255, 1, 2, 3, 255, 1, 19, 1, 6],
+        ),
+    ] {
+        assert_eq!(decode_pixels(&data, None, 1, 1, Some(name)).unwrap(), rgba);
+        assert!(decode_pixels(&data, None, 1, 2, Some(name)).is_err());
+    }
 }

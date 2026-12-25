@@ -423,7 +423,15 @@ pub(super) fn install(rt: &mut Rt, c: ObjectHandle) {
             let p = player(rt, h)?;
             let r = p.resource.clone();
             let tick = p.clock.tick;
-            let scene = p.step.as_ref().map(|(_, s)| s.clone());
+            let mut scene = p.step.as_ref().map(|(_, s)| s.clone());
+            if matches!(op, "getLayerGetter" | "getLayerGetterList" | "getLayerSetter")
+                && scene.as_ref().is_none_or(|s| s.base_object.is_empty())
+                && let Some(resource) = &r
+            {
+                let pose = resource.model.pose(&p.object, &p.animation, tick,
+                    &p.sample_variables(), &p.edits, scene.as_deref()).map_err(err)?;
+                scene = Some(Arc::new(pose));
+            }
             let mut layers = vec![];
             if let Some(res) = &r
                 && let Some(v) = clip(res, &p.object, &p.animation)

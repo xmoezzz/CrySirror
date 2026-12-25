@@ -11,6 +11,7 @@ use tiny_skia::{
 mod filters;
 mod paint;
 pub use paint::painted_bounds;
+pub(crate) use paint::stroke_outlines;
 const IDENTITY: [f32; 6] = [1., 0., 0., 1., 0., 0.];
 fn transform(m: [f32; 6]) -> Transform {
     Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5])
@@ -151,8 +152,20 @@ fn blend_mode(mode: VectorBlend) -> BlendMode {
         VectorBlend::Erase => BlendMode::DestinationOut,
         VectorBlend::Overlay => BlendMode::Overlay,
         VectorBlend::HardLight => BlendMode::HardLight,
-        VectorBlend::Subtract | VectorBlend::Invert => unreachable!("custom vector blending"),
+        VectorBlend::Subtract | VectorBlend::Invert | VectorBlend::RasterOp { .. } => unreachable!("custom vector blending"),
     }
+}
+// ROP3 truth table index = (pattern << 2) | (source << 1) | destination.
+fn raster_channel(table: u8, pattern: u8, source: u8, dest: u8) -> u8 {
+    let mut value = 0;
+    for i in 0..8 {
+        if table & (1 << i) != 0 {
+            value |= (if i & 4 == 0 { !pattern } else { pattern })
+                & (if i & 2 == 0 { !source } else { source })
+                & (if i & 1 == 0 { !dest } else { dest });
+        }
+    }
+    value
 }
 fn composite(
     destination: &mut Pixmap,
@@ -161,7 +174,7 @@ fn composite(
     blend: VectorBlend,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
-    if !matches!(blend, VectorBlend::Subtract | VectorBlend::Invert) {
+    if !matches!(blend, VectorBlend::Subtract | VectorBlend::Invert | VectorBlend::RasterOp { .. }) {
         destination.draw_pixmap(
             0,
             0,
@@ -191,6 +204,11 @@ fn composite(
                 let dp = f32::from(d[c]) / 255.;
                 let cs = if sa > 0. { sp / sa } else { 0. };
                 let cd = if da > 0. { dp / da } else { 0. };
+                if let VectorBlend::RasterOp { table, pattern } = blend {
+                    let value = raster_channel(table, pattern[c], (cs*255.).round() as u8, (cd*255.).round() as u8);
+                    d[c] = ((1.-sa)*f32::from(d[c]) + sa*f32::from(value)).round() as u8;
+                    continue;
+                }
                 let mixed = match blend {
                     VectorBlend::Subtract => (cd - cs).max(0.),
                     VectorBlend::Invert => 1. - cd,
@@ -430,7 +448,7 @@ mod gdi_tests {
             dash_offset: 0.,
             start_cap: None,
             end_cap: None,
-            inset: false, outset: false, compound: vec![],
+            inset: false, outset: false, side: 0, compound: vec![],
             min_device_width: 0.,
         }
     }
@@ -474,6 +492,36 @@ mod gdi_tests {
         let rect = g::gdi_rectangle([10., 5., 20., 10.]);
         let out = draw_onto(&base, &[path(rect, None, Some(stroke))], &BTreeMap::new(), &|| Ok(())).unwrap();
         assert_eq!([5, 6, 9, 10].map(|x| at(&out, x, 10)[3]), [0, 255, 255, 0]);
+    }
+
+    #[test]
+    fn directed_pens_swap_sides_on_reversed_lines_and_closed_paths() {
+        let base = ImageSurface::filled(32, 32, [0; 4]).unwrap();
+        for side in [-1, 1] {
+            let mut stroke = pen(3.);
+            stroke.side = side;
+            for reversed in [false, true] {
+                let mut points = [[4., 6.], [28., 6.]];
+                let mut corners = [[8., 14.], [24., 14.], [24., 26.], [8., 26.]];
+                if reversed {
+                    points.reverse();
+                    corners.reverse();
+                }
+                let out = draw_onto(
+                    &base,
+                    &[
+                        path(g::gdi_lines(&points), None, Some(stroke.clone())),
+                        path(g::gdi_polygon(&corners), None, Some(stroke.clone())),
+                    ],
+                    &BTreeMap::new(),
+                    &|| Ok(()),
+                ).unwrap();
+                let expected = if (side < 0) != reversed { [255, 0] } else { [0, 255] };
+                for pair in [[4, 7], [3, 8], [12, 15]] {
+                    assert_eq!(pair.map(|y| at(&out, 12, y)[3]), expected);
+                }
+            }
+        }
     }
 
     #[test]

@@ -528,7 +528,7 @@ impl SceneTarget {
             start_cap: None,
             end_cap: None,
             inset: false,
-            outset: false,
+            outset: false, side: 0,
             compound: Vec::new(),
             min_device_width: 0.,
         });

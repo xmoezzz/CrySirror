@@ -178,3 +178,18 @@ pub(super) fn install(rt: &mut Rt, c: ObjectHandle) {
         draw_sample(rt, h, &a, Some(affine))
     });
 }
+
+// The pinned player stores a string without defining a colour grammar.
+// Keep unknown script tokens intact. Recognize edge, a pixel width or #RRGGBB.
+pub(super) fn outline(text: &str) -> Option<(f32, [u8; 3])> {
+    let s = text.trim();
+    if s.eq_ignore_ascii_case("edge") || s.eq_ignore_ascii_case("true") {
+        return Some((1., [0; 3]));
+    }
+    if let Some(hex) = s.strip_prefix('#').filter(|s| s.len() == 6) {
+        let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        return Some((1., [r, g, b]));
+    }
+    let width = s.parse::<f32>().ok()?;
+    (width.is_finite() && width > 0.).then_some((width.min(16.), [0; 3]))
+}

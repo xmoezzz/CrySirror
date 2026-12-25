@@ -63,6 +63,7 @@ fn stroke(p: GpPen) -> VectorStroke {
         end_cap: None,
         inset: p.alignment == 1,
         outset: p.alignment == 2,
+        side: match p.alignment { 3 => -1, 4 => 1, _ => 0 },
         compound: vec![],
         min_device_width: 0.,
     }
@@ -192,8 +193,8 @@ pub(crate) fn install(rt: &mut Rt) {
         methods(rt, h, &[
             ("setAlignment", |rt, t, a| pen_edit(rt, t, &a, "Pen.setAlignment", |p, v, _| {
                 p.alignment = match v.to_integer()? {
-                    n @ 0..=2 => n as u8,
-                    _ => return Err(crate::natives::unsupported("directed pen alignment", "left/right of path")),
+                    n @ 0..=4 => n as u8,
+                    _ => return Err(crate::natives::unsupported("pen alignment", "GDI+ values 0 through 4")),
                 };
                 Ok(())
             })),

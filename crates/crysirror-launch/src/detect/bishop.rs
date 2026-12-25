@@ -1,11 +1,11 @@
 //! Bishop/BSXX install layout: `bsxx.ini`, the `data/*.bsa` volumes and a
-//! `BSXScript 3.3` scenario pack.
+//! `BSXScript` scenario pack.
 //!
 //! The gates are the ones `docs/native-api/bishop.md` records, and none of them
 //! is the executable: the engine image is packed (`bishop-packed`), so a name or
 //! a digest would be a guess. `bsxx.ini` is the title file every install keeps
 //! beside the engine, `data/embed.bsa` is the one-entry boot volume that must
-//! open as `bishop/bsa` and carry `boot.lua`, and `data/bsxx.dat` must begin
+//! open as `bishop/bsa` and carry `boot.lua` when it is present, and `data/bsxx.dat` must begin
 //! with the container header. Nothing is executed: the boot volume's index is
 //! read through the shared format registry, and the pack is read for its 16-byte
 //! prefix only.
@@ -70,30 +70,30 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         "Bishop archive probe budget"
     );
 
-    // The boot volume has to be a real `BSArc` index with the boot script in it;
-    // a `data/` folder of same-named files is not this engine.
-    let Some(boot) = find(&data_names, "embed.bsa") else {
-        return Ok(None);
-    };
     let root = dir.canonicalize()?;
-    let boot_path = data.join(boot).canonicalize()?;
-    ensure!(
-        boot_path.starts_with(&root),
-        "Bishop boot volume escapes the game root"
-    );
-    let cancel = Cancellation::default();
-    let source: Arc<dyn AssetReader> = Arc::new(Reader(Mutex::new(
-        crate::source_path::SourceFile::open(boot_path)?,
-    )));
-    let Some(probe) = crysirror_bishop::bootstrap::probe_archive(ClientId(1), source, &cancel)?
-    else {
-        return Ok(None);
-    };
-    ensure!(
-        probe.has_boot_lua,
-        "Bishop boot volume `data/{boot}` carries {} entries and no boot.lua",
-        probe.entries
-    );
+    // The boot volume, when there is one, has to be a real `BSArc` index with
+    // the boot script in it. Programs from 2014 to 2020 have no Lua and ship
+    // none; the scenario container below identifies those installs.
+    if let Some(boot) = find(&data_names, "embed.bsa") {
+        let boot_path = data.join(boot).canonicalize()?;
+        ensure!(
+            boot_path.starts_with(&root),
+            "Bishop boot volume escapes the game root"
+        );
+        let cancel = Cancellation::default();
+        let source: Arc<dyn AssetReader> = Arc::new(Reader(Mutex::new(
+            crate::source_path::SourceFile::open(boot_path)?,
+        )));
+        let Some(probe) = crysirror_bishop::bootstrap::probe_archive(ClientId(1), source, &cancel)?
+        else {
+            return Ok(None);
+        };
+        ensure!(
+            probe.has_boot_lua,
+            "Bishop boot volume `data/{boot}` carries {} entries and no boot.lua",
+            probe.entries
+        );
+    }
 
     // `data/bsxx.dat` is the scenario container; its header is the container
     // profile, and any other version is a different engine build.
@@ -111,7 +111,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         .read_to_end(&mut prefix)?;
     ensure!(
         crysirror_bishop::bootstrap::has_script_signature(&prefix),
-        "Bishop scenario container `data/{pack}` is not BSXScript 3.3"
+        "Bishop scenario container `data/{pack}` is not BSXScript 3.1 to 3.3"
     );
 
     // The machine reads the boot volume and the scenario pack; the remaining

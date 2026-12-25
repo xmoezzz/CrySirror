@@ -40,7 +40,9 @@
 //! convention other adapters use ([`crate::audio::AudioRole::channel`]).
 //!
 //! The opcodes that reach these channels are `0x2C`/`0x2D` (BGM play/stop),
-//! `0x2E`/`0x2F` (SE play/stop) and `0x30`/`0x31` (voice play/stop); the
+//! `0x2E`/`0x2F` (looping SE start/stop) and `0x30`/`0x31` (looping voice
+//! start/stop); the one-shot effect is `0x32`, and message voices start from
+//! `0x1D`. The
 //! per-opcode argument evidence and the declared parts of the mapping live in
 //! [`crate::vm`] ("Compact command mapping"). `audio` records what
 //! stays declared.
@@ -91,13 +93,6 @@ impl AudioRole {
             Self::Se => SE_CHANNEL,
             Self::Voice => VOICE_CHANNEL,
         }
-    }
-
-    /// Whether a `PlayAudio` of this family loops. Only the BGM family loops;
-    /// the native `0x2C` handler carries a constant loop flag of 1 and the SE
-    /// and voice handlers carry none.
-    pub fn looping(self) -> bool {
-        matches!(self, Self::Bgm)
     }
 
     /// Diagnostic label used by the miss/error text.
@@ -297,13 +292,13 @@ impl AudioCatalog {
     }
 
     /// Resolves one name and builds its `PlayAudio` command at full gain.
-    pub fn play_command(&mut self, role: AudioRole, name: &str) -> Result<Command> {
+    pub fn play_command(&mut self, role: AudioRole, name: &str, looping: bool) -> Result<Command> {
         let asset = self.resolve(role, name)?;
         Ok(Command::PlayAudio {
             channel: role.channel(),
             voice: AudioVoice {
                 asset,
-                looping: role.looping(),
+                looping,
                 gain_milli: FULL_GAIN,
             },
         })

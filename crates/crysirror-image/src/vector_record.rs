@@ -56,9 +56,41 @@ const CHUNK: &[u8; 4] = b"cvRC";
 #[derive(Clone)]
 struct Pass {
     copies: BTreeSet<usize>,
+    raster: BTreeMap<usize, crysirror_core::vector_scene::VectorBlend>,
     clips: BTreeMap<usize, emf::Region>,
     nodes: Vec<VectorNode>,
     source: Option<ImageInput>,
+}
+impl Pass {
+    fn replay_nodes(&self) -> Result<Vec<VectorNode>> {
+        let mut nodes = Vec::with_capacity(self.nodes.len() + self.copies.len());
+        for (index, node) in self.nodes.iter().enumerate() {
+            let clip = self.clips.get(&index);
+            if self.copies.contains(&index) {
+                emf::source_copy(node, clip, &mut nodes)?;
+            } else {
+                let node = match clip {
+                    Some(region) => region.apply(node.clone())?,
+                    None => node.clone(),
+                };
+                nodes.push(if let Some(&blend) = self.raster.get(&index) {
+                    VectorNode::Group {
+                        nodes: vec![node],
+                        blend,
+                        transform: IDENTITY,
+                        opacity: 1.,
+                        color_transform: None,
+                        filters: vec![],
+                        clip: None,
+                        mask: None,
+                    }
+                } else {
+                    node
+                });
+            }
+        }
+        Ok(nodes)
+    }
 }
 #[derive(Clone, Default)]
 pub struct Recording {
@@ -138,6 +170,7 @@ impl Recording {
             );
             self.passes.push(Pass {
                 copies: BTreeSet::new(),
+                raster: BTreeMap::new(),
                 clips: BTreeMap::new(),
                 nodes,
                 source: source.map(|(i, _)| i),
@@ -154,18 +187,7 @@ impl Recording {
             color: self.color,
         };
         for pass in &self.passes {
-            let mut nodes = Vec::with_capacity(pass.nodes.len() + pass.copies.len());
-            for (index, node) in pass.nodes.iter().enumerate() {
-                let clip = pass.clips.get(&index);
-                if pass.copies.contains(&index) {
-                    emf::source_copy(node, clip, &mut nodes)?;
-                } else {
-                    nodes.push(match clip {
-                        Some(region) => region.apply(node.clone())?,
-                        None => node.clone(),
-                    });
-                }
-            }
+            let mut nodes = pass.replay_nodes()?;
             remap(&mut nodes, view)?;
             let effect = if let Some(texture) = &pass.source {
                 result = ImageInput::Raster {
@@ -191,11 +213,12 @@ impl Recording {
             png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() >= 45,
             "expected PNG preview"
         );
-        if self
-            .passes
-            .iter()
-            .any(|p| p.source.is_some() || !p.clips.is_empty() || !p.copies.is_empty())
-        {
+        if self.passes.iter().any(|p| {
+            p.source.is_some()
+                || !p.raster.is_empty()
+                || !p.clips.is_empty()
+                || !p.copies.is_empty()
+        }) {
             return Ok(png);
         }
         let nodes = self.passes.first().map_or(&[][..], |p| p.nodes.as_slice());

@@ -273,9 +273,9 @@ pub(crate) fn coverage(
     }
     let Some(s) = stroke else { return Ok(None) };
     let closed = all_closed(&path);
-    if !s.compound.is_empty() || (closed && (s.inset || s.outset)) {
+    if s.side != 0 || !s.compound.is_empty() || (closed && (s.inset || s.outset)) {
         let bands = if s.compound.is_empty() { &[0., 1.][..] } else { &s.compound[..] };
-        let origin = if !closed { 0.5 } else if s.inset { 0. } else if s.outset { 1. } else { 0.5 };
+        let origin = if s.side < 0 { 1. } else if s.side > 0 { 0. } else if !closed { 0.5 } else if s.inset { 0. } else if s.outset { 1. } else { 0.5 };
         let symmetric = origin == 0.5 && bands.iter().zip(bands.iter().rev())
             .all(|(a, b)| (a + b - 1.).abs() < 1e-6);
         // Subtract nested stroked outlines, then select the side of the path.
@@ -286,12 +286,13 @@ pub(crate) fn coverage(
         let mut outline = s.clone();
         outline.inset = false;
         outline.outset = false;
+        outline.side = 0;
         outline.compound.clear();
         let width = if s.width > 0. { s.width } else {
             1. / tiny_skia::PathStroker::compute_resolution_scale(&t)
         };
         if !symmetric {
-            if closed {
+            if closed && s.side == 0 {
                 side.fill_path(&path, FillRule::Winding, anti_alias, t);
             } else {
                 compound::side_mask(&mut side, &path, s, width, t, anti_alias)?;
@@ -344,7 +345,14 @@ pub fn painted_bounds(
     let paths = match stroke {
         None => vec![path],
         Some(s) if s.inset && all_closed(&path) => vec![path],
-        Some(s) if s.outset && all_closed(&path) => {
+        Some(s) if s.side != 0 && matches!(commands, [PathCommand::Move { .. }, PathCommand::Line { .. }]) => {
+            let Some(line) = open_subpaths(&path).pop() else { return Ok(None) };
+            let offset = f32::from(s.side) * s.width * 0.5;
+            let normal = Transform::from_translate(-line.end_dir.y * offset, line.end_dir.x * offset);
+            let shifted = path.transform(normal).context("directed stroke bounds")?;
+            stroke_outlines(&shifted, s, t)?
+        }
+        Some(s) if s.side != 0 || (s.outset && all_closed(&path)) => {
             let mut outer = s.clone();
             outer.width *= 2.;
             stroke_outlines(&path, &outer, t)?

@@ -686,7 +686,7 @@ fn bishop_machine_reboot_reaches_same_boot_state() {
     assert_eq!(ended, VmYield::Halted);
 }
 
-/// Only `bishop-bsx-3.3` opens; every other container fails by name, both at the
+/// Only the supported profiles open; every other container fails by name, both at the
 /// container entry point and through a machine boot.
 #[test]
 fn bishop_unsupported_bsx_profile_fails() {
@@ -694,11 +694,15 @@ fn bishop_unsupported_bsx_profile_fails() {
         .expect("the supported profile opens");
     assert_eq!(pack.profile, PROFILE);
     assert_eq!(pack.chunk(CODE_CHUNK), Some(&[][..]));
+    for (version, id) in [(b"3.1", "bishop-bsx-3.1"), (b"3.2", "bishop-bsx-3.2")] {
+        let pack = open_script_pack(&build_program(version, &[], &[])).expect("an older profile");
+        assert_eq!(pack.profile, id);
+    }
 
-    let error = open_script_pack(&build_program(b"3.2", &[], &[]))
+    let error = open_script_pack(&build_program(b"3.0", &[], &[]))
         .expect_err("an unclassified BSXScript version is refused");
     let text = error_text(&error);
-    assert!(text.contains("unsupported BSXScript profile 3.2"), "{text}");
+    assert!(text.contains("unsupported BSXScript profile 3.0"), "{text}");
 
     let error = open_script_pack(b"BSA-not-a-script-pack")
         .expect_err("a foreign container is refused");
@@ -707,14 +711,34 @@ fn bishop_unsupported_bsx_profile_fails() {
         "{error:#}"
     );
 
-    let (mut machine, mut host) = machine_with_pack(BOOT, build_program(b"3.2", &[], &[]));
+    let (mut machine, mut host) = machine_with_pack(BOOT, build_program(b"3.0", &[], &[]));
     let text = error_text(
         &machine
             .step(&mut host, InputFrame::default(), 4_096)
-            .expect_err("the machine refuses a 3.2 pack"),
+            .expect_err("the machine refuses a 3.0 pack"),
     );
-    assert!(text.contains("unsupported BSXScript profile 3.2"), "{text}");
+    assert!(text.contains("unsupported BSXScript profile 3.0"), "{text}");
     assert!(text.contains(SCRIPT_PACK), "{text}");
+}
+
+/// An install without `embed.bsa` (the 2014 to 2020 programs have no Lua) boots
+/// straight into its container.
+#[test]
+fn bishop_boots_without_a_lua_boot_volume() {
+    let pack = build_program(b"3.1", &marker(0), &[("boot", 0)]);
+    let mut host = FixtureHost::new(&[(SCRIPT_PACK, pack)]);
+    let mut config = config();
+    config.archives = vec!["data/define.bsa".to_owned()];
+    let mut machine = Machine::new(CLIENT, config).expect("the config needs no boot volume");
+    machine
+        .step(&mut host, InputFrame::default(), 4_096)
+        .expect("the container opens without boot.lua");
+    assert!(machine.boot_chain().is_empty());
+    let ended = machine
+        .step(&mut host, InputFrame::default(), 4_096)
+        .expect("the program runs");
+    assert_eq!(ended, VmYield::Halted);
+    assert_eq!(machine.current_label(), Some(0));
 }
 
 // ---- record machine fixtures (design §02.10.5) -----------------------------
@@ -3531,8 +3555,8 @@ fn retail_boot_body() -> Vec<u8> {
 }
 
 /// Anchor: the retail boot body executes its five commands under the declared
-/// mapping — `0x1E` starts the named object's mounted timeline, `0x27`/`0x35`
-/// wait on its frame clock — then falls through `boot_end` into the `title`
+/// mapping — `0x1E` starts the named object's mounted timeline, `0x27` commits
+/// and goes on, `0x35` waits — then falls through `boot_end` into the `title`
 /// body and stops at the `0x37` named form:
 /// `bishop_bsx_boot_reaches=title:0xf47:0x37`.
 #[test]
@@ -3578,14 +3602,15 @@ fn bishop_bsx_boot_reaches_title() {
     host.now = NOW + 16;
 
     // Tick 1: marker, mov, guard, the two argument movs and 0x1e at 0xdcc
-    // start the black playback; 0x27 at 0xdf1 yields its 5-frame wait.
+    // start the black playback; 0x27(1, 5) at 0xdf1 starts a half-second
+    // transition and ends the tick without holding the script.
     assert_eq!(
         machine
             .step(&mut host, InputFrame::default(), 4_096)
             .expect("the first command block runs"),
-        VmYield::WaitUntil(NOW + 16 + 5 * 33)
+        VmYield::WaitUntil(host.now + 16)
     );
-    assert_eq!(machine.pc(), 0xdf2, "the wait is consumed once (pc past it)");
+    assert_eq!(machine.pc(), 0xdf2, "the commit is consumed once (pc past it)");
     assert_eq!(machine.current_label(), Some(0), "the guard stays in boot");
     assert_eq!(machine.script_engine(), Some(ScriptValue::Integer(-1)));
     let playback = machine.eyecatch().expect("0x1e started the black track");
@@ -3594,64 +3619,69 @@ fn bishop_bsx_boot_reaches_title() {
     assert_eq!(playback.frame(), 0);
     assert_eq!(playback.opacity(), Some(0));
     assert_eq!(playback.pos(), Some((512, 384)));
-    let wait = machine.last_wait().expect("0x27 recorded its wait");
-    assert_eq!((wait.op, wait.mode, wait.frames), (0x27, 1, 5));
-    assert_eq!(wait.until_ms, NOW + 16 + 5 * 33);
+    let commit = machine.last_timed().expect("0x27 recorded its transition");
+    assert_eq!((commit.op, commit.mode, commit.tenths), (0x27, 1, 5));
+    assert_eq!(commit.until_ms, host.now + 500);
 
-    // Tick 2 (deadline reached): the black playback is on frame 5, then
-    // 0x1e(warning, 1) replaces it and 0x27(26, 20) waits 20 frames.
-    host.now = NOW + 16 + 5 * 33;
+    // Tick 2, one frame later: 0x1e(warning, 1) replaces the playback and
+    // 0x27(26, 20) starts a two-second transition.
+    host.now += 16;
     assert_eq!(
         machine
             .step(&mut host, InputFrame::default(), 4_096)
-            .expect("the second wait yields"),
-        VmYield::WaitUntil(NOW + 16 + 5 * 33 + 20 * 33)
+            .expect("the second commit yields"),
+        VmYield::WaitUntil(host.now + 16)
     );
     assert_eq!(machine.pc(), 0xe3c);
     let playback = machine.eyecatch().expect("0x1e started the warning track");
     assert_eq!((playback.object(), playback.mode()), ("warning", 1));
-    assert_eq!(playback.frame(), 0);
+    let commit = machine.last_timed().expect("0x27 recorded its transition");
+    assert_eq!(commit.until_ms, host.now + 2_000);
 
-    // Tick 3: 0x35(0, 150) waits exactly the black timeline's 150 frames.
-    host.now += 20 * 33;
+    // Tick 3: 0x35(0, 150) holds the script for 15 seconds, polled per frame.
+    host.now += 16;
+    let start = host.now;
     assert_eq!(
         machine
             .step(&mut host, InputFrame::default(), 4_096)
             .expect("the 0x35 wait yields"),
-        VmYield::WaitUntil(NOW + 16 + 5 * 33 + 20 * 33 + 150 * 33)
+        VmYield::WaitUntil(start + 16)
     );
     assert_eq!(machine.pc(), 0xe61);
-    let playback = machine.eyecatch().expect("the warning track still plays");
-    assert_eq!(playback.frame(), 20, "the tick advanced it 20 frames");
-    let wait = machine.last_wait().expect("0x35 recorded its wait");
-    assert_eq!((wait.op, wait.mode, wait.frames), (0x35, 0, 150));
-
-    // Tick 4: the wait completed; 0x1e(black, 1) restarts black and
-    // 0x27(1, 10) waits 10 frames.
-    host.now += 150 * 33;
+    let wait = machine.last_timed().expect("0x35 recorded its wait");
+    assert_eq!((wait.op, wait.mode, wait.tenths), (0x35, 0, 150));
+    assert_eq!(wait.until_ms, start + 15_000);
+    host.now = start + 14_999;
     assert_eq!(
         machine
             .step(&mut host, InputFrame::default(), 4_096)
-            .expect("the black restart and its wait"),
-        VmYield::WaitUntil(host.now + 10 * 33)
+            .expect("the wait still holds"),
+        VmYield::WaitUntil(start + 15_000)
     );
+    assert_eq!(machine.pc(), 0xe61, "the script stays held");
+
+    // Tick 4: the wait completed; 0x1e(black, 1) restarts black and
+    // 0x27(1, 10) commits.
+    host.now = start + 15_000;
+    machine
+        .step(&mut host, InputFrame::default(), 4_096)
+        .expect("the black restart and its commit");
     assert_eq!(machine.pc(), 0xeab);
     let playback = machine.eyecatch().expect("black restarted");
     assert_eq!((playback.object(), playback.frame()), ("black", 0));
 
     // Tick 5: boot_end's 0x1e(black, 1) restarts black again and 0x27(0, 0)
-    // yields a zero-frame wait (the deadline is the current tick).
-    host.now += 10 * 33;
-    assert_eq!(
-        machine
-            .step(&mut host, InputFrame::default(), 4_096)
-            .expect("the boot_end wait yields"),
-        VmYield::WaitUntil(host.now)
-    );
+    // is a cut.
+    host.now += 16;
+    machine
+        .step(&mut host, InputFrame::default(), 4_096)
+        .expect("the boot_end commit yields");
     assert_eq!(machine.pc(), 0xefa);
     assert_eq!(machine.current_label(), Some(1), "boot_end executed");
-    let wait = machine.last_wait().expect("the boot_end wait");
-    assert_eq!((wait.op, wait.mode, wait.frames), (0x27, 0, 0));
+    let commit = machine.last_timed().expect("the boot_end commit");
+    assert_eq!((commit.op, commit.mode, commit.tenths), (0x27, 0, 0));
+    assert_eq!(commit.until_ms, host.now);
+    host.now += 16;
 
     // Tick 6 (refrozen by 02.10g, design §02.10.8.1): the title body's four
     // movs execute and the entry-body `0x37` hands off — the machine suspends
@@ -3696,6 +3726,53 @@ fn bishop_bsx_boot_reaches_title() {
         machine.program().unwrap().code()[machine.pc()]
     );
     assert_eq!(reached, "bishop_bsx_boot_reaches=title:0xf47:0x37");
+}
+
+/// `0x35` ends on a click, waits for the running transition in mode 2, and is
+/// refused for the modes that need engine state the machine does not model.
+#[test]
+fn bishop_bsx_wait_modes() {
+    let timed = |code: &mut Vec<u8>, op: u8, first: u32, tenths: u32| {
+        code.extend(mov18(4, 1, 0, first));
+        code.extend(mov18(4, 2, 0, tenths));
+        code.push(op);
+    };
+    let mut code = marker(0);
+    timed(&mut code, 0x35, 1, 50);
+    let clicked = code.len();
+    timed(&mut code, 0x27, 1, 5);
+    timed(&mut code, 0x35, 2, 1);
+    timed(&mut code, 0x35, 3, 0);
+    let refused = code.len() - 1;
+    let pack = build_program(b"3.3", &code, &[("boot", 0)]);
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    let step = |machine: &mut Machine, host: &mut FixtureHost, buttons_pressed| {
+        machine.step(
+            host,
+            InputFrame {
+                buttons_pressed,
+                ..Default::default()
+            },
+            4_096,
+        )
+    };
+    step(&mut machine, &mut host, 0).expect("boot opens the program");
+    step(&mut machine, &mut host, 0).expect("the timed wait starts");
+    host.now += 16;
+    step(&mut machine, &mut host, 0).expect("the timed wait holds");
+    assert_eq!(machine.pc(), clicked);
+    // A click ends it; the commit after it starts a 500 ms transition.
+    step(&mut machine, &mut host, buttons::MOUSE_LEFT).expect("the click ends the wait");
+    let end = host.now + 500;
+    assert_eq!(machine.last_timed().map(|timed| timed.until_ms), Some(end));
+    host.now += 16;
+    step(&mut machine, &mut host, 0).expect("mode 2 waits for the transition");
+    let wait = machine.last_timed().expect("the wait is recorded");
+    assert_eq!((wait.op, wait.mode, wait.until_ms), (0x35, 2, end));
+    host.now = end;
+    let text = error_text(&step(&mut machine, &mut host, 0).expect_err("mode 3 is refused"));
+    assert!(text.contains("0x35 wait mode 3"), "{text}");
+    assert_eq!(machine.pc(), refused);
 }
 
 /// The declared mapping's negative edges: the playback samples the track on
@@ -7412,6 +7489,84 @@ fn bishop_game_execution_select_menu_branches() {
     assert_eq!(machine.script_variable(2), Some(ScriptValue::Integer(20)));
 }
 
+/// The other two `0x33` forms: argument 1 = -1 takes the value from argument 2,
+/// and 0 or more makes the second operand a label the pick jumps to without
+/// writing a variable.
+#[test]
+fn bishop_select_option_modes_follow_the_engine() {
+    let mut code = marker(0);
+    code.extend(mov18(4, 1, 0, u32::MAX));
+    code.extend(mov18(4, 2, 0, 7));
+    code.extend(select_option(0, 1, 0));
+    code.extend(mov18(4, 1, 0, 0));
+    code.extend(select_option(1, 1, 1));
+    code.extend(select_end());
+    let after = code.len();
+    code.extend(mov18(3, 2, 0, 10));
+    code.push(0x00);
+    let target = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(3, 2, 0, 20));
+    let mut pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &[("boot", 0), ("target", target as u32)],
+        &[],
+        &["#day", "#time", "#result", "#select_value", "#select_type"],
+        &[],
+        &["value", "jump"],
+    );
+    pack[0x28..0x2C].copy_from_slice(&1u32.to_le_bytes());
+    pack[0xA8..0xAA].copy_from_slice(&1000u16.to_le_bytes());
+    pack[0xAA..0xAC].copy_from_slice(&0x0103u16.to_le_bytes());
+    pack[0xAC..0xB0].copy_from_slice(&4u32.to_le_bytes());
+
+    let menu = || {
+        let (mut machine, mut host) = machine_with_pack(BOOT, pack.clone());
+        machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect("the boot script runs");
+        machine
+            .begin_game_execution()
+            .expect("the Game-scene execution policy starts after boot");
+        machine
+            .step(&mut host, InputFrame::default(), 1_000)
+            .expect("the menu waits");
+        assert!(machine.choice_wait());
+        (machine, host)
+    };
+    let press = |machine: &mut Machine, host: &mut FixtureHost, buttons_pressed, budget| {
+        machine
+            .step(
+                host,
+                InputFrame {
+                    buttons_pressed,
+                    ..Default::default()
+                },
+                budget,
+            )
+            .expect("the input is taken")
+    };
+
+    let (mut machine, mut host) = menu();
+    assert_eq!(machine.choices()[0].value, 7, "argument 2, not the operand");
+    assert_eq!(machine.choices()[1].jump, Some(target as u32));
+    press(&mut machine, &mut host, buttons::ENTER, 1);
+    assert_eq!(machine.script_variable(4), Some(ScriptValue::Integer(7)));
+    assert_eq!(machine.pc(), after + 18, "the script goes on after the menu");
+
+    let (mut machine, mut host) = menu();
+    press(&mut machine, &mut host, buttons::DOWN, 1_000);
+    press(&mut machine, &mut host, buttons::ENTER, 1_000);
+    assert_eq!(machine.current_label(), Some(1), "the pick jumped to its label");
+    assert_eq!(machine.script_variable(2), Some(ScriptValue::Integer(20)));
+    assert_eq!(
+        machine.script_variable(4),
+        Some(ScriptValue::Integer(0)),
+        "a jump writes no selection"
+    );
+}
+
 /// FNV-1a over the line's UTF-8 bytes: retail dialogue stays out of the
 /// repository while the pin keeps the exact content.
 fn line_digest(text: &str) -> u64 {
@@ -8592,7 +8747,7 @@ fn bishop_bsxx_game_script_end_restarts_at_boot() {
     code.extend(mov18(3, 0, 0, 42)); // #day = 42, after the reset
     code.extend(mov18(4, 1, 0, 0));
     code.extend(mov18(4, 2, 0, 0));
-    code.push(0x27); // zero-frame wait: the reset tick yields here
+    code.push(0x27); // a cut: the reset tick yields here
     let after_wait = code.len();
     let labels = [("scene", scene as u32), ("boot", boot as u32)];
     let pack = build_program_with_tables(b"3.3", &code, &labels, &["title"], &["#day", "#time"]);
@@ -8619,8 +8774,8 @@ fn bishop_bsxx_game_script_end_restarts_at_boot() {
         .expect("the script end resets and the boot body runs");
     assert_eq!(
         yielded,
-        VmYield::WaitUntil(host.now),
-        "the boot body's zero-frame wait ends the tick"
+        VmYield::WaitUntil(host.now + 16),
+        "the boot body's commit ends the tick"
     );
     let record = machine.script_end().expect("the end site is recorded");
     assert_eq!(record.label, "scene");
@@ -8629,7 +8784,7 @@ fn bishop_bsxx_game_script_end_restarts_at_boot() {
     assert_eq!(
         machine.pc(),
         after_wait,
-        "the tick ran through the boot wait"
+        "the tick ran through the boot commit"
     );
     assert_eq!(machine.current_label(), Some(1), "the boot marker ran");
     assert_eq!(

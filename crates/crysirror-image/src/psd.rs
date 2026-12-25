@@ -29,6 +29,7 @@ pub const MODE_CMYK: u16 = 4;
 /// Bound on one decoded plane and on the whole document's pixel count.
 mod adjust;
 mod embedded;
+mod smart;
 mod pattern;
 const MAX_SIDE: u32 = 300_000;
 const MAX_PIXELS: u64 = 1 << 28;
@@ -660,6 +661,7 @@ impl Document {
         let padded = (name_len + 1).div_ceil(4) * 4;
         c.skip(padded - 1 - name_len)?;
         // Additional layer information.
+        let mut filter_masks = None;
         while c.p + 12 <= extra_end {
             let sig = c.key()?;
             if &sig != b"8BIM" && &sig != b"8B64" {
@@ -668,13 +670,17 @@ impl Document {
             let key = c.key()?;
             let len = c.len(self.large && long_key(&key))?;
             let body_start = c.p;
-            ensure!(body_start + len <= extra_end, "PSD additional layer info length");
+            ensure!(body_start <= extra_end && len <= extra_end - body_start, "PSD additional layer info length");
+            if matches!(&key, b"FEid" | b"FXid") {
+                filter_masks = Some((body_start..body_start + len, self.large));
+            }
             let body = &c.b[body_start..body_start + len];
             let _ = layer_info(&mut layer, &key, body);
             c.p = body_start + len;
         }
         c.p = extra_end;
-        if let Some(placement) = &layer.placed {
+        if let Some(placement) = &mut layer.placed {
+            placement.filter_masks = filter_masks;
             if layer.rect.width() == 0 || layer.rect.height() == 0 {
                 layer.rect = placement.bounds();
             }
@@ -1298,8 +1304,8 @@ fn item(c: &mut Cursor, depth: u32) -> Result<Item> {
             c.skip(4)?;
             let n = c.u32()? as usize;
             ensure!(n <= c.rest() / 8, "unit float list");
-            c.skip(n * 8)?;
-            Item::Class
+            ensure!(n<=65536,"PSD descriptor sample count");
+            Item::List((0..n).map(|_| c.f64().map(Item::Double)).collect::<Result<_>>()?)
         }
         b"bool" => Item::Bool(c.u8()? != 0),
         b"TEXT" => Item::Text(c.unicode()?),
@@ -1317,6 +1323,7 @@ fn item(c: &mut Cursor, depth: u32) -> Result<Item> {
             Item::Raw(c.take(n)?.to_vec())
         }
         b"obj " => {
+            let mut channel = None;
             let n = c.u32()?;
             for _ in 0..n {
                 let kind = c.key()?;
@@ -1333,8 +1340,11 @@ fn item(c: &mut Cursor, depth: u32) -> Result<Item> {
                     b"Enmr" => {
                         let _ = c.unicode()?;
                         id_string(c)?;
-                        id_string(c)?;
-                        id_string(c)?;
+                        let ty = id_string(c)?;
+                        let name = id_string(c)?;
+                        if ty == "Chnl" {
+                            channel = Some(Item::Enum(name));
+                        }
                     }
                     b"rele" => {
                         let _ = c.unicode()?;
@@ -1350,7 +1360,7 @@ fn item(c: &mut Cursor, depth: u32) -> Result<Item> {
                     other => bail!("descriptor reference {:?}", String::from_utf8_lossy(other)),
                 }
             }
-            Item::Class
+            channel.unwrap_or(Item::Class)
         }
         other => bail!("descriptor type {:?}", String::from_utf8_lossy(other)),
     })

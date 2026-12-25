@@ -50,6 +50,27 @@ pub(crate) struct PsdIndex {
     ids: BTreeMap<i32, usize>,
 }
 
+// Only siblings and descendants in the same resolved asset directory.
+// Never send a document-provided name through a script media handler.
+fn parse_document(storage: &Storage, path: &str, bytes: Vec<u8>) -> anyhow::Result<Document> {
+    let mut doc = Document::parse(bytes)?;
+    let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    if !dir.contains(':') {
+        doc.bind_linked_assets(|relative, limit| {
+            let asset = if dir.is_empty() {
+                relative.to_owned()
+            } else {
+                format!("{dir}/{relative}")
+            };
+            if crate::storage::save_path(&asset).ok()?.is_some() {
+                return None;
+            }
+            storage.read_limited(&asset, limit).ok()
+        });
+    }
+    Ok(doc)
+}
+
 fn path_name(layer: &Layer) -> String {
     layer.display_name().replace('/', "_").to_lowercase()
 }
@@ -138,7 +159,7 @@ impl PsdMedia {
             None => {
                 let path = storage.resolve(dname)?;
                 let bytes = storage.read(&path).ok()?;
-                Arc::new(PsdIndex::new(Document::parse(bytes).ok()?))
+                Arc::new(PsdIndex::new(parse_document(storage,&path,bytes).ok()?))
             }
         };
         *self.cache.lock().ok()? = Some((dname.to_owned(), index.clone()));
@@ -439,7 +460,7 @@ fn members(rt: &mut Rt, h: ObjectHandle) {
         }
         let Some(path) = storage.resolve(&name) else { return Ok(b(false)) };
         let bytes = storage.read(&path).map_err(err)?;
-        let Ok(doc) = Document::parse(bytes) else { return Ok(b(false)) };
+        let Ok(doc) = parse_document(storage,&path,bytes) else { return Ok(b(false)) };
         let index = Arc::new(PsdIndex::new(doc));
         let dname = name.rsplit('/').next().unwrap_or(&name).to_lowercase();
         if let Some(media) = &rt.host().storage()?.wrappers.psd {

@@ -687,6 +687,33 @@ fn starts_with_mdf(data: &[u8]) -> bool {
     data.len() >= 8 && &data[0..3] == b"mdf"
 }
 
+/// Decode texture payloads into the caller's exact-size buffer. Never
+/// allocate based on a compressed stream's advertised output length.
+pub fn expand_texture(codec: &str, bytes: &[u8], out: &mut [u8]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let invalid = || Error::new(ErrorKind::InvalidData, "PSB texture length or codec");
+    let mut decoder: Box<dyn Read + '_> = if codec.eq_ignore_ascii_case("zlib") {
+        Box::new(ZlibDecoder::new(bytes))
+    } else if codec.eq_ignore_ascii_case("deflate") {
+        Box::new(flate2::read::DeflateDecoder::new(bytes))
+    } else if codec.eq_ignore_ascii_case("lz4") {
+        if !starts_with_lz4_frame(bytes) {
+            if lz4_flex::block::decompress_into(bytes, out).map_err(|_| invalid())? != out.len() {
+                return Err(invalid());
+            }
+            return Ok(());
+        }
+        Box::new(FrameDecoder::new(bytes))
+    } else {
+        return Err(invalid());
+    };
+    decoder.read_exact(out)?;
+    if decoder.read(&mut [0])? != 0 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn starts_with_lz4_frame(data: &[u8]) -> bool {
     data.len() >= 4 && read_u32_at(data, 0).ok() == Some(LZ4_FRAME_SIGNATURE)
 }

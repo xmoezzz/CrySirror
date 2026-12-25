@@ -159,6 +159,7 @@ impl Style {
                         compound: vec![],
                         inset: false,
                         outset: false,
+                        side: 0,
                         min_device_width: pen.min_device_width,
                     },
                 )
