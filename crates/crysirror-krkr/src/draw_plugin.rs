@@ -88,6 +88,8 @@ struct Font {
 #[derive(Default)]
 pub(crate) struct State {
     builtin_update: Option<ObjectHandle>,
+    // The image queue owns only one suspended operation at a time.
+    after_draw: Option<(ObjectHandle, Option<[f32; 4]>)>,
     flavor: Flavor,
     apps: BTreeMap<usize, Vec<Info>>,
     paths: BTreeMap<usize, Path>,
@@ -109,6 +111,9 @@ impl State {
         self.apps.remove(&id);
         self.paths.remove(&id);
         self.layers.remove(&id);
+        if self.after_draw.is_some_and(|(h, _)| h.0 == id) {
+            self.after_draw = None;
+        }
         self.records.remove(&id);
         self.matrices.remove(&id);
         self.images.remove(&id);
@@ -118,6 +123,7 @@ impl State {
     }
     pub(crate) fn gc_roots(&self, out: &mut Vec<ObjectHandle>) {
         out.extend(self.builtin_update);
+        out.extend(self.after_draw.map(|(h, _)| h));
         out.extend(
             self.apps
                 .keys()
@@ -415,12 +421,40 @@ fn split_figures(commands: &[C]) -> Vec<Vec<C>> {
 fn calc(state: &Layer) -> Result<Affine2> {
     vector::append_affine(state.transform, state.view).map_err(err)
 }
-fn check_update(rt: &Rt, h: ObjectHandle, layer: &Layer, what: &str) -> Result<()> {
-    if layer.update_when_draw && !has_builtin_update(rt, h) {
-        return Err(unsupported("overridden Layer.update", &format!("post-{what} script callback continuation")));
+fn after_draw(rt: &mut Rt, h: ObjectHandle, bounds: Option<[f32; 4]>) {
+    if !has_builtin_update(rt, h) {
+        rt.host_mut().draws.after_draw = Some((h, bounds));
     }
-    Ok(())
 }
+
+// The override must observe the published pixels and run before the suspended
+// script sees its RectF result. A redraw invalidates the entire layer.
+pub(crate) fn finish_draw(rt: &mut Rt, id: usize) -> anyhow::Result<()> {
+    let Some((h, bounds)) = rt.host().draws.after_draw else {
+        return Ok(());
+    };
+    if h.0 != id {
+        return Ok(());
+    }
+    rt.host_mut().draws.after_draw = None;
+    let args = bounds
+        .into_iter()
+        .flatten()
+        .map(|v| Variant::Real(v as f64))
+        .collect();
+    let old = std::mem::replace(&mut rt.host_mut().can_suspend, false);
+    let result = rt.call_object_method_during_suspend(h, "update", args);
+    rt.host_mut().can_suspend = old;
+    result
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("Layer.update: {e}"))
+}
+
+pub(crate) fn after_redraw(rt: &mut Rt, h: ObjectHandle) -> anyhow::Result<()> {
+    after_draw(rt, h, None);
+    finish_draw(rt, h.0)
+}
+
 /// Queue nodes as one shared image job on the layer. Nodes referencing
 /// bitmap 0 need `bitmap`, the draw's single second input.
 fn submit(rt: &mut Rt, h: ObjectHandle, nodes: Vec<VectorNode>, bitmap: Option<Source>, what: &str) -> Result<()> {
@@ -486,10 +520,9 @@ fn submit_appearance(rt: &mut Rt, h: ObjectHandle, infos: &[Info], nodes: Vec<Ve
 /// with its offset, in order; the result is the union of transformed bounds.
 fn draw_commands(rt: &mut Rt, h: ObjectHandle, infos: &[Info], commands: Vec<C>, even_odd: bool, what: &str) -> Result<Variant> {
     let state = data(rt, h)?.clone();
-    check_update(rt, h, &state, "draw")?;
     let base = calc(&state)?;
     let (result, bounds) = render(rt, h, infos, commands, even_odd, base, matches!(state.smoothing, 2 | 4), what)?;
-    let _ = bounds;
+    if state.update_when_draw && bounds.is_some() { after_draw(rt, h, bounds); }
     Ok(result)
 }
 /// Paint `commands` with each entry under `base` and queue the job; returns
@@ -660,7 +693,6 @@ fn draw_text(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>) 
     // DrawString: only the first brush is used; the result is the measured
     // layout box through the drawing transform.
     let state = data(rt, h)?.clone();
-    check_update(rt, h, &state, "draw")?;
     let Some(info) = infos.iter().find(|i| matches!(i.paint, Paint::Fill(_))) else {
         return rect_object(rt, [0.; 4]);
     };
@@ -675,6 +707,7 @@ fn draw_text(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>) 
     let result = rect_object(rt, bounds)?;
     let bitmap = info.texture().map(|t| Source::Asset(t.clone()));
     submit(rt, h, vec![node], bitmap, name)?;
+    if state.update_when_draw { after_draw(rt, h, Some(bounds)); }
     Ok(result)
 }
 fn transform_commands(commands: &[C], m: Affine2) -> Vec<C> {
@@ -695,7 +728,6 @@ fn transform_commands(commands: &[C], m: Affine2) -> Vec<C> {
 /// origin is the top-left of the first line.
 fn draw_vector_text(rt: &mut Rt, h: ObjectHandle, infos: &[Info], run: TextRun, at: [f32; 2], area: Option<([f32; 2], [f32; 2])>) -> Result<Variant> {
     let state = data(rt, h)?.clone();
-    check_update(rt, h, &state, "draw")?;
     let base = calc(&state)?;
     let aa = matches!(state.smoothing, 2 | 4);
     let mut commands = vec![];
@@ -724,6 +756,7 @@ fn draw_vector_text(rt: &mut Rt, h: ObjectHandle, infos: &[Info], run: TextRun, 
     }
     let result = rect_object(rt, bounds.unwrap_or([0.; 4]))?;
     submit_appearance(rt, h, infos, nodes, "drawString")?;
+    if state.update_when_draw && bounds.is_some() { after_draw(rt, h, bounds); }
     Ok(result)
 }
 /// Outline commands of each line (lines are laid out at multiples of the
@@ -745,7 +778,6 @@ fn split_lines(run: &TextRun) -> Vec<Vec<C>> {
 fn draw_image(rt: &mut Rt, h: ObjectHandle, src: Option<Source>, s: [f32; 4], map: Affine2, what: &str) -> Result<Variant> {
     let state = data(rt, h)?.clone();
     let Some(src) = src else { return rect_object(rt, [0.; 4]) };
-    check_update(rt, h, &state, "draw")?;
     let [sx, sy, sw, sh] = s;
     let base = calc(&state)?;
     let corners = [[0., 0.], [sw, 0.], [0., sh], [sw, sh]].map(|p| vector::transform_point(map, p));
@@ -755,7 +787,8 @@ fn draw_image(rt: &mut Rt, h: ObjectHandle, src: Option<Source>, s: [f32; 4], ma
         lo = [lo[0].min(p[0]), lo[1].min(p[1])];
         hi = [hi[0].max(p[0]), hi[1].max(p[1])];
     }
-    let result = rect_object(rt, [lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1]])?;
+    let bounds = [lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1]];
+    let result = rect_object(rt, bounds)?;
     let size = match &src {
         Source::Asset(img) => img.size,
         Source::Layer(_, size) => *size,
@@ -783,6 +816,7 @@ fn draw_image(rt: &mut Rt, h: ObjectHandle, src: Option<Source>, s: [f32; 4], ma
     let m = vector::append_affine(map, base).map_err(err)?;
     let node = VectorNode::Path { commands, transform: m, fill: Some(brush), stroke: None, even_odd: false, anti_alias: matches!(state.smoothing, 2 | 4) };
     submit(rt, h, vec![node], Some(src), what)?;
+    if state.update_when_draw { after_draw(rt, h, Some(bounds)); }
     Ok(result)
 }
 fn image_member(rt: &mut Rt, t: Option<ObjectHandle>, name: &str, a: Vec<Variant>) -> Result<Variant> {
@@ -995,8 +1029,7 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) {
         argc(&a, 1)?;
         let h = this_of(rt, t, "Layer.clear")?;
         let l = rt.host().layer(h)?.clone();
-        let state = data(rt, h)?.clone();
-        check_update(rt, h, &state, "clear")?;
+        data(rt, h)?;
         if !l.has_image {
             return Err(err("not drawable layer type"));
         }
@@ -1009,6 +1042,9 @@ fn install_layer(rt: &mut Rt, layer: ObjectHandle, flavor: Flavor) {
             size: [l.image_width as u32, l.image_height as u32], color: c
         });
         target.full_alpha = Some(c[3]);
+        if !has_builtin_update(rt, h) {
+            rt.call_object_method(h, "update", vec![])?;
+        }
         Ok(Variant::Void)
     });
     for name in [

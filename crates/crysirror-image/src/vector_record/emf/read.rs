@@ -13,6 +13,9 @@ struct State {
     aa: bool,
     smooth: bool,
     clip: Option<Region>,
+    origin: Point,
+    pen: Option<u32>,
+    brush: Option<u32>,
 }
 impl State {
     fn matrix(&self) -> Result<Affine2> {
@@ -100,6 +103,9 @@ pub(super) fn decode(bytes: &[u8], depth: usize, layout: &MetafileLayout<'_>) ->
             aa: false,
             smooth: true,
             clip: None,
+            origin: [0.; 2],
+            pen: None,
+            brush: None,
         },
         stack: vec![],
         objects: BTreeMap::new(),
@@ -111,6 +117,9 @@ pub(super) fn decode(bytes: &[u8], depth: usize, layout: &MetafileLayout<'_>) ->
         records: 0,
         expanded: Default::default(),
     };
+    reader.recording.origin = origin;
+    reader.recording.intrinsic = Some(size);
+    let mut dc = false;
     let mut plain = Vec::new();
     let mut plus = false;
     file = Input(&bytes[header..total]);
@@ -120,16 +129,27 @@ pub(super) fn decode(bytes: &[u8], depth: usize, layout: &MetafileLayout<'_>) ->
         let length = file.count(MAX_BYTES)?;
         ensure!(length >= 8 && length % 4 == 0, "invalid EMF record size");
         let mut body = Input(file.take(length - 8)?);
-        if !plus && !matches!(kind, 14 | 70) {
+        if (!plus || dc) && !matches!(kind, 14 | 70) {
             plain.push((kind, &record[..length]));
         }
         if kind == 70 {
             let n = body.count(MAX_BYTES)?;
             let mut comment = Input(body.take(n)?);
             if n >= 4 && comment.dword()? == PLUS {
+                if dc {
+                    let previous = reader.state.clone();
+                    reader.state.copy = false;
+                    reader.state.world = reader.state.matrix()?;
+                    reader.state.page = IDENTITY;
+                    gdi::replay(&mut reader, std::mem::take(&mut plain), pixels, mm)?;
+                    reader.state = previous;
+                } else {
+                    plain.clear();
+                }
                 plus = true;
                 while !comment.0.is_empty() {
                     let tag = comment.word()?;
+                    dc = tag == 0x4004;
                     let flags = comment.word()?;
                     let size = comment.count(MAX_BYTES)?;
                     let payload = comment.count(MAX_BYTES)?;
@@ -214,6 +234,12 @@ impl Reader<'_> {
             self.layout,
             self.dpi.context("missing DPI")?[1],
         )?;
+        if matches!(item, Object::Fill(..)) {
+            self.state.brush = Some(id);
+        }
+        if matches!(item, Object::Stroke(..)) {
+            self.state.pen = Some(id);
+        }
         self.objects.insert(id, (item, data.len()));
         Ok(())
     }
@@ -228,6 +254,48 @@ impl Reader<'_> {
     ) -> Result<()> {
         if cmds.is_empty() {
             return Ok(());
+        }
+        let mut fill = fill;
+        let mut stroke = stroke;
+        let mut source = source;
+        // Hatch phase is fixed in device space. A shifted hatch is stored as
+        // a tile so that the origin survives EMF+ serialization.
+        let [x, y] = self.state.origin;
+        if [x, y] != [0.; 2] && source.is_none() {
+            for paint in fill
+                .iter_mut()
+                .chain(stroke.iter_mut().map(|pen| &mut pen.brush))
+            {
+                let Brush::Hatch { style, fore, back } = paint else {
+                    continue;
+                };
+                let mut tile = Vec::with_capacity(256);
+                for row in style.rows() {
+                    for bit in 0..8 {
+                        tile.extend_from_slice(if row & (128 >> bit) != 0 { fore } else { back });
+                    }
+                }
+                let size = [8, 8];
+                source = Some((
+                    ImageInput::Encoded {
+                        name: "hatch".into(),
+                        bytes: crate::encode_png_pixels(8, 8, &tile)?.into(),
+                        size,
+                    },
+                    size,
+                ));
+                *paint = Brush::Texture {
+                    id: 0,
+                    source: [0., 0., 8., 8.],
+                    wrap: Wrap::Tile,
+                    transform: geo::append_affine(
+                        geo::translation(x.rem_euclid(8.), y.rem_euclid(8.))?,
+                        geo::invert_affine(matrix).context("invalid hatch transform")?,
+                    )?,
+                    smoothing: false,
+                };
+                break;
+            }
         }
         let count = cmds.len();
         let node = VectorNode::Path {
@@ -299,13 +367,16 @@ impl Reader<'_> {
             if flags & 0x8000 != 0 {
                 (Some(Brush::Solid { color: r.color()? }), None, None)
             } else {
-                let Object::Fill(brush, bitmap) = self.get(r.dword()?)? else {
+                let brush_id = r.dword()?;
+                self.state.brush = Some(brush_id);
+                let Object::Fill(brush, bitmap) = self.get(brush_id)? else {
                     bail!("brush expected")
                 };
                 (Some(brush.clone()), None, bitmap.clone())
             }
         } else {
             let pen = if tag == 0x4015 { r.dword()? } else { id };
+            self.state.pen = Some(pen);
             let Object::Stroke(pen, bitmap, config) = self.get(pen)? else {
                 bail!("pen expected")
             };
@@ -569,6 +640,38 @@ impl Reader<'_> {
             geo::append_affine(m, self.state.matrix()?)?,
         )
     }
+    // StrokeFillPath has no independent pen/brush definitions. In streams
+    // that use it, approximate the current styles by their last object slots.
+    fn stroke_fill(&mut self, flags: u16, r: Input) -> Result<()> {
+        ensure!(r.0.is_empty(), "unknown StrokeFillPath payload");
+        let id = u32::from(flags & 255);
+        let Object::Path(path, odd) = self.get(id)? else {
+            bail!("path expected")
+        };
+        let odd = *odd;
+        let mut closed = vec![];
+        for cmd in path {
+            if matches!(cmd, Cmd::Move { .. }) && !matches!(closed.last(), None | Some(Cmd::Close))
+            {
+                closed.push(Cmd::Close);
+            }
+            closed.push(cmd.clone());
+        }
+        if !matches!(closed.last(), None | Some(Cmd::Close)) {
+            closed.push(Cmd::Close);
+        }
+        let brush = self.state.brush.context("no current brush")?;
+        let pen = self.state.pen.context("no current pen")?;
+        // Use the normal shape path so transformed pens, textures and the
+        // current clip work identically. Restore the original open path.
+        let slot = self.objects.get_mut(&id).context("path missing")?;
+        let old = std::mem::replace(&mut slot.0, Object::Path(closed, odd));
+        let result = self
+            .shape(0x4014, flags & 255, Input(&brush.to_le_bytes()))
+            .and_then(|_| self.shape(0x4015, flags & 255, Input(&pen.to_le_bytes())));
+        self.objects.get_mut(&id).context("path missing")?.0 = old;
+        result
+    }
     fn record(&mut self, tag: u16, flags: u16, mut r: Input) -> Result<()> {
         self.records += 1;
         ensure!(
@@ -587,12 +690,18 @@ impl Reader<'_> {
                 self.dpi = Some([r.dword()?, r.dword()?]);
             }
             0x4002 => self.done = true,
-            0x4003 | 0x401f | 0x4020 | 0x4022 | 0x4024 => {}
+            0x4003 | 0x4004 | 0x401f | 0x4020 | 0x4022 | 0x4024 => {}
             0x4008 => self.object(flags, r)?,
-            0x4009 => self.recording.clear(r.color()?),
+            0x4009 => {
+                let (size, origin) = (self.recording.intrinsic, self.recording.origin);
+                self.recording.clear(r.color()?);
+                self.recording.intrinsic = size;
+                self.recording.origin = origin;
+            }
             0x400a..=0x4019 => self.shape(tag, flags, r)?,
             0x401a | 0x401b => self.draw_image(tag, flags, r)?,
             0x401c | 0x4036 => self.text(tag == 0x4036, flags, r)?,
+            0x401d => self.state.origin = [r.dword()? as i32 as f32, r.dword()? as i32 as f32],
             0x401e => self.state.aa = flags & 1 != 0,
             0x4021 => self.state.smooth = flags & 255 != 5,
             0x4023 => {
@@ -663,7 +772,42 @@ impl Reader<'_> {
                         Some(clip.mapped(geo::translation(dx * a + dy * c, dx * b + dy * d)?)?);
                 }
             }
+            0x4037 => self.stroke_fill(flags, r)?,
             0x4038 => self.effect = Some(effects::read(r)?),
+            0x4039 => {
+                self.state.aa = matches!(r.byte()?, 2 | 4 | 5);
+                r.byte()?;
+                self.state.copy = r.byte()? == 1;
+                r.byte()?;
+                self.state.origin = [r.word()? as i16 as f32, r.word()? as i16 as f32];
+                r.word()?;
+                self.state.smooth = r.byte()? != 5;
+                r.byte()?;
+                self.state.world = r.matrix()?;
+                self.state.page = IDENTITY;
+            }
+            0x403a => {
+                let count = flags & 0x7fff;
+                ensure!(count <= 8192 / 5, "TS clip rectangle limit");
+                let mut previous = [0i32; 4];
+                let mut commands = vec![];
+                for _ in 0..count {
+                    let mut v = [0i32; 4];
+                    for i in 0..4 {
+                        let head = r.byte()?;
+                        let delta = if head & 128 != 0 {
+                            ((head << 1) as i8 >> 1) as i32
+                        } else {
+                            ((u16::from_be_bytes([head, r.byte()?]) << 1) as i16 >> 1) as i32
+                        };
+                        v[i] = delta + if i == 3 { v[1] } else { previous[i] };
+                    }
+                    previous = v;
+                    let [l, t, right, bottom] = v.map(|x| x as f32);
+                    commands.extend(geo::gdi_rectangle([l, t, right - l, bottom - t]));
+                }
+                self.state.clip = Some(Region::path(commands, false)?);
+            }
             _ => bail!("unsupported EMF+ record {tag:#06x}"),
         }
         Ok(())

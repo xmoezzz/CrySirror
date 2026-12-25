@@ -39,6 +39,7 @@ pub(super) fn redraw(rt: &mut Rt, h: ObjectHandle) -> Result<bool> {
         .replay(size(rt, h)?, rt.host().draws.layers[&h.0].view)
         .map_err(err)?;
     crate::image_api::queue_chain(rt, h, input, vec![])?;
+    after_draw(rt, h, None);
     Ok(true)
 }
 fn image(rt: &mut Rt, h: ObjectHandle) -> Result<Variant> {

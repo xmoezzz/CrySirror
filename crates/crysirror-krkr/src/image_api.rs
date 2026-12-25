@@ -201,6 +201,7 @@ pub fn poll(rt: &mut Rt, host: &mut dyn HostServices, client: ClientId) -> anyho
         ImageProcessState::Failed(e) => anyhow::bail!("native image processing failed: {e}"),
         ImageProcessState::Ready(image) => {
             commit_result(rt,host,client,id,image,flip,publish_surface)?;
+            crate::draw_plugin::finish_draw(rt, id)?;
             Ok(true)
         }
     }

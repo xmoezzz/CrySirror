@@ -87,8 +87,8 @@ fn native_invalidation_releases_appearance_state_even_with_script_finalizer() {
  Plugins.link('layerExDraw.dll');
  for(var i=0;i<300;i++){var a=new GdiPlus.Appearance();a.addBrush(0xffffffff,0,0);a.finalize=function(){};invalidate a;}
  var app=new GdiPlus.Appearance();app.addBrush(0xff123456,0,0);
- var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);l.update=function(){};
- var bad=false;try{l.clear(0);}catch(e){bad=true;}if(!bad)throw new Exception('script update bypassed');
+ var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);var calls=0;l.update=function(){calls++;};
+ l.clear(0);if(calls!=1)throw new Exception('script update bypassed');
  Debug.message('appearance-release-ok');
  "#,
     );
@@ -364,4 +364,79 @@ fn layer_ex_draw_directed_pen_constants_and_coverage() {
     let p = pixels(&r, 2);
     assert_eq!(px(&p, 10, 8), [255, 0, 0, 255]);
     assert_eq!(px(&p, 10, 11), [0, 255, 0, 255]);
+}
+
+#[test]
+fn overridden_update_observes_draw_bounds_before_script_resumes() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+    Plugins.link('layerExDraw.dll');
+    var w=new Window();var root=new Layer(w,null);var l=new Layer(w,root);
+    l.setSize(12,12);l.setImageSize(12,12);
+    var calls=0;var seenX=-1;var seenW=-1;
+    l.update=function(x,y,w,h){calls++;seenX=x;seenW=w;};
+    var app=new GdiPlus.Appearance();app.addBrush(0xffff0000,0,0);
+    l.clear(0);
+    var box=l.drawRectangle(app,2,3,4,5);
+    if(calls!=2||seenX!=2||seenW!=4||box.width!=4)throw new Exception('draw callback '+calls+' '+seenX+' '+seenW+' '+box.width);
+    l.updateWhenDraw=false;
+    l.drawRectangle(app,1,1,3,3);
+    if(calls!=2) throw new Exception('disabled update');
+    l.clear(0);
+    if(calls!=3) throw new Exception('clear must always update');
+    Debug.message('script-update-ok');
+    "#,
+    );
+    run_until(&mut runtime, "script-update-ok");
+}
+
+#[test]
+fn compressed_and_transformed_blits_survive_script_record_roundtrip() {
+    let f = 1f32.to_bits();
+    let mut words = vec![
+        1, 88, 0, 0, 11, 11, 0, 0, 318, 318, 0x464d4520, 0x10000, 0, 4, 2, 0, 0, 0,
+        960, 960, 254, 254,
+    ];
+    assert_eq!(words.len() * 4, 88);
+    let mut record = |kind: u32, body: &[u32]| {
+        words.extend([kind, 8 + body.len() as u32 * 4]);
+        words.extend_from_slice(body);
+    };
+    // A single RLE8 strip in the middle of a bottom-up 2x3 bitmap.
+    record(80, &[
+        0,0,2,3,0,0,0,0,2,3,76,48,124,4,0,1,1,
+        40,2,3,0x80001,1,4,0,0,2,0,0,0xff0000,0x01000102,
+    ]);
+    // A 2x1 source DC reflected about x = 1.
+    record(77, &[
+        0,3,2,4,0,3,2,1,0xcc0020,0,0,(-1f32).to_bits(),0,0,f,2f32.to_bits(),0,0,0,108,40,148,8,2,1,
+        40,2,1,0x00200001,0,8,0,0,0,0,0xff0000,0x00ff00,
+    ]);
+    record(14, &[0,16,20]);
+    words[12] = words.len() as u32*4;
+    let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let (_dir, mut runtime) = fixture_with_record(
+        r#"
+        Plugins.link('layerExDraw.dll');
+        var w=new Window(),root=new Layer(w,null),l=new Layer(w,root);
+        l.setImageSize(12,12);l.clear(0);
+        var updates=0;
+        l.update=function(){updates++;};
+        l.loadRecord("plain.emf");
+        if(!l.record || updates!=1)throw "missing first update";
+        if(!l.saveRecord("savedata/bitmap.emf"))throw "failed to save embedded bitmaps";
+        l.record=false;
+        l.loadRecord("savedata/bitmap.emf");
+        if(!l.redrawRecord()||updates!=3)throw "unexpected redraw count";
+        Debug.message("bitmap-roundtrip-ok");
+    "#,
+        Some(&bytes),
+    );
+    run_until(&mut runtime, "bitmap-roundtrip-ok");
+    let p = pixels(&runtime, 2);
+    assert_eq!(px(&p, 0, 0)[3], 0);
+    assert_eq!(px(&p, 0, 1), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 0, 2)[3], 0);
+    assert_eq!(px(&p, 0, 3), [0, 255, 0, 255]);
+    assert_eq!(px(&p, 1, 3), [255, 0, 0, 255]);
 }

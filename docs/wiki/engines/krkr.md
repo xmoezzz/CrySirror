@@ -19,11 +19,14 @@ Cross-model particle joins approximate renamed children by emitter slot and drop
 particles without a compatible destination. Parameter-driven events sample the endpoints of each progress call. Feedback
 reprojects only the preceding pose, so older trails and unrelated layers are absent. Script physics snapshots use optional
 CrySirror fields that the original DLL does not supply.
-The layerExDraw EMF reader requires embedded source pixels for source-dependent
-blits. Compressed partial scans, transformed source DCs and external devices are unsupported.
-Pattern-dependent raster operations approximate hatch brushes by their foreground colour.
-Dual files play the EMF+ stream once. EMF+ export flattens ROP3 recordings.
-With `updateWhenDraw` enabled, drawing and clearing require the built-in `Layer.update`.
+The layerExDraw EMF reader needs embedded pixels for source-dependent blits.
+External driver escapes and OpenGL commands cannot replay on the portable canvas.
+The host colour profile replaces device-specific ICM settings. Hatch patterns in
+three-input raster operations use their foreground colour. EMF+ export flattens
+destination-dependent operations. StrokeFillPath uses the most recent brush
+and pen slots when no style data is present. Flood fill needs locally resolved
+pixels. A post-draw script override of Layer.update runs after publication and
+cannot start another suspended operation during that callback.
 Directed pens choose sides in path coordinates. Closed contour winding uses the control polygon.
 Embedded images use their intrinsic resolution. Filter kernels, tone curves,
 eye correction, flattened gradient contours and font fallback can differ

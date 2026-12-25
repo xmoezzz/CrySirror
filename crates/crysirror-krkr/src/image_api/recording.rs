@@ -143,6 +143,7 @@ pub(super) fn poll(
                         .draws
                         .records
                         .insert(save.layer, std::mem::take(record));
+                    crate::draw_plugin::after_redraw(rt, ObjectHandle(save.layer))?;
                     return Ok(true);
                 }
             }
