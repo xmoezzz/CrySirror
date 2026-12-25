@@ -20,7 +20,11 @@ fn experimental(version: &str) -> bool {
     version.starts_with("2019.1.") || version.starts_with("2019.2.")
 }
 fn supported(version: &str) -> bool {
-    super::is_2019(version) || matches!(version.split('.').next(), Some("2020" | "2021" | "2022" | "2023"))
+    super::is_2019(version)
+        || matches!(
+            version.split('.').next(),
+            Some("2020" | "2021" | "2022" | "2023" | "6000")
+        )
 }
 macro_rules! owner {
     ($e:expr, $name:literal) => {
@@ -451,8 +455,195 @@ fn install_unsimulated_systems(vm: &mut Runtime, e: &Shared) {
         Ok(Some(Value::I32(0)))
     });
     on(vm, e, MAN, &["PrepareCamera"], 1, true, |e, _, a| camera(e, &a[0]).map(|_| None));
+    on(vm, e, MAN, &["PrepareCamera", "PrepareCamera_Injected"], 2, true, |e, _, a| {
+        camera(e, &a[0]).map(|_| None)
+    });
     on(vm, e, MAN, &["ProcessCameraCommand"], 2, true, |e, _, a| camera(e, &a[0]).map(|_| None));
+    for arity in [3, 4] {
+        on(
+            vm,
+            e,
+            MAN,
+            &["ProcessCameraCommand", "ProcessCameraCommand_Injected"],
+            arity,
+            true,
+            |e, _, a| camera(e, &a[0]).map(|_| None),
+        );
+    }
     on(vm, e, MAN, &["SetCameraBuffer"], 7, true, |e, _, a| camera(e, &a[0]).map(|_| None));
+    on(vm, e, MAN, &["get_renderPipeSettingsPath"], 0, true, |e, vm, _| e.string(vm, ""));
+    on(vm, e, MAN, &["get_runtimeResources"], 0, true, |_, _, _| Ok(Some(Value::Null)));
+    on(vm, e, MAN, &["get_activateCameraCount"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
+    on(vm, e, MAN, &["GetBatchedEffectInfos"], 1, true, |_, vm, a| {
+        vm.list_assign(a[0].as_object()?, Vec::new())?;
+        Ok(None)
+    });
+    on(vm, e, MAN, &["GetBatchedEffectInfo", "GetBatchedEffectInfo_Injected"], 1, true, |e, vm, _| {
+        match e.managed_type_if_loaded(vm, "UnityEngine.VFX.VFXBatchedEffectInfo")? {
+            Some(ty) => Ok(Some(vm.default_value(&ty)?)),
+            None => Ok(Some(Value::Null)),
+        }
+    });
+    on(vm, e, MAN, &["GetBatchedEffectInfo_Injected"], 2, true, |e, vm, a| {
+        if let Some(ty) = e.managed_type_if_loaded(vm, "UnityEngine.VFX.VFXBatchedEffectInfo")? {
+            let v = vm.default_value(&ty)?;
+            crate::native::math::put(vm, &a[1], v)?;
+        }
+        Ok(None)
+    });
+    for (get, set, default) in [
+        ("get_fixedTimeStep", "set_fixedTimeStep", 1.0f32 / 60.0),
+        ("get_maxDeltaTime", "set_maxDeltaTime", 0.05f32),
+        ("get_maxScrubTime", "set_maxScrubTime", 1.0f32),
+    ] {
+        let cell = std::sync::Arc::new(std::sync::Mutex::new(default));
+        let read = cell.clone();
+        on(vm, e, MAN, &[get], 0, true, move |_, _, _| {
+            Ok(Some(Value::F32(*read.lock().map_err(|_| host("VFXManager step"))?)))
+        });
+        on(vm, e, MAN, &[set], 1, true, move |_, _, a| {
+            *cell.lock().map_err(|_| host("VFXManager step"))? = f32_arg(&a[0])?;
+            Ok(None)
+        });
+    }
+    // VisualEffect 2021-6000.7 system queries & simulation controls.
+    on(vm, e, FX, &["HasAnySystemAwake"], 0, false, |e, _, a| {
+        e.world()?.id(&a[0])?;
+        Ok(boolean(false))
+    });
+    for name in [
+        "GetSystemNames",
+        "GetParticleSystemNames",
+        "GetSpawnSystemNames",
+        "GetOutputEventNames",
+    ] {
+        on(vm, e, FX, &[name], 1, false, |e, vm, a| {
+            e.world()?.id(&a[0])?;
+            vm.list_assign(a[1].as_object()?, Vec::new())?;
+            Ok(None)
+        });
+    }
+    on(vm, e, FX, &["GetParticleSystemInfo"], 1, false, |e, vm, a| {
+        e.world()?.id(&a[0])?;
+        match e.managed_type_if_loaded(vm, "UnityEngine.VFX.VFXParticleSystemInfo")? {
+            Some(ty) => Ok(Some(vm.default_value(&ty)?)),
+            None => Ok(Some(Value::Null)),
+        }
+    });
+    on(vm, e, FX, &["GetParticleSystemInfo_Injected"], 2, false, |e, vm, a| {
+        e.world()?.id(&a[0])?;
+        if let Some(ty) = e.managed_type_if_loaded(vm, "UnityEngine.VFX.VFXParticleSystemInfo")? {
+            let v = vm.default_value(&ty)?;
+            crate::native::math::put(vm, &a[2], v)?;
+        }
+        Ok(None)
+    });
+    on(vm, e, FX, &["GetSpawnSystemInfo"], 2, false, |e, _, a| {
+        e.world()?.id(&a[0])?;
+        Ok(None)
+    });
+    on(vm, e, FX, &["AdvanceOneFrame"], 0, false, |e, _, a| {
+        e.world()?.id(&a[0])?;
+        Ok(None)
+    });
+    on(vm, e, FX, &["Simulate"], 2, false, |e, _, a| {
+        e.world()?.id(&a[0])?;
+        Ok(None)
+    });
+    props::table(
+        vm,
+        e,
+        FX,
+        &[
+            ("pause", "m_Pause", props::P::Bool(false)),
+            ("playRate", "m_PlayRate", props::P::Float(1.0)),
+        ],
+    );
+    // GraphicsBuffer & SkinnedMeshRenderer overrides (2021.2-6000.7).
+    let buffers = std::sync::Arc::new(std::sync::Mutex::new(HashMap::<(i32, i32), isize>::new()));
+    let buf_has = buffers.clone();
+    on(vm, e, FX, &["HasGraphicsBuffer"], 1, false, move |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let key = a[1].as_i32()?;
+        Ok(boolean(
+            buf_has
+                .lock()
+                .map_err(|_| host("VFX graphics buffer"))?
+                .contains_key(&(id, key)),
+        ))
+    });
+    let buf_set = buffers.clone();
+    on(vm, e, FX, &["SetGraphicsBuffer"], 2, false, move |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let key = a[1].as_i32()?;
+        let ptr = if a[2].is_null() {
+            0
+        } else {
+            values::ptr(vm, &a[2])?
+        };
+        let mut map = buf_set.lock().map_err(|_| host("VFX graphics buffer"))?;
+        if ptr == 0 {
+            map.remove(&(id, key));
+        } else {
+            map.insert((id, key), ptr);
+        }
+        Ok(None)
+    });
+    on(vm, e, FX, &["GetGraphicsBuffer"], 1, false, move |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let key = a[1].as_i32()?;
+        let ptr = buffers
+            .lock()
+            .map_err(|_| host("VFX graphics buffer"))?
+            .get(&(id, key))
+            .copied()
+            .unwrap_or(0);
+        if ptr == 0 {
+            return Ok(Some(Value::Null));
+        }
+        let ty = e.managed_type(vm, "UnityEngine.GraphicsBuffer")?;
+        let obj = vm.new_object(&ty)?;
+        vm.set_field(obj, "m_Ptr", Value::NativeInt(ptr))?;
+        Ok(Some(Value::Object(obj)))
+    });
+    let skins = std::sync::Arc::new(std::sync::Mutex::new(HashMap::<(i32, i32), i32>::new()));
+    let skin_has = skins.clone();
+    on(vm, e, FX, &["HasSkinnedMeshRenderer"], 1, false, move |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let key = a[1].as_i32()?;
+        Ok(boolean(
+            skin_has
+                .lock()
+                .map_err(|_| host("VFX skinned mesh"))?
+                .contains_key(&(id, key)),
+        ))
+    });
+    let skin_set = skins.clone();
+    on(vm, e, FX, &["SetSkinnedMeshRenderer"], 2, false, move |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let key = a[1].as_i32()?;
+        let target = e.world()?.try_id(&a[2]);
+        let mut map = skin_set.lock().map_err(|_| host("VFX skinned mesh"))?;
+        match target {
+            Some(t) => {
+                map.insert((id, key), t);
+            }
+            None => {
+                map.remove(&(id, key));
+            }
+        }
+        Ok(None)
+    });
+    on(vm, e, FX, &["GetSkinnedMeshRenderer"], 1, false, move |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let key = a[1].as_i32()?;
+        let target = skins
+            .lock()
+            .map_err(|_| host("VFX skinned mesh"))?
+            .get(&(id, key))
+            .copied();
+        Ok(Some(e.world()?.wrapper_opt(target)))
+    });
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {

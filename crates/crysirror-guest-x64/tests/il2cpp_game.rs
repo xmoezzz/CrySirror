@@ -56,7 +56,7 @@ fn game_assembly_initializes_and_runs_managed_code() {
             &[class, parse, 1],
         )?;
         let (args, thrown) = (m.alloc(8)?, m.alloc(8)?);
-        let mut parse = |m: &mut Machine, text: &str| -> Res<(u64, u64)> {
+        let parse = |m: &mut Machine, text: &str| -> Res<(u64, u64)> {
             let s = m.new_cstr(text)?;
             let s = m.call(export(m, "il2cpp_string_new"), &[s])?;
             m.w64(args, s)?;

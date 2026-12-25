@@ -196,7 +196,7 @@ impl MethodKey {
     }
 }
 pub type HostCallback = Arc<dyn Fn(&mut Runtime, &[Value]) -> Result<Option<Value>> + Send + Sync>;
-type ClosedMethodCallback = Arc<dyn Fn(&mut Runtime, &MethodHandle, &[Value]) -> Result<Option<Value>> + Send + Sync>;
+pub type ClosedMethodCallback = Arc<dyn Fn(&mut Runtime, &MethodHandle, &[Value]) -> Result<Option<Value>> + Send + Sync>;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ExternalMethod {
     pub owner: TypeHandle,
@@ -491,6 +491,7 @@ pub struct RuntimeDomain {
     host_exports: HashMap<(String, String), HostCallback>,
     pub(crate) bindings: HashMap<MethodKey, HostCallback>,
     closed_method_bindings: HashMap<(usize, u32), ClosedMethodCallback>,
+    external_method_fallback: Option<ClosedMethodCallback>,
     pub(crate) interned: HashMap<Vec<u16>, ObjectRef>,
     reflection_types: HashMap<TypeHandle, ObjectRef>,
     generic_constraints: generic_constraints::GenericConstraintState,
@@ -682,6 +683,7 @@ impl Runtime {
                 },
                 bindings: HashMap::default(),
                 closed_method_bindings: HashMap::default(),
+                external_method_fallback: None,
                 interned: HashMap::default(),
                 reflection_types: HashMap::default(),
                 generic_constraints: generic_constraints::GenericConstraintState::default(),
@@ -776,6 +778,36 @@ impl Runtime {
         let id = self.admit_assembly(bytes)?;
         self.notify_host_assembly_loaded(id)?;
         Ok(id)
+    }
+    /// Loads a host-constructed metadata-only [`Assembly`] (for example,
+    /// reflected from an IL2CPP runtime) into this domain.
+    pub fn load_metadata_assembly(&mut self, assembly: Assembly) -> Result<usize> {
+        let identity = assembly.identity()?;
+        if let Some(&id) = self.assembly_identities.get(&identity) {
+            return Err(Error::TypeLoad(format!(
+                "assembly '{identity}' already loaded at index {id}; duplicate full identities are not silently merged"
+            )));
+        }
+        let id = self.assemblies.len();
+        self.assemblies
+            .try_reserve(1)
+            .map_err(|error| Error::ResourceLimit(error.to_string()))?;
+        self.assembly_identities
+            .try_reserve(1)
+            .map_err(|error| Error::ResourceLimit(error.to_string()))?;
+        self.reserve_metadata_admission()?;
+        self.assembly_identities.insert(identity, id);
+        self.assemblies.push(Arc::new(assembly));
+        self.commit_metadata_admission(0);
+        self.notify_host_assembly_loaded(id)?;
+        Ok(id)
+    }
+    /// Installs (or clears) a host fallback for bodyless methods that have no
+    /// registered internal-call binding, allowing an external guest runtime
+    /// (such as IL2CPP) to execute managed methods invoked by the host.
+    pub fn set_external_method_fallback(&mut self, callback: Option<ClosedMethodCallback>) {
+        self.external_method_fallback = callback;
+        self.reset_prepared();
     }
     fn admit_assembly(&mut self, bytes: &[u8]) -> Result<usize> {
         self.check_metadata_admission(bytes.len())?;
@@ -1576,6 +1608,10 @@ impl Runtime {
                 return Err(Error::Unsupported("native vararg invocation requires a host binding".into()).into());
             }
             if definition.body.is_none() {
+                if let Some(callback) = self.external_method_fallback.clone() {
+                    let call = prepare(self, PreparedAction::Closed(callback));
+                    return self.run_prepared_call(&call, &method, &args);
+                }
                 let call = prepare(self, PreparedAction::External(ext));
                 return self.run_prepared_call(&call, &method, &args);
             }

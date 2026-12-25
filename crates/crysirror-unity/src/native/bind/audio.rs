@@ -12,6 +12,7 @@ pub(crate) mod loading;
 pub(crate) mod output;
 pub(crate) mod remaining;
 pub(crate) mod clip_provider;
+pub(crate) mod random_container;
 mod legacy3;
 mod lowpass_2019;
 use super::{

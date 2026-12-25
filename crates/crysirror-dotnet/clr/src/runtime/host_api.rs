@@ -130,6 +130,32 @@ impl Runtime {
             .cloned()
     }
 
+    /// The callback behind an exact signature binding, if registered.
+    pub fn exact_callback(&self, key: &MethodKey) -> Option<HostCallback> {
+        self.bindings.get(key).cloned()
+    }
+
+    /// Resolves either an exact binding matching `parameter_types` or a
+    /// name/arity binding for `type_name::name`.
+    pub fn any_callback(
+        &self,
+        type_name: &str,
+        name: &str,
+        parameter_types: &[String],
+        is_static: bool,
+    ) -> Option<HostCallback> {
+        let key = MethodKey {
+            type_name: type_name.into(),
+            name: name.into(),
+            parameter_types: parameter_types.to_vec(),
+            is_static,
+        };
+        self.bindings
+            .get(&key)
+            .cloned()
+            .or_else(|| self.named_callback(type_name, name, parameter_types.len(), is_static))
+    }
+
     pub(crate) fn host_binding(&self, key: &MethodKey) -> Option<HostCallback> {
         if let Some(callback) = self.bindings.get(key) {
             return Some(callback.clone());

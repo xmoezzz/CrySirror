@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! An x86-64 guest: registers, memory, cooperative threads and the run loop.
 use icicle_vm::cpu::mem::{Mapping, perm};
-use icicle_vm::cpu::{Config, Regs};
+use icicle_vm::cpu::{Config, Regs, ValueSource};
 use icicle_vm::{Vm, VmExit};
 use pcode::VarNode;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 pub const STUBS: u64 = 0x7ff0_0000_0000;
+const MAX_STUBS: usize = 0x1_0000;
+pub const STUBS_LEN: u64 = (MAX_STUBS as u64) * 16;
 pub const RETURN: u64 = STUBS;
 pub const CONSOLIDATED: u64 = STUBS + 16;
 const RW: u8 = perm::READ | perm::WRITE | perm::INIT | perm::MAP;
@@ -50,12 +52,34 @@ pub enum Wait {
     Condition { var: u64, cs: u64 },
     Yield,
     Semaphore(u64),
+    Address { addr: u64, size: usize, undesired: Vec<u8> },
+}
+
+/// An active guest call driven step by step by the host so that intercepted
+/// imports can run without keeping the `Machine` borrowed across reentrant
+/// host -> guest -> host calls.
+pub struct CallFrame {
+    regs: Regs,
+    me: usize,
+    floor: u64,
+    ret: u64,
+    pending: Option<(u64, u64)>,
+}
+
+/// Where [`Machine::resume_call`] stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pause {
+    Returned(u64),
+    Import(String),
 }
 
 /// The guest's read-only `C:\\game` directory. Paths are relative, separated by `/`.
 pub trait Files {
     fn read(&self, path: &str) -> Option<Arc<Vec<u8>>>;
     fn stat(&self, path: &str) -> Option<Stat>;
+    fn list(&self, _path: &str) -> Vec<String> {
+        vec![]
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stat {
@@ -117,6 +141,8 @@ pub struct Machine {
     tls_dir: Option<(u64, u64, u64, u64)>,
     pub files: Box<dyn Files>,
     provided: HashMap<String, Import>,
+    intercepted: HashSet<String>,
+    pub address_wakes: HashMap<u64, u32>,
     pub consolidated: Vec<(u64, u64)>,
     pub trace: bool,
 }
@@ -177,10 +203,12 @@ impl Machine {
             tls_dir: None,
             files,
             provided: HashMap::new(),
+            intercepted: HashSet::new(),
+            address_wakes: HashMap::new(),
             consolidated: vec![],
             trace: false,
         };
-        let code: Vec<u8> = (0..0x1000)
+        let code: Vec<u8> = (0..MAX_STUBS)
             .flat_map(|_| {
                 [
                     0x49, 0x89, 0xca, 0x0f, 0x05, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
@@ -205,6 +233,22 @@ impl Machine {
     pub fn provide(&mut self, name: &str, f: Import) -> u64 {
         self.provided.insert(name.into(), f);
         self.stub(name)
+    }
+    /// Marks an import to yield [`Pause::Import`] during [`Self::resume_call`]
+    /// without storing a closure inside the machine (avoiding reference cycles
+    /// when a host bridge owns the machine).
+    pub fn intercept(&mut self, name: &str) -> u64 {
+        self.intercepted.insert(name.into());
+        self.stub(name)
+    }
+    /// Whether the loaded image exports `name`.
+    pub fn has_export(&self, name: &str) -> bool {
+        self.exports.contains_key(name)
+    }
+    /// Invokes a previously registered [`Self::provide`] callback directly.
+    pub fn call_provided(&mut self, name: &str) -> Option<Res<Out>> {
+        let f = self.provided.get(name).cloned()?;
+        Some(f(self))
     }
     pub fn map(&mut self, at: u64, len: u64) -> Res<()> {
         if self
@@ -357,15 +401,14 @@ impl Machine {
     /// The raw bits of a floating-point argument.
     pub fn float_arg(&mut self, i: usize) -> Res<u64> {
         if i < 4 {
-            Ok(self.vm.cpu.read_reg(self.xmm[i].slice(0, 8)))
+            Ok(self.vm.cpu.read_var::<u128>(self.xmm[i]) as u64)
         } else {
             self.arg(i)
         }
     }
     /// Sets the floating-point result of the current import.
     pub fn return_float(&mut self, bits: u64) {
-        let low = self.xmm[0].slice(0, 8);
-        self.vm.cpu.write_reg(low, bits);
+        self.vm.cpu.write_var::<u128>(self.xmm[0], u128::from(bits));
     }
     pub fn arg(&mut self, i: usize) -> Res<u64> {
         match i {
@@ -383,6 +426,10 @@ impl Machine {
         if let Some(&s) = self.stub_of.get(name) {
             return s;
         }
+        assert!(
+            self.names.len() < MAX_STUBS,
+            "guest import stub table exhausted ({MAX_STUBS} entries)"
+        );
         let at = STUBS + 16 * self.names.len() as u64;
         self.names.push(name.into());
         self.calls.push(0);
@@ -580,7 +627,12 @@ impl Machine {
     pub fn call(&mut self, f: u64, args: &[u64]) -> Res<u64> {
         self.call_to(f, args, RETURN)
     }
-    pub fn call_to(&mut self, f: u64, args: &[u64], ret: u64) -> Res<u64> {
+    /// Prepares a guest call on the current thread to be driven by
+    /// [`Self::resume_call`], [`Self::complete_import`] and [`Self::end_call`].
+    pub fn begin_call(&mut self, f: u64, args: &[u64]) -> Res<CallFrame> {
+        self.begin_call_to(f, args, RETURN)
+    }
+    pub fn begin_call_to(&mut self, f: u64, args: &[u64], ret: u64) -> Res<CallFrame> {
         let regs = self.vm.cpu.regs.clone();
         let me = self.current;
         let mut sp = (self.reg(4) - 0x100 - 8 * args.len().max(4) as u64) & !15;
@@ -597,21 +649,33 @@ impl Machine {
         self.w64(sp, ret)?;
         self.set(4, sp);
         self.vm.cpu.write_pc(f);
-        self.run(me, sp, ret)?;
-        let v = self.reg(0);
-        self.vm.cpu.regs = regs;
+        Ok(CallFrame {
+            regs,
+            me,
+            floor: sp,
+            ret,
+            pending: None,
+        })
+    }
+    /// Restores the caller's registers after [`Pause::Returned`].
+    pub fn end_call(&mut self, frame: CallFrame) {
+        self.vm.cpu.regs = frame.regs;
         let pc = self.vm.cpu.read_pc();
         self.vm.cpu.write_pc(pc);
-        Ok(v)
     }
-    fn run(&mut self, me: usize, floor: u64, ret: u64) -> Res<()> {
+    /// Runs guest code until `frame` returns or hits an intercepted/provided import.
+    /// Built-in Win32 imports are answered internally.
+    pub fn resume_call(&mut self, frame: &mut CallFrame) -> Res<Pause> {
+        if frame.pending.is_some() {
+            return bad("resume_call called while an import is still pending");
+        }
         loop {
             let exit = self.vm.run();
             let pc = self.vm.cpu.read_pc();
             if !matches!(
                 exit,
                 VmExit::UnhandledException((icicle_vm::cpu::ExceptionCode::Syscall, _))
-            ) || pc & !0xffff != STUBS
+            ) || !(STUBS..STUBS + STUBS_LEN).contains(&pc)
             {
                 return bad(format!(
                     "{exit:?} at {}\n{}",
@@ -620,11 +684,11 @@ impl Machine {
                 ));
             }
             let stub = pc & !15;
-            if stub == ret && self.current == me && self.reg(4) == floor + 8 {
-                return Ok(());
+            if stub == frame.ret && self.current == frame.me && self.reg(4) == frame.floor + 8 {
+                return Ok(Pause::Returned(self.reg(0)));
             }
             if stub == RETURN || stub == CONSOLIDATED {
-                if self.current == me {
+                if self.current == frame.me {
                     return bad("return to an unexpected frame");
                 }
                 let c = self.current;
@@ -649,34 +713,85 @@ impl Machine {
                     self.place(back)
                 );
             }
-            let found = self.provided.get(&name).cloned();
-            let out = match match found {
-                Some(f) => f(self),
-                None => crate::win32::call(self, &name),
-            } {
+            if self.intercepted.contains(&name) || self.provided.contains_key(&name) {
+                frame.pending = Some((sp, back));
+                return Ok(Pause::Import(name));
+            }
+            let out = match crate::win32::call(self, &name) {
                 Err(Stop::Jumped) => Out::Jumped,
                 r => r?,
             };
-            match out {
-                Out::Ret(v) => {
-                    self.set(0, v);
-                    self.set(4, sp + 8);
-                    self.vm.cpu.write_pc(back);
+            self.apply_import_outcome(frame.me, frame.floor, sp, back, out)?;
+        }
+    }
+    /// Delivers the host result of a [`Pause::Import`] back to the guest.
+    pub fn complete_import(&mut self, frame: &mut CallFrame, out: Res<Out>) -> Res<()> {
+        let Some((sp, back)) = frame.pending.take() else {
+            return bad("complete_import called with no pending import");
+        };
+        let out = match out {
+            Err(Stop::Jumped) => Out::Jumped,
+            r => r?,
+        };
+        self.apply_import_outcome(frame.me, frame.floor, sp, back, out)
+    }
+    fn apply_import_outcome(
+        &mut self,
+        me: usize,
+        floor: u64,
+        sp: u64,
+        back: u64,
+        out: Out,
+    ) -> Res<()> {
+        match out {
+            Out::Ret(v) => {
+                self.set(0, v);
+                self.set(4, sp + 8);
+                self.vm.cpu.write_pc(back);
+            }
+            Out::Wait(w) => {
+                let ms = std::mem::replace(&mut self.threads[self.current].result, u64::MAX);
+                let until = (ms != u64::MAX)
+                    .then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+                self.set(4, sp + 8);
+                self.vm.cpu.write_pc(back);
+                let c = self.current;
+                self.threads[c].waiting = Some((w, until));
+                self.pick()?;
+            }
+            Out::Jumped => {
+                if self.current == me && self.reg(4) > floor {
+                    return Err(Stop::Jumped);
                 }
-                Out::Wait(w) => {
-                    let ms = std::mem::replace(&mut self.threads[self.current].result, u64::MAX);
-                    let until = (ms != u64::MAX)
-                        .then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms));
-                    self.set(4, sp + 8);
-                    self.vm.cpu.write_pc(back);
-                    let c = self.current;
-                    self.threads[c].waiting = Some((w, until));
-                    self.pick()?;
+            }
+        }
+        Ok(())
+    }
+    pub fn call_to(&mut self, f: u64, args: &[u64], ret: u64) -> Res<u64> {
+        let mut frame = self.begin_call_to(f, args, ret)?;
+        loop {
+            match self.resume_call(&mut frame) {
+                Ok(Pause::Returned(v)) => {
+                    self.end_call(frame);
+                    return Ok(v);
                 }
-                Out::Jumped => {
-                    if self.current == me && self.reg(4) > floor {
-                        return Err(Stop::Jumped);
+                Ok(Pause::Import(name)) => {
+                    let out = match self.provided.get(&name).cloned() {
+                        Some(f) => f(self),
+                        None => crate::win32::call(self, &name),
+                    };
+                    if let Err(e) = self.complete_import(&mut frame, out) {
+                        if !matches!(e, Stop::Jumped) {
+                            self.end_call(frame);
+                        }
+                        return Err(e);
                     }
+                }
+                Err(e) => {
+                    if !matches!(e, Stop::Jumped) {
+                        self.end_call(frame);
+                    }
+                    return Err(e);
                 }
             }
         }
@@ -701,6 +816,9 @@ impl Machine {
                                         continue;
                                     }
                                     self.locks.insert(cs, (id, 1));
+                                    0
+                                } else if matches!(w, Wait::Address { .. }) {
+                                    self.threads[id].error = 1460;
                                     0
                                 } else {
                                     0x102
@@ -738,7 +856,7 @@ impl Machine {
         }
     }
     pub fn place(&self, pc: u64) -> String {
-        if pc >= STUBS {
+        if (STUBS..STUBS + STUBS_LEN).contains(&pc) {
             return self
                 .names
                 .get(((pc - STUBS) / 16) as usize)

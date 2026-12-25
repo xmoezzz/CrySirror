@@ -111,7 +111,100 @@ fn textures(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::I64(super::material::raw_size(e, id)? as i64)))
     });
-    // All levels stay resident, so a mipmap limit never applies.
+    // Mipmap limit groups (Unity 2022.2–6000.7): all mip levels stay resident
+    // on the renderer, while group names and per-group settings are tracked so
+    // script queries and edits round-trip cleanly.
+    const MIP_GROUPS: &str = "UnityEngine.TextureMipmapLimitGroups";
+    on(vm, e, MIP_GROUPS, &["CreateGroup"], 1, STATIC, |e, vm, a| {
+        let name = crate::native::text(vm, &a[0])?;
+        crate::native::lock(&e.mipmap_limit_groups, "mipmap limit groups")?
+            .entry(name)
+            .or_insert((0, 0));
+        Ok(None)
+    });
+    on(vm, e, MIP_GROUPS, &["RemoveGroup"], 1, STATIC, |e, vm, a| {
+        let name = crate::native::text(vm, &a[0])?;
+        crate::native::lock(&e.mipmap_limit_groups, "mipmap limit groups")?.remove(&name);
+        Ok(None)
+    });
+    on(vm, e, MIP_GROUPS, &["HasGroup"], 1, STATIC, |e, vm, a| {
+        let name = crate::native::text(vm, &a[0])?;
+        let exists = crate::native::lock(&e.mipmap_limit_groups, "mipmap limit groups")?
+            .contains_key(&name);
+        Ok(boolean(exists))
+    });
+    on(vm, e, MIP_GROUPS, &["GetGroups"], 0, STATIC, |e, vm, _| {
+        let names: Vec<String> = crate::native::lock(&e.mipmap_limit_groups, "mipmap limit groups")?
+            .keys()
+            .cloned()
+            .collect();
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            out.push(e.string(vm, &name)?.unwrap_or(Value::Null));
+        }
+        let ty = vm.builtin("System.String");
+        Ok(Some(Value::Object(vm.new_array(ty, out)?)))
+    });
+    const QUALITY: &str = "UnityEngine.QualitySettings";
+    on(vm, e, QUALITY, &["GetTextureMipmapLimitSettings", "GetTextureMipmapLimitSettings_Injected"], 1, STATIC, |e, vm, a| {
+        let name = crate::native::text(vm, &a[0])?;
+        let (behavior, limit) = crate::native::lock(&e.mipmap_limit_groups, "mipmap limit groups")?
+            .get(&name)
+            .copied()
+            .unwrap_or((0, 0));
+        if let Some(ty) = e.managed_type_if_loaded(vm, "UnityEngine.TextureMipmapLimitSettings")? {
+            let mut val = vm.default_value(&ty)?;
+            if let Value::Struct(mut sv) = val {
+                for (fh, slot) in &mut sv.fields {
+                    let fname = vm.assembly(fh.assembly)?.field(fh.token)?.name.clone();
+                    match fname.as_str() {
+                        "limitBiasMode" => *slot = Value::I32(behavior),
+                        "limitBias" => *slot = Value::I32(limit),
+                        _ => {}
+                    }
+                }
+                val = Value::Struct(sv);
+            }
+            return Ok(Some(val));
+        }
+        Ok(Some(Value::I32(limit)))
+    });
+    on(vm, e, QUALITY, &["GetTextureMipmapLimitSettings_Injected"], 2, STATIC, |e, vm, a| {
+        let name = crate::native::text(vm, &a[0])?;
+        let (behavior, limit) = crate::native::lock(&e.mipmap_limit_groups, "mipmap limit groups")?
+            .get(&name)
+            .copied()
+            .unwrap_or((0, 0));
+        if let Some(ty) = e.managed_type_if_loaded(vm, "UnityEngine.TextureMipmapLimitSettings")? {
+            let mut val = vm.default_value(&ty)?;
+            if let Value::Struct(mut sv) = val {
+                for (fh, slot) in &mut sv.fields {
+                    let fname = vm.assembly(fh.assembly)?.field(fh.token)?.name.clone();
+                    match fname.as_str() {
+                        "limitBiasMode" => *slot = Value::I32(behavior),
+                        "limitBias" => *slot = Value::I32(limit),
+                        _ => {}
+                    }
+                }
+                val = Value::Struct(sv);
+            }
+            put(vm, &a[1], val)?;
+        }
+        Ok(None)
+    });
+    on(vm, e, QUALITY, &["SetTextureMipmapLimitSettings", "SetTextureMipmapLimitSettings_Injected"], 2, STATIC, |e, vm, a| {
+        let name = crate::native::text(vm, &a[0])?;
+        let v = crate::native::math::deref(vm, &a[1])?;
+        let behavior = super::extras::get_field(vm, &v, "limitBiasMode")
+            .and_then(|x| x.as_i32())
+            .unwrap_or(0);
+        let limit = super::extras::get_field(vm, &v, "limitBias")
+            .and_then(|x| x.as_i32())
+            .unwrap_or(0);
+        crate::native::lock(&e.mipmap_limit_groups, "mipmap limit groups")?
+            .insert(name, (behavior, limit));
+        Ok(None)
+    });
     for owner in [T2, "UnityEngine.Texture2DArray"] {
         on(vm, e, owner, &["SetIgnoreMipmapLimitAndReload"], 1, INSTANCE, |e, _, a| {
             let id = e.world()?.id(&a[0])?;
@@ -124,7 +217,15 @@ fn textures(vm: &mut Runtime, e: &Shared) {
             Ok(boolean(get_num(e, id, "m_IgnoreMipmapLimit", 0.)? != 0.))
         });
         on(vm, e, owner, &["get_activeMipmapLimit"], 0, INSTANCE, |_, _, _| Ok(Some(Value::I32(0))));
-        on(vm, e, owner, &["get_mipmapLimitGroup"], 0, INSTANCE, |e, vm, _| e.string(vm, ""));
+        on(vm, e, owner, &["get_mipmapLimitGroup"], 0, INSTANCE, |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            let name = props::with_fields(e, id, |f, _| {
+                f.string("m_MipmapLimitGroupName")
+                    .unwrap_or("")
+                    .to_owned()
+            })?;
+            e.string(vm, &name)
+        });
     }
     on(vm, e, "UnityEngine.RenderTexture", &["ApplyDynamicScale"], 0, INSTANCE, |_, _, _| Ok(None));
 }
@@ -258,25 +359,8 @@ fn objects(vm: &mut Runtime, e: &Shared) {
             Ok(boolean(if start { s.started } else { s.awoken }))
         });
     }
-    const AS: &str = "UnityEngine.AudioSource";
-    // The clip property is the resource property restricted to clips.
-    if let (Some(get), Some(set)) = (super::generated_wrappers::shared(vm, e, AS, "get_clip", 0, INSTANCE), super::generated_wrappers::shared(vm, e, AS, "set_clip", 1, INSTANCE)) {
-        // From 6000.3 both properties go through the generator object.
-        on(vm, e, AS, &["get_resource", "get_generatorObject"], 0, INSTANCE, move |_, vm, a| get(vm, a));
-        on(vm, e, AS, &["set_resource", "set_generatorObject"], 1, INSTANCE, move |e, vm, a| {
-            let playable = {
-                let w = e.world()?;
-                w.try_id(&a[1]).map(|id| w.obj(id).map(|o| o.class == 83)).transpose()?
-            };
-            if playable == Some(false) {
-                return Err(crate::native::host("AudioSource.resource: only clips can be played"));
-            }
-            set(vm, a)
-        });
-    }
-    on(vm, e, AS, &["get_isContainerPlaying"], 0, INSTANCE, |_, _, _| Ok(boolean(false)));
-    on(vm, e, AS, &["SkipToNextElementIfHasContainer"], 0, INSTANCE, |_, _, _| Ok(None));
-    on(vm, e, AS, &["GetAudioRandomContainerRuntimeMeterValue"], 0, INSTANCE, |_, _, _| Ok(Some(Value::F32(0.))));
+    // AudioSource.resource / AudioRandomContainer bindings live in `audio::random_container`.
+    super::audio::random_container::install(vm, e);
     const PROBES: &str = "UnityEngine.LightProbes";
     for (name, base) in [("get_countSelf", "get_count"), ("get_cellCountSelf", "get_cellCount"), ("GetPositionsSelf", "get_positions")] {
         if let Some(f) = super::generated_wrappers::shared(vm, e, PROBES, base, 0, INSTANCE) {

@@ -62,9 +62,49 @@ pub(crate) struct Batch {
     arrays: BTreeMap<i32, Array>,
 }
 
+struct V2Batch {
+    buffer_handle: u32,
+    _buffer_offset: u32,
+    _window_size: u32,
+    _metadata: Vec<u8>,
+}
+
 struct Group {
     object: Arc<RootedObject>,
+    is_v2: bool,
     batches: Vec<Batch>,
+    next_mesh_id: u32,
+    next_material_id: u32,
+    next_batch_id: u32,
+    meshes: BTreeMap<u32, i32>,
+    materials: BTreeMap<u32, i32>,
+    v2_batches: BTreeMap<u32, V2Batch>,
+    global_bounds: Option<BatchBounds>,
+    picking_material: Option<i32>,
+    error_material: Option<i32>,
+    loading_material: Option<i32>,
+    enabled_view_types: Vec<i32>,
+}
+
+impl Group {
+    fn new(object: Arc<RootedObject>, is_v2: bool) -> Self {
+        Self {
+            object,
+            is_v2,
+            batches: Vec::new(),
+            next_mesh_id: 1,
+            next_material_id: 1,
+            next_batch_id: 1,
+            meshes: BTreeMap::new(),
+            materials: BTreeMap::new(),
+            v2_batches: BTreeMap::new(),
+            global_bounds: None,
+            picking_material: None,
+            error_material: None,
+            loading_material: None,
+            enabled_view_types: Vec::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -76,7 +116,9 @@ pub(crate) struct Groups {
 impl Groups {
     /// Whether any group holds a batch.
     pub(crate) fn any(&self) -> bool {
-        self.live.values().any(|g| !g.batches.is_empty())
+        self.live
+            .values()
+            .any(|g| !g.batches.is_empty() || !g.v2_batches.is_empty())
     }
 }
 
@@ -162,8 +204,38 @@ fn matrices(e: &Engine, vm: &mut Runtime, b: &mut Batch, keep: Option<Vec<u8>>) 
     Ok(())
 }
 
+fn encode_u32_id(e: &Engine, vm: &mut Runtime, type_name: &str, value: u32) -> R<Value> {
+    if let Some(ty) = e.managed_type_if_loaded(vm, type_name)? {
+        if let Some(size) = vm.unmanaged_size(&ty)?
+            && size >= 4
+        {
+            let mut bytes = vec![0u8; size];
+            bytes[..4].copy_from_slice(&value.to_le_bytes());
+            return vm.native_value_from_image(&ty, &bytes);
+        }
+    }
+    Ok(Value::I32(value as i32))
+}
+
+fn decode_u32_id(vm: &mut Runtime, v: &Value) -> R<u32> {
+    match crate::native::math::deref(vm, v)? {
+        Value::Struct(s) => {
+            let ty = s.ty.clone();
+            let bytes = vm.native_value_image(&ty, &Value::Struct(s))?;
+            if bytes.len() >= 4 {
+                return Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+            }
+            Ok(0)
+        }
+        Value::I32(n) => Ok(n as u32),
+        Value::I64(n) => Ok(n as u32),
+        Value::NativeInt(n) => Ok(n as u32),
+        _ => Ok(0),
+    }
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if !super::is_2019(&e.unity_version) {
+    if !e.since(2019, 1) {
         return;
     }
     on(vm, e, BRG, &["Create"], 1, true, |e, vm, a| {
@@ -171,7 +243,16 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let mut g = e.gfx()?;
         g.brg.next = g.brg.next.checked_add(1).ok_or_else(|| host("BatchRendererGroup handles exhausted"))?;
         let id = g.brg.next;
-        g.brg.live.insert(id, Group { object, batches: Vec::new() });
+        g.brg.live.insert(id, Group::new(object, false));
+        Ok(Some(Value::NativeInt(id)))
+    });
+    // Unity 2022.2–6000.7 BatchRendererGroup v2 constructor: Create(this, userContext).
+    on(vm, e, BRG, &["Create"], 2, true, |e, vm, a| {
+        let object = Arc::new(vm.root(a[0].as_object()?)?);
+        let mut g = e.gfx()?;
+        g.brg.next = g.brg.next.checked_add(1).ok_or_else(|| host("BatchRendererGroup handles exhausted"))?;
+        let id = g.brg.next;
+        g.brg.live.insert(id, Group::new(object, true));
         Ok(Some(Value::NativeInt(id)))
     });
     on(vm, e, BRG, &["Destroy"], 1, true, |e, vm, a| {
@@ -180,6 +261,272 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             for b in group.batches {
                 release(vm, b)?;
             }
+        }
+        Ok(None)
+    });
+    // BRG v2 static hardware limit queries (2022.2–6000.7).
+    on(vm, e, BRG, &["GetConstantBufferMaxWindowSize"], 0, true, |_, _, _| {
+        Ok(Some(Value::I32(65536)))
+    });
+    on(vm, e, BRG, &["GetConstantBufferOffsetAlignment"], 0, true, |_, _, _| {
+        Ok(Some(Value::I32(256)))
+    });
+    on(vm, e, BRG, &["GetBufferTarget", "get_BufferTarget"], 0, true, |_, _, _| {
+        // BatchBufferTarget.ConstantBuffer = 1
+        Ok(Some(Value::I32(1)))
+    });
+    on(vm, e, BRG, &["OcclusionTestAABB", "OcclusionTestAABB_Injected"], 2, true, |_, _, _| {
+        Ok(Some(Value::I32(1)))
+    });
+    // BRG v2 resource registration: Mesh / Material <-> BatchMeshID / BatchMaterialID.
+    on(vm, e, BRG, &["RegisterMesh", "RegisterMesh_Injected"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let mesh_id = e.world()?.id(&a[1])?;
+        let mut g = e.gfx()?;
+        let group = g.brg.live.get_mut(&h).ok_or_else(|| host("destroyed BatchRendererGroup"))?;
+        let bid = group.next_mesh_id;
+        group.next_mesh_id = group.next_mesh_id.wrapping_add(1).max(1);
+        group.meshes.insert(bid, mesh_id);
+        drop(g);
+        encode_u32_id(e, vm, "UnityEngine.Rendering.BatchMeshID", bid).map(Some)
+    });
+    on(vm, e, BRG, &["RegisterMesh_Injected"], 2, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let mesh_id = e.world()?.id(&a[1])?;
+        let mut g = e.gfx()?;
+        let group = g.brg.live.get_mut(&h).ok_or_else(|| host("destroyed BatchRendererGroup"))?;
+        let bid = group.next_mesh_id;
+        group.next_mesh_id = group.next_mesh_id.wrapping_add(1).max(1);
+        group.meshes.insert(bid, mesh_id);
+        drop(g);
+        let v = encode_u32_id(e, vm, "UnityEngine.Rendering.BatchMeshID", bid)?;
+        crate::native::math::put(vm, &a[2], v)?;
+        Ok(None)
+    });
+    on(vm, e, BRG, &["UnregisterMesh", "UnregisterMesh_Injected"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let bid = decode_u32_id(vm, &a[1])?;
+        if let Some(group) = e.gfx()?.brg.live.get_mut(&h) {
+            group.meshes.remove(&bid);
+        }
+        Ok(None)
+    });
+    on(vm, e, BRG, &["GetRegisteredMesh", "GetRegisteredMesh_Injected"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let bid = decode_u32_id(vm, &a[1])?;
+        let id = e.gfx()?.brg.live.get(&h).and_then(|g| g.meshes.get(&bid).copied());
+        Ok(Some(e.world()?.wrapper_opt(id)))
+    });
+    on(vm, e, BRG, &["RegisterMaterial", "RegisterMaterial_Injected"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let mat_id = e.world()?.id(&a[1])?;
+        let mut g = e.gfx()?;
+        let group = g.brg.live.get_mut(&h).ok_or_else(|| host("destroyed BatchRendererGroup"))?;
+        let bid = group.next_material_id;
+        group.next_material_id = group.next_material_id.wrapping_add(1).max(1);
+        group.materials.insert(bid, mat_id);
+        drop(g);
+        encode_u32_id(e, vm, "UnityEngine.Rendering.BatchMaterialID", bid).map(Some)
+    });
+    on(vm, e, BRG, &["RegisterMaterial_Injected"], 2, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let mat_id = e.world()?.id(&a[1])?;
+        let mut g = e.gfx()?;
+        let group = g.brg.live.get_mut(&h).ok_or_else(|| host("destroyed BatchRendererGroup"))?;
+        let bid = group.next_material_id;
+        group.next_material_id = group.next_material_id.wrapping_add(1).max(1);
+        group.materials.insert(bid, mat_id);
+        drop(g);
+        let v = encode_u32_id(e, vm, "UnityEngine.Rendering.BatchMaterialID", bid)?;
+        crate::native::math::put(vm, &a[2], v)?;
+        Ok(None)
+    });
+    on(vm, e, BRG, &["UnregisterMaterial", "UnregisterMaterial_Injected"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let bid = decode_u32_id(vm, &a[1])?;
+        if let Some(group) = e.gfx()?.brg.live.get_mut(&h) {
+            group.materials.remove(&bid);
+        }
+        Ok(None)
+    });
+    on(vm, e, BRG, &["GetRegisteredMaterial", "GetRegisteredMaterial_Injected"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let bid = decode_u32_id(vm, &a[1])?;
+        let id = e.gfx()?.brg.live.get(&h).and_then(|g| g.materials.get(&bid).copied());
+        Ok(Some(e.world()?.wrapper_opt(id)))
+    });
+    // Batch registration of meshes/materials by instance-id arrays (6000.x).
+    for (name, is_mesh) in [("RegisterMeshes", true), ("RegisterMaterials", false)] {
+        on(vm, e, BRG, &[name], 2, false, move |e, vm, a| {
+            let h = handle(vm, &a[0])?;
+            let src_bytes = vm.span_image(&a[1])?;
+            let stride = super::entity_ids::stride(e, vm)?;
+            let mut out_bytes = Vec::with_capacity((src_bytes.len() / stride.max(4)) * 4);
+            let mut g = e.gfx()?;
+            let group = g.brg.live.get_mut(&h).ok_or_else(|| host("destroyed BatchRendererGroup"))?;
+            for chunk in src_bytes.chunks_exact(stride.max(4)) {
+                let raw = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                let resolved = e.world()?.generation_from_instance_id(raw).unwrap_or(raw);
+                let bid = if is_mesh {
+                    let b = group.next_mesh_id;
+                    group.next_mesh_id = group.next_mesh_id.wrapping_add(1).max(1);
+                    group.meshes.insert(b, resolved);
+                    b
+                } else {
+                    let b = group.next_material_id;
+                    group.next_material_id = group.next_material_id.wrapping_add(1).max(1);
+                    group.materials.insert(b, resolved);
+                    b
+                };
+                out_bytes.extend_from_slice(&bid.to_le_bytes());
+            }
+            drop(g);
+            if !out_bytes.is_empty() {
+                let _ = vm.span_assign_image(&a[2], &out_bytes);
+            }
+            Ok(None)
+        });
+    }
+    // BRG v2 draw-command batches.
+    on(vm, e, BRG, &["AddDrawCommandBatch", "AddDrawCommandBatch_Injected"], 5, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let ptr = a[1].as_native_int()? as usize;
+        let count = usize::try_from(a[2].as_i32()?).unwrap_or(0);
+        let metadata = if ptr != 0 && count > 0 {
+            vm.read_native(ptr, count * 8).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let buffer_handle = decode_u32_id(vm, &a[3])?;
+        let buffer_offset = a[4].as_i32()? as u32;
+        let window_size = a[5].as_i32()? as u32;
+        let mut g = e.gfx()?;
+        let group = g.brg.live.get_mut(&h).ok_or_else(|| host("destroyed BatchRendererGroup"))?;
+        let bid = group.next_batch_id;
+        group.next_batch_id = group.next_batch_id.wrapping_add(1).max(1);
+        group.v2_batches.insert(
+            bid,
+            V2Batch {
+                buffer_handle,
+                _buffer_offset: buffer_offset,
+                _window_size: window_size,
+                _metadata: metadata,
+            },
+        );
+        drop(g);
+        encode_u32_id(e, vm, "UnityEngine.Rendering.BatchID", bid).map(Some)
+    });
+    on(vm, e, BRG, &["AddDrawCommandBatch_Injected"], 6, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let ptr = a[1].as_native_int()? as usize;
+        let count = usize::try_from(a[2].as_i32()?).unwrap_or(0);
+        let metadata = if ptr != 0 && count > 0 {
+            vm.read_native(ptr, count * 8).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let buffer_handle = decode_u32_id(vm, &a[3])?;
+        let buffer_offset = a[4].as_i32()? as u32;
+        let window_size = a[5].as_i32()? as u32;
+        let mut g = e.gfx()?;
+        let group = g.brg.live.get_mut(&h).ok_or_else(|| host("destroyed BatchRendererGroup"))?;
+        let bid = group.next_batch_id;
+        group.next_batch_id = group.next_batch_id.wrapping_add(1).max(1);
+        group.v2_batches.insert(
+            bid,
+            V2Batch {
+                buffer_handle,
+                _buffer_offset: buffer_offset,
+                _window_size: window_size,
+                _metadata: metadata,
+            },
+        );
+        drop(g);
+        let v = encode_u32_id(e, vm, "UnityEngine.Rendering.BatchID", bid)?;
+        crate::native::math::put(vm, &a[6], v)?;
+        Ok(None)
+    });
+    on(vm, e, BRG, &["SetDrawCommandBatchBuffer", "SetDrawCommandBatchBuffer_Injected"], 2, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let bid = decode_u32_id(vm, &a[1])?;
+        let buffer_handle = decode_u32_id(vm, &a[2])?;
+        if let Some(batch) = e.gfx()?.brg.live.get_mut(&h).and_then(|g| g.v2_batches.get_mut(&bid)) {
+            batch.buffer_handle = buffer_handle;
+        }
+        Ok(None)
+    });
+    on(vm, e, BRG, &["RemoveDrawCommandBatch", "RemoveDrawCommandBatch_Injected"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let bid = decode_u32_id(vm, &a[1])?;
+        if let Some(group) = e.gfx()?.brg.live.get_mut(&h) {
+            group.v2_batches.remove(&bid);
+        }
+        Ok(None)
+    });
+    on(vm, e, BRG, &["SetGlobalBounds", "SetGlobalBounds_Injected"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let bounds = BatchBounds::read(e, vm, &a[1])?;
+        if let Some(group) = e.gfx()?.brg.live.get_mut(&h) {
+            group.global_bounds = Some(bounds);
+        }
+        Ok(None)
+    });
+    for (name, slot) in [
+        ("SetPickingMaterial", 0u8),
+        ("SetErrorMaterial", 1),
+        ("SetLoadingMaterial", 2),
+    ] {
+        on(vm, e, BRG, &[name], 1, false, move |e, vm, a| {
+            let h = handle(vm, &a[0])?;
+            let mat = e.world()?.try_id(&a[1]);
+            if let Some(group) = e.gfx()?.brg.live.get_mut(&h) {
+                match slot {
+                    0 => group.picking_material = mat,
+                    1 => group.error_material = mat,
+                    _ => group.loading_material = mat,
+                }
+            }
+            Ok(None)
+        });
+    }
+    on(vm, e, BRG, &["SetEnabledViewTypes"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        let views = if a[1].is_null() {
+            Vec::new()
+        } else {
+            super::renamed6000::elements(vm, &a[1])?
+                .iter()
+                .filter_map(|v| v.as_i32().ok())
+                .collect()
+        };
+        if let Some(group) = e.gfx()?.brg.live.get_mut(&h) {
+            group.enabled_view_types = views;
+        }
+        Ok(None)
+    });
+    on(vm, e, BRG, &["GetThreadedBatchContext", "GetThreadedBatchContext_Injected"], 0, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        if e.managed_type_if_loaded(vm, "UnityEngine.Rendering.ThreadedBatchContext")?.is_some() {
+            let val = named(
+                e,
+                vm,
+                "UnityEngine.Rendering.ThreadedBatchContext",
+                &[("batchRendererGroup", Value::NativeInt(h))],
+            )?;
+            return Ok(Some(val));
+        }
+        Ok(Some(Value::NativeInt(h)))
+    });
+    on(vm, e, BRG, &["GetThreadedBatchContext_Injected"], 1, false, |e, vm, a| {
+        let h = handle(vm, &a[0])?;
+        if e.managed_type_if_loaded(vm, "UnityEngine.Rendering.ThreadedBatchContext")?.is_some() {
+            let val = named(
+                e,
+                vm,
+                "UnityEngine.Rendering.ThreadedBatchContext",
+                &[("batchRendererGroup", Value::NativeInt(h))],
+            )?;
+            crate::native::math::put(vm, &a[1], val)?;
         }
         Ok(None)
     });
@@ -311,7 +658,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 /// Run every group's culling callback for a camera and collect the
 /// instances it left visible, with their per-instance array values.
 pub(crate) fn visible(e: &Engine, vm: &mut Runtime, camera: i32) -> R<Vec<Instance>> {
-    let groups: Vec<(isize, Arc<RootedObject>)> = e.gfx()?.brg.live.iter().map(|(&k, g)| (k, g.object.clone())).collect();
+    let groups: Vec<(isize, Arc<RootedObject>)> = e
+        .gfx()?
+        .brg
+        .live
+        .iter()
+        .filter(|(_, g)| !g.is_v2 && !g.batches.is_empty())
+        .map(|(&k, g)| (k, g.object.clone()))
+        .collect();
     if groups.is_empty() {
         return Ok(Vec::new());
     }

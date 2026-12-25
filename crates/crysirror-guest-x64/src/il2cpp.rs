@@ -10,8 +10,48 @@ pub enum Outcome {
 }
 
 /// A strong reference to a guest object.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle(u64);
+
+/// A reflected field of a guest `Il2CppClass`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldInfo {
+    pub ptr: u64,
+    pub name: String,
+    pub ty: u64,
+    pub flags: u32,
+    pub offset: u32,
+}
+
+/// A reflected method of a guest `Il2CppClass`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MethodInfo {
+    pub ptr: u64,
+    pub name: String,
+    pub flags: u32,
+    pub param_count: u32,
+    pub return_type: u64,
+    pub param_types: Vec<u64>,
+}
+
+/// One argument for [`Il2Cpp::invoke_values`]. Reference types pass their guest
+/// object address directly; value types pass a byte slice copied into temporary
+/// guest storage whose pointer is placed in `il2cpp_runtime_invoke`'s `params`.
+#[derive(Debug, Clone, Copy)]
+pub enum InvokeArg<'a> {
+    Object(u64),
+    Value(&'a [u8]),
+}
+
+/// Prepared buffers for a guest `il2cpp_runtime_invoke` call driven externally
+/// through [`Machine::begin_call`] / [`Machine::resume_call`].
+pub struct PreparedInvoke {
+    pub entry: u64,
+    pub args: [u64; 4],
+    list: u64,
+    thrown: u64,
+    temps: Vec<u64>,
+}
 
 pub struct Il2Cpp {
     images: Vec<(String, u64)>,
@@ -22,8 +62,10 @@ impl Il2Cpp {
     pub fn start(m: &mut Machine, data: &str) -> Res<Self> {
         let dir = m.new_cstr(&format!("C:\\game\\{data}\\il2cpp_data"))?;
         export(m, "il2cpp_set_data_dir", &[dir])?;
+        m.dealloc(dir);
         let name = m.new_cstr("IL2CPP Root Domain")?;
         export(m, "il2cpp_init", &[name])?;
+        m.dealloc(name);
         let domain = export(m, "il2cpp_domain_get", &[])?;
         let count = m.alloc(8)?;
         let list = export(m, "il2cpp_domain_get_assemblies", &[domain, count])?;
@@ -34,14 +76,59 @@ impl Il2Cpp {
             let name = export(m, "il2cpp_image_get_name", &[image])?;
             images.push((m.cstr(name)?, image));
         }
+        m.dealloc(count);
         Ok(Self { images })
     }
+
+    /// Loaded assembly images `(filename, Il2CppImage*)`.
+    pub fn images(&self) -> &[(String, u64)] {
+        &self.images
+    }
+
+    /// Address of an exported `il2cpp_*` function in the loaded DLL.
+    pub fn export_addr(m: &Machine, name: &str) -> Res<u64> {
+        match m.exports.get(name) {
+            Some(&f) => Ok(f),
+            None => bad(format!("the image does not export {name}")),
+        }
+    }
+
     /// Answers an engine call such as `UnityEngine.Time::get_time`.
     pub fn provide(&self, m: &mut Machine, name: &str, f: Import) -> Res<()> {
         let stub = m.provide(name, f);
         let name = m.new_cstr(name)?;
         export(m, "il2cpp_add_internal_call", &[name, stub]).map(drop)
     }
+
+    /// Registers an intercepted stub for an engine call so it yields
+    /// [`crate::Pause::Import`] during [`Machine::resume_call`].
+    pub fn intercept(&self, m: &mut Machine, name: &str) -> Res<()> {
+        let stub = m.intercept(name);
+        let name = m.new_cstr(name)?;
+        export(m, "il2cpp_add_internal_call", &[name, stub]).map(drop)
+    }
+
+    /// Resolves an internal call registered in the guest runtime.
+    pub fn resolve_icall(&self, m: &mut Machine, name: &str) -> Res<u64> {
+        let text = m.new_cstr(name)?;
+        let addr = export(m, "il2cpp_resolve_icall", &[text])?;
+        m.dealloc(text);
+        Ok(addr)
+    }
+
+    /// Every `Il2CppClass*` defined in `image`.
+    pub fn image_classes(&self, m: &mut Machine, image: u64) -> Res<Vec<u64>> {
+        let count = export(m, "il2cpp_image_get_class_count", &[image])?;
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let class = export(m, "il2cpp_image_get_class", &[image, i])?;
+            if class != 0 {
+                out.push(class);
+            }
+        }
+        Ok(out)
+    }
+
     /// A method by assembly, type and name; `None` when stripped.
     pub fn method(
         &self,
@@ -61,29 +148,105 @@ impl Il2Cpp {
             return Ok(None);
         };
         let (ns, class, name) = (m.new_cstr(ns)?, m.new_cstr(class)?, m.new_cstr(name)?);
-        let class = export(m, "il2cpp_class_from_name", &[image, ns, class])?;
-        if class == 0 {
-            return Ok(None);
-        }
-        let method = export(
-            m,
-            "il2cpp_class_get_method_from_name",
-            &[class, name, arity],
-        )?;
+        let cls = export(m, "il2cpp_class_from_name", &[image, ns, class])?;
+        let method = if cls == 0 {
+            0
+        } else {
+            export(m, "il2cpp_class_get_method_from_name", &[cls, name, arity])?
+        };
+        m.dealloc(ns);
+        m.dealloc(class);
+        m.dealloc(name);
         Ok((method != 0).then_some(method))
     }
-    /// Invokes a method; `args` follow `il2cpp_runtime_invoke`.
-    pub fn invoke(&self, m: &mut Machine, method: u64, this: u64, args: &[u64]) -> Res<Outcome> {
-        let (list, thrown) = (m.alloc(8 * args.len() as u64 + 8)?, m.alloc(8)?);
-        for (i, a) in args.iter().enumerate() {
-            m.w64(list + 8 * i as u64, *a)?;
+
+    /// Finds `name` with `arity` parameters on `class` or any of its base classes.
+    pub fn method_in_hierarchy(
+        &self,
+        m: &mut Machine,
+        mut class: u64,
+        name: &str,
+        arity: u64,
+    ) -> Res<Option<u64>> {
+        let text = m.new_cstr(name)?;
+        let mut found = 0;
+        for _ in 0..64 {
+            if class == 0 {
+                break;
+            }
+            found = export(
+                m,
+                "il2cpp_class_get_method_from_name",
+                &[class, text, arity],
+            )?;
+            if found != 0 {
+                break;
+            }
+            class = export(m, "il2cpp_class_get_parent", &[class])?;
         }
-        let value = export(m, "il2cpp_runtime_invoke", &[method, this, list, thrown])?;
-        let exception = m.r64(thrown)?;
-        m.dealloc(list);
-        m.dealloc(thrown);
+        m.dealloc(text);
+        Ok((found != 0).then_some(found))
+    }
+
+    /// Resolves the virtual override of `method` for `object`.
+    pub fn virtual_method(&self, m: &mut Machine, object: u64, method: u64) -> Res<u64> {
+        if !m.has_export("il2cpp_object_get_virtual_method") {
+            return Ok(method);
+        }
+        let resolved = export(m, "il2cpp_object_get_virtual_method", &[object, method])?;
+        Ok(if resolved != 0 { resolved } else { method })
+    }
+
+    /// Allocates guest argument buffers for a reentrant `il2cpp_runtime_invoke`.
+    pub fn prepare_invoke(
+        &self,
+        m: &mut Machine,
+        method: u64,
+        this: u64,
+        args: &[InvokeArg<'_>],
+    ) -> Res<PreparedInvoke> {
+        let entry = Self::export_addr(m, "il2cpp_runtime_invoke")?;
+        let list = m.alloc(8 * args.len() as u64 + 8)?;
+        let thrown = m.alloc(8)?;
+        let mut temps = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            let slot = match arg {
+                InvokeArg::Object(ptr) => *ptr,
+                InvokeArg::Value(bytes) => {
+                    let buf = m.alloc(bytes.len().max(8) as u64)?;
+                    if !bytes.is_empty() {
+                        m.write(buf, bytes)?;
+                    }
+                    temps.push(buf);
+                    buf
+                }
+            };
+            m.w64(list + 8 * i as u64, slot)?;
+        }
+        Ok(PreparedInvoke {
+            entry,
+            args: [method, this, list, thrown],
+            list,
+            thrown,
+            temps,
+        })
+    }
+
+    /// Decodes the return value/exception and frees buffers from [`Self::prepare_invoke`].
+    pub fn finish_invoke(
+        &self,
+        m: &mut Machine,
+        prepared: PreparedInvoke,
+        returned: u64,
+    ) -> Res<Outcome> {
+        let exception = m.r64(prepared.thrown)?;
+        m.dealloc(prepared.list);
+        m.dealloc(prepared.thrown);
+        for buf in prepared.temps {
+            m.dealloc(buf);
+        }
         if exception == 0 {
-            return Ok(Outcome::Returned(value));
+            return Ok(Outcome::Returned(returned));
         }
         let class = export(m, "il2cpp_object_get_class", &[exception])?;
         let name = export(m, "il2cpp_class_get_name", &[class])?;
@@ -91,6 +254,75 @@ impl Il2Cpp {
         let message = self.exception_text(m, exception)?;
         Ok(Outcome::Threw { class, message })
     }
+
+    /// Frees buffers from [`Self::prepare_invoke`] when a call fails before
+    /// [`Self::finish_invoke`] can run.
+    pub fn free_invoke(&self, m: &mut Machine, prepared: PreparedInvoke) {
+        m.dealloc(prepared.list);
+        m.dealloc(prepared.thrown);
+        for buf in prepared.temps {
+            m.dealloc(buf);
+        }
+    }
+
+    /// Invokes a method; `args` follow `il2cpp_runtime_invoke`.
+    pub fn invoke(&self, m: &mut Machine, method: u64, this: u64, args: &[u64]) -> Res<Outcome> {
+        let wrapped: Vec<InvokeArg<'_>> = args.iter().copied().map(InvokeArg::Object).collect();
+        self.invoke_values(m, method, this, &wrapped)
+    }
+
+    /// Invokes a method with typed reference or value-type arguments.
+    pub fn invoke_values(
+        &self,
+        m: &mut Machine,
+        method: u64,
+        this: u64,
+        args: &[InvokeArg<'_>],
+    ) -> Res<Outcome> {
+        let prepared = self.prepare_invoke(m, method, this, args)?;
+        let returned = match m.call(prepared.entry, &prepared.args) {
+            Ok(v) => v,
+            Err(e) => {
+                self.free_invoke(m, prepared);
+                return Err(e);
+            }
+        };
+        self.finish_invoke(m, prepared, returned)
+    }
+
+    /// Runs the parameterless default constructor of a newly allocated guest object.
+    pub fn object_init(&self, m: &mut Machine, object: u64) -> Res<Outcome> {
+        if m.has_export("il2cpp_runtime_object_init_exception") {
+            let thrown = m.alloc(8)?;
+            export(m, "il2cpp_runtime_object_init_exception", &[object, thrown])?;
+            let exception = m.r64(thrown)?;
+            m.dealloc(thrown);
+            if exception == 0 {
+                return Ok(Outcome::Returned(0));
+            }
+            let class = export(m, "il2cpp_object_get_class", &[exception])?;
+            let name = export(m, "il2cpp_class_get_name", &[class])?;
+            let class = m.cstr(name)?;
+            let message = self.exception_text(m, exception)?;
+            return Ok(Outcome::Threw { class, message });
+        }
+        let class = self.class_of(m, object)?;
+        if let Some(ctor) = self.method_in_hierarchy(m, class, ".ctor", 0)? {
+            self.invoke(m, ctor, object, &[])
+        } else {
+            Ok(Outcome::Returned(0))
+        }
+    }
+
+    /// Ensures a class's static constructor has run.
+    pub fn class_init(&self, m: &mut Machine, class: u64) -> Res<()> {
+        if m.has_export("il2cpp_runtime_class_init") {
+            export(m, "il2cpp_runtime_class_init", &[class]).map(drop)
+        } else {
+            Ok(())
+        }
+    }
+
     /// A class by type name in whichever image defines it.
     pub fn class(&self, m: &mut Machine, ns: &str, name: &str) -> Res<Option<u64>> {
         let (ns, name) = (m.new_cstr(ns)?, m.new_cstr(name)?);
@@ -105,6 +337,30 @@ impl Il2Cpp {
         m.dealloc(name);
         Ok((found != 0).then_some(found))
     }
+
+    /// Finds a class in a specific assembly image (by filename or stem).
+    pub fn class_in(
+        &self,
+        m: &mut Machine,
+        assembly: &str,
+        ns: &str,
+        name: &str,
+    ) -> Res<Option<u64>> {
+        let assembly = assembly.trim_end_matches(".dll");
+        let Some(&(_, image)) = self
+            .images
+            .iter()
+            .find(|(n, _)| n.trim_end_matches(".dll").eq_ignore_ascii_case(assembly))
+        else {
+            return Ok(None);
+        };
+        let (ns, name) = (m.new_cstr(ns)?, m.new_cstr(name)?);
+        let found = export(m, "il2cpp_class_from_name", &[image, ns, name])?;
+        m.dealloc(ns);
+        m.dealloc(name);
+        Ok((found != 0).then_some(found))
+    }
+
     /// Whether a method is static, and the full name of its result type.
     pub fn shape(
         &self,
@@ -125,14 +381,317 @@ impl Il2Cpp {
         }
         let flags = export(m, "il2cpp_method_get_flags", &[method, 0])?;
         let result = export(m, "il2cpp_method_get_return_type", &[method])?;
-        let name = export(m, "il2cpp_type_get_name", &[result])?;
-        let result = m.cstr(name)?;
-        export(m, "il2cpp_free", &[name])?;
+        let result = self.type_name(m, result)?;
         Ok(Some((flags & 0x10 != 0, result)))
     }
+
+    /// Like [`Self::shape`], disambiguating overloads with the same name and
+    /// arity by comparing parameter type names when multiple methods match.
+    pub fn shape_for_params(
+        &self,
+        m: &mut Machine,
+        class: u64,
+        name: &str,
+        param_type_names: &[String],
+    ) -> Res<Option<(bool, String)>> {
+        let arity = param_type_names.len();
+        if m.has_export("il2cpp_class_get_methods")
+            && m.has_export("il2cpp_method_get_name")
+            && m.has_export("il2cpp_method_get_param_count")
+            && m.has_export("il2cpp_method_get_param")
+        {
+            let methods = self.methods(m, class)?;
+            let mut candidates: Vec<&MethodInfo> = methods
+                .iter()
+                .filter(|meth| meth.name == name && meth.param_count as usize == arity)
+                .collect();
+            if candidates.len() > 1 {
+                for meth in &candidates {
+                    let mut all_match = true;
+                    for (&pt, expected) in meth.param_types.iter().zip(param_type_names) {
+                        let actual = self.type_name(m, pt)?;
+                        if !param_type_matches(&actual, expected) {
+                            all_match = false;
+                            break;
+                        }
+                    }
+                    if all_match {
+                        let result = self.type_name(m, meth.return_type)?;
+                        return Ok(Some((meth.flags & 0x10 != 0, result)));
+                    }
+                }
+            } else if let Some(meth) = candidates.pop() {
+                let result = self.type_name(m, meth.return_type)?;
+                return Ok(Some((meth.flags & 0x10 != 0, result)));
+            }
+        }
+        self.shape(m, class, name, arity as u64)
+    }
+
     pub fn new_object(&self, m: &mut Machine, class: u64) -> Res<u64> {
         export(m, "il2cpp_object_new", &[class])
     }
+
+    pub fn class_name(&self, m: &mut Machine, class: u64) -> Res<String> {
+        let ptr = export(m, "il2cpp_class_get_name", &[class])?;
+        if ptr == 0 {
+            return Ok(String::new());
+        }
+        m.cstr(ptr)
+    }
+
+    pub fn class_namespace(&self, m: &mut Machine, class: u64) -> Res<String> {
+        let ptr = export(m, "il2cpp_class_get_namespace", &[class])?;
+        if ptr == 0 {
+            return Ok(String::new());
+        }
+        m.cstr(ptr)
+    }
+
+    /// Full CLR-style name (`Namespace.Outer+Inner`).
+    pub fn class_full_name(&self, m: &mut Machine, class: u64) -> Res<String> {
+        let mut chain = Vec::new();
+        let mut cur = class;
+        for _ in 0..32 {
+            chain.push((self.class_namespace(m, cur)?, self.class_name(m, cur)?));
+            match self.class_declaring_type(m, cur)? {
+                Some(outer) if outer != cur => cur = outer,
+                _ => break,
+            }
+        }
+        chain.reverse();
+        let mut out = String::new();
+        for (i, (ns, name)) in chain.into_iter().enumerate() {
+            if i == 0 {
+                if !ns.is_empty() {
+                    out.push_str(&ns);
+                    out.push('.');
+                }
+                out.push_str(&name);
+            } else {
+                out.push('+');
+                out.push_str(&name);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn class_parent(&self, m: &mut Machine, class: u64) -> Res<Option<u64>> {
+        let parent = export(m, "il2cpp_class_get_parent", &[class])?;
+        Ok((parent != 0).then_some(parent))
+    }
+
+    pub fn class_declaring_type(&self, m: &mut Machine, class: u64) -> Res<Option<u64>> {
+        if !m.has_export("il2cpp_class_get_declaring_type") {
+            return Ok(None);
+        }
+        let outer = export(m, "il2cpp_class_get_declaring_type", &[class])?;
+        Ok((outer != 0).then_some(outer))
+    }
+
+    pub fn class_image(&self, m: &mut Machine, class: u64) -> Res<u64> {
+        export(m, "il2cpp_class_get_image", &[class])
+    }
+
+    pub fn class_flags(&self, m: &mut Machine, class: u64) -> Res<u32> {
+        Ok(export(m, "il2cpp_class_get_flags", &[class])? as u32)
+    }
+
+    pub fn class_is_valuetype(&self, m: &mut Machine, class: u64) -> Res<bool> {
+        Ok(export(m, "il2cpp_class_is_valuetype", &[class])? & 0xff != 0)
+    }
+
+    pub fn class_is_enum(&self, m: &mut Machine, class: u64) -> Res<bool> {
+        Ok(export(m, "il2cpp_class_is_enum", &[class])? & 0xff != 0)
+    }
+
+    pub fn class_is_interface(&self, m: &mut Machine, class: u64) -> Res<bool> {
+        if !m.has_export("il2cpp_class_is_interface") {
+            return Ok(self.class_flags(m, class)? & 0x20 != 0);
+        }
+        Ok(export(m, "il2cpp_class_is_interface", &[class])? & 0xff != 0)
+    }
+
+    pub fn class_enum_basetype(&self, m: &mut Machine, class: u64) -> Res<Option<u64>> {
+        if !m.has_export("il2cpp_class_enum_basetype") {
+            return Ok(None);
+        }
+        let ty = export(m, "il2cpp_class_enum_basetype", &[class])?;
+        Ok((ty != 0).then_some(ty))
+    }
+
+    pub fn class_is_assignable_from(
+        &self,
+        m: &mut Machine,
+        class: u64,
+        other: u64,
+    ) -> Res<bool> {
+        Ok(export(m, "il2cpp_class_is_assignable_from", &[class, other])? & 0xff != 0)
+    }
+
+    pub fn class_interfaces(&self, m: &mut Machine, class: u64) -> Res<Vec<u64>> {
+        if !m.has_export("il2cpp_class_get_interfaces") {
+            return Ok(vec![]);
+        }
+        let cursor = m.alloc(8)?;
+        let mut out = vec![];
+        loop {
+            let iface = export(m, "il2cpp_class_get_interfaces", &[class, cursor])?;
+            if iface == 0 {
+                break;
+            }
+            out.push(iface);
+        }
+        m.dealloc(cursor);
+        Ok(out)
+    }
+
+    pub fn class_instance_size(&self, m: &mut Machine, class: u64) -> Res<u32> {
+        Ok(export(m, "il2cpp_class_instance_size", &[class])? as u32)
+    }
+
+    pub fn class_value_size(&self, m: &mut Machine, class: u64) -> Res<(u32, u32)> {
+        let align = m.alloc(4)?;
+        let size = export(m, "il2cpp_class_value_size", &[class, align])? as u32;
+        let alignment = m.r32(align)?;
+        m.dealloc(align);
+        Ok((size, alignment))
+    }
+
+    pub fn class_type(&self, m: &mut Machine, class: u64) -> Res<u64> {
+        export(m, "il2cpp_class_get_type", &[class])
+    }
+
+    pub fn class_from_type(&self, m: &mut Machine, ty: u64) -> Res<u64> {
+        if m.has_export("il2cpp_class_from_type") {
+            export(m, "il2cpp_class_from_type", &[ty])
+        } else {
+            export(m, "il2cpp_class_from_il2cpp_type", &[ty])
+        }
+    }
+
+    /// Resolves a guest `System.Type` (`Il2CppReflectionType*`) to its `Il2CppClass*`.
+    pub fn class_from_system_type(&self, m: &mut Machine, type_obj: u64) -> Res<Option<u64>> {
+        if type_obj == 0 {
+            return Ok(None);
+        }
+        if m.has_export("il2cpp_class_from_system_type") {
+            let class = export(m, "il2cpp_class_from_system_type", &[type_obj])?;
+            return Ok((class != 0).then_some(class));
+        }
+        // Fallback: `Il2CppReflectionType` stores `const Il2CppType* type` right
+        // after the object header (`_impl` / `type` field).
+        let header = self.object_header_size(m)?;
+        let il2cpp_type = m.r64(type_obj + header)?;
+        if il2cpp_type == 0 {
+            return Ok(None);
+        }
+        let class = self.class_from_type(m, il2cpp_type)?;
+        Ok((class != 0).then_some(class))
+    }
+
+    pub fn class_element_class(&self, m: &mut Machine, class: u64) -> Res<u64> {
+        export(m, "il2cpp_class_get_element_class", &[class])
+    }
+
+    pub fn array_class(&self, m: &mut Machine, element_class: u64, rank: u32) -> Res<u64> {
+        export(m, "il2cpp_array_class_get", &[element_class, u64::from(rank)])
+    }
+
+    pub fn type_name(&self, m: &mut Machine, ty: u64) -> Res<String> {
+        let ptr = export(m, "il2cpp_type_get_name", &[ty])?;
+        if ptr == 0 {
+            return Ok(String::new());
+        }
+        let text = m.cstr(ptr)?;
+        if m.has_export("il2cpp_free") {
+            export(m, "il2cpp_free", &[ptr])?;
+        }
+        Ok(text)
+    }
+
+    /// The ECMA-335 `Il2CppTypeEnum` tag (`ELEMENT_TYPE_*`) of `ty`.
+    pub fn type_kind(&self, m: &mut Machine, ty: u64) -> Res<u32> {
+        Ok(export(m, "il2cpp_type_get_type", &[ty])? as u32)
+    }
+
+    pub fn type_is_byref(&self, m: &mut Machine, ty: u64) -> Res<bool> {
+        Ok(export(m, "il2cpp_type_is_byref", &[ty])? & 0xff != 0)
+    }
+
+    pub fn type_class_or_element_class(&self, m: &mut Machine, ty: u64) -> Res<u64> {
+        if m.has_export("il2cpp_type_get_class_or_element_class") {
+            export(m, "il2cpp_type_get_class_or_element_class", &[ty])
+        } else {
+            self.class_from_type(m, ty)
+        }
+    }
+
+    /// All fields declared directly on `class`.
+    pub fn fields(&self, m: &mut Machine, class: u64) -> Res<Vec<FieldInfo>> {
+        let cursor = m.alloc(8)?;
+        let mut out = vec![];
+        loop {
+            let field = export(m, "il2cpp_class_get_fields", &[class, cursor])?;
+            if field == 0 {
+                break;
+            }
+            let name_ptr = export(m, "il2cpp_field_get_name", &[field])?;
+            let name = if name_ptr == 0 {
+                String::new()
+            } else {
+                m.cstr(name_ptr)?
+            };
+            let ty = export(m, "il2cpp_field_get_type", &[field])?;
+            let flags = export(m, "il2cpp_field_get_flags", &[field])? as u32;
+            let offset = export(m, "il2cpp_field_get_offset", &[field])? as u32;
+            out.push(FieldInfo {
+                ptr: field,
+                name,
+                ty,
+                flags,
+                offset,
+            });
+        }
+        m.dealloc(cursor);
+        Ok(out)
+    }
+
+    /// All methods declared directly on `class`.
+    pub fn methods(&self, m: &mut Machine, class: u64) -> Res<Vec<MethodInfo>> {
+        let cursor = m.alloc(8)?;
+        let mut out = vec![];
+        loop {
+            let method = export(m, "il2cpp_class_get_methods", &[class, cursor])?;
+            if method == 0 {
+                break;
+            }
+            let name_ptr = export(m, "il2cpp_method_get_name", &[method])?;
+            let name = if name_ptr == 0 {
+                String::new()
+            } else {
+                m.cstr(name_ptr)?
+            };
+            let flags = export(m, "il2cpp_method_get_flags", &[method, 0])? as u32;
+            let param_count = export(m, "il2cpp_method_get_param_count", &[method])? as u32;
+            let return_type = export(m, "il2cpp_method_get_return_type", &[method])?;
+            let mut param_types = Vec::with_capacity(param_count as usize);
+            for i in 0..param_count {
+                param_types.push(export(m, "il2cpp_method_get_param", &[method, u64::from(i)])?);
+            }
+            out.push(MethodInfo {
+                ptr: method,
+                name,
+                flags,
+                param_count,
+                return_type,
+                param_types,
+            });
+        }
+        m.dealloc(cursor);
+        Ok(out)
+    }
+
     /// Nested classes with their simple names, in declaration order.
     pub fn nested(&self, m: &mut Machine, class: u64) -> Res<Vec<(String, u64)>> {
         let cursor = m.alloc(8)?;
@@ -148,35 +707,69 @@ impl Il2Cpp {
         m.dealloc(cursor);
         Ok(out)
     }
+
     /// The `System.Type` object of a class; the runtime keeps it alive.
     pub fn type_object(&self, m: &mut Machine, class: u64) -> Res<u64> {
         let ty = export(m, "il2cpp_class_get_type", &[class])?;
         export(m, "il2cpp_type_get_object", &[ty])
     }
+
     pub fn class_of(&self, m: &mut Machine, object: u64) -> Res<u64> {
         export(m, "il2cpp_object_get_class", &[object])
     }
-    /// A field's offset from the start of a boxed object.
-    pub fn field_offset(&self, m: &mut Machine, class: u64, name: &str) -> Res<u64> {
+
+    pub fn object_header_size(&self, m: &mut Machine) -> Res<u64> {
+        Ok(export(m, "il2cpp_object_header_size", &[])? & 0xffff_ffff)
+    }
+
+    /// A field's offset from the start of a boxed object, or `None` when absent.
+    pub fn field_offset_opt(&self, m: &mut Machine, class: u64, name: &str) -> Res<Option<u64>> {
         let text = m.new_cstr(name)?;
         let field = export(m, "il2cpp_class_get_field_from_name", &[class, text])?;
         m.dealloc(text);
         if field == 0 {
-            return bad(format!("guest class has no field {name}"));
+            return Ok(None);
         }
-        Ok(export(m, "il2cpp_field_get_offset", &[field])? & 0xffff_ffff)
+        Ok(Some(export(m, "il2cpp_field_get_offset", &[field])? & 0xffff_ffff))
     }
+
+    /// A field's offset from the start of a boxed object.
+    pub fn field_offset(&self, m: &mut Machine, class: u64, name: &str) -> Res<u64> {
+        match self.field_offset_opt(m, class, name)? {
+            Some(offset) => Ok(offset),
+            None => bad(format!("guest class has no field {name}")),
+        }
+    }
+
     /// A field's offset within a value type stored without its box.
     pub fn value_offset(&self, m: &mut Machine, class: u64, name: &str) -> Res<u64> {
-        let header = export(m, "il2cpp_object_header_size", &[])? & 0xffff_ffff;
+        let header = self.object_header_size(m)?;
         match self.field_offset(m, class, name)?.checked_sub(header) {
             Some(offset) => Ok(offset),
             None => bad(format!("guest field {name} lies in the object header")),
         }
     }
+
+    /// Boxes `bytes` into a new guest heap object of value-type `class`.
+    pub fn box_value(&self, m: &mut Machine, class: u64, bytes: &[u8]) -> Res<u64> {
+        let buf = m.alloc(bytes.len().max(8) as u64)?;
+        if !bytes.is_empty() {
+            m.write(buf, bytes)?;
+        }
+        let boxed = export(m, "il2cpp_value_box", &[class, buf])?;
+        m.dealloc(buf);
+        Ok(boxed)
+    }
+
+    /// Pointer to the unboxed payload of a boxed value-type guest object.
+    pub fn unbox(&self, m: &mut Machine, object: u64) -> Res<u64> {
+        export(m, "il2cpp_object_unbox", &[object])
+    }
+
     pub fn new_array(&self, m: &mut Machine, element: u64, length: u64) -> Res<u64> {
         export(m, "il2cpp_array_new", &[element, length])
     }
+
     /// Address of the first element, element count and element size.
     pub fn array(&self, m: &mut Machine, array: u64) -> Res<(u64, u64, u64)> {
         let class = self.class_of(m, array)?;
@@ -185,22 +778,27 @@ impl Il2Cpp {
         let header = export(m, "il2cpp_array_object_header_size", &[])? & 0xffff_ffff;
         Ok((array + header, length, size))
     }
+
     /// Stores a reference inside `owner` so that the collector sees it.
     pub fn set_reference(&self, m: &mut Machine, owner: u64, slot: u64, value: u64) -> Res<()> {
         export(m, "il2cpp_gc_wbarrier_set_field", &[owner, slot, value]).map(drop)
     }
+
     /// Keeps an object the host remembers alive: the collector scans guest
     /// stacks, not host variables.
     pub fn retain(&self, m: &mut Machine, object: u64) -> Res<Handle> {
         // 32 bits wide until Unity 2023, a pointer since.
         Ok(Handle(export(m, "il2cpp_gchandle_new", &[object, 0])?))
     }
+
     pub fn target(&self, m: &mut Machine, handle: Handle) -> Res<u64> {
         export(m, "il2cpp_gchandle_get_target", &[handle.0])
     }
+
     pub fn release(&self, m: &mut Machine, handle: Handle) -> Res<()> {
         export(m, "il2cpp_gchandle_free", &[handle.0]).map(drop)
     }
+
     /// Invokes a delegate that takes no arguments.
     pub fn invoke_delegate(&self, m: &mut Machine, delegate: u64) -> Res<Outcome> {
         let class = self.class_of(m, delegate)?;
@@ -212,6 +810,45 @@ impl Il2Cpp {
         }
         self.invoke(m, method, delegate, &[])
     }
+
+    /// Constructs a guest managed exception from namespace, class name and message.
+    /// Searches loaded images for `(ns, name)` first and falls back to `corlib`.
+    pub fn exception_from_name_msg(
+        &self,
+        m: &mut Machine,
+        ns: &str,
+        name: &str,
+        message: &str,
+    ) -> Res<u64> {
+        let image = if let Some(cls) = self.class(m, ns, name)?
+            && m.has_export("il2cpp_class_get_image")
+        {
+            self.class_image(m, cls)?
+        } else {
+            export(m, "il2cpp_get_corlib", &[])?
+        };
+        let (ns_ptr, name_ptr, msg_ptr) = (m.new_cstr(ns)?, m.new_cstr(name)?, m.new_cstr(message)?);
+        let exc = export(
+            m,
+            "il2cpp_exception_from_name_msg",
+            &[image, ns_ptr, name_ptr, msg_ptr],
+        )?;
+        m.dealloc(ns_ptr);
+        m.dealloc(name_ptr);
+        m.dealloc(msg_ptr);
+        Ok(exc)
+    }
+
+    /// Transfers control from a paused import stub into `il2cpp_raise_exception`
+    /// as a Win64 tail call so SEH/C++ unwinding walks straight into the guest
+    /// caller's `try/catch` or `il2cpp_runtime_invoke`'s catch handler.
+    pub fn tail_raise_exception(&self, m: &mut Machine, exception: u64) -> Res<crate::Out> {
+        let raise = Self::export_addr(m, "il2cpp_raise_exception")?;
+        m.set(1, exception);
+        m.vm.cpu.write_pc(raise);
+        Ok(crate::Out::Jumped)
+    }
+
     /// The text of an exception, with its stack trace when it has one.
     pub fn exception_text(&self, m: &mut Machine, exception: u64) -> Res<String> {
         let text = m.alloc(4096)?;
@@ -220,6 +857,7 @@ impl Il2Cpp {
         m.dealloc(text);
         Ok(out)
     }
+
     pub fn new_string(&self, m: &mut Machine, text: &str) -> Res<u64> {
         let units = m.new_wstr(text)?;
         let s = export(
@@ -230,6 +868,7 @@ impl Il2Cpp {
         m.dealloc(units);
         Ok(s)
     }
+
     pub fn string(&self, m: &mut Machine, s: u64) -> Res<String> {
         let length = export(m, "il2cpp_string_length", &[s])? as u32 as usize;
         let chars = export(m, "il2cpp_string_chars", &[s])?;
@@ -243,8 +882,12 @@ impl Il2Cpp {
 }
 
 fn export(m: &mut Machine, name: &str, args: &[u64]) -> Res<u64> {
-    match m.exports.get(name) {
-        Some(&f) => m.call(f, args),
-        None => bad(format!("the image does not export {name}")),
+    m.call(Il2Cpp::export_addr(m, name)?, args)
+}
+
+fn param_type_matches(actual: &str, expected: &str) -> bool {
+    if actual == expected {
+        return true;
     }
+    actual.replace('/', "+") == expected.replace('/', "+")
 }
