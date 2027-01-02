@@ -36,6 +36,9 @@ jobs:
           - os: windows-2022
             platform: windows
             cargo_jobs: 4
+          - os: windows-11-arm
+            platform: windows
+            cargo_jobs: 4
           - os: macos-latest
             platform: macos
             cargo_jobs: 2
@@ -68,11 +71,18 @@ jobs:
             libwayland-dev libx11-dev libxi-dev libxcursor-dev \
             libxrandr-dev libxinerama-dev
 
+      - name: Select native Windows ARM64 Rust
+        if: matrix.os == 'windows-11-arm'
+        run: rustup set default-host aarch64-pc-windows-msvc
+
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustc +stable --version
           cargo +stable --version
+          if [ "$RUNNER_OS" = Windows ] && [ "$RUNNER_ARCH" = ARM64 ]; then
+            test "$(rustc +stable --print host-tuple)" = aarch64-pc-windows-msvc
+          fi
 
       - name: Cache dependency sources
         continue-on-error: true
@@ -112,8 +122,13 @@ jobs:
       - name: Package release player
         run: |
           binary="${CARGO_TARGET_DIR:-target}/release/crysirror"
-          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
-          python3 tools/ci_package.py desktop --binary "$binary" --platform "${{ matrix.platform }}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            binary="$binary.exe"
+            "$binary" --version
+            python tools/ci_package.py desktop --binary "$binary" --platform windows
+          else
+            python3 tools/ci_package.py desktop --binary "$binary" --platform "${{ matrix.platform }}"
+          fi
 
       - name: Upload release player
         uses: actions/upload-artifact@v7
@@ -373,7 +388,8 @@ jobs:
           from pathlib import Path
           root = Path('release-assets')
           expected = ['crysirror-linux-x86_64.tar.gz', 'crysirror-windows-x86_64.zip',
-                      'crysirror-macos-arm64.tar.gz', 'crysirror-web.zip',
+                      'crysirror-windows-arm64.zip', 'crysirror-macos-arm64.tar.gz',
+                      'crysirror-web.zip',
                       'crysirror-psv.vpk', 'crysirror-switch.nro']
           for name in expected:
               if not (root / name).is_file():

@@ -46,8 +46,8 @@ and engine-owned resources.
 
 ## Supported game engines
 
-Open an installed game with `crysirror play "/path/to/game"`. Select an engine
-to check detection rules and game compatibility in the [Engine Wiki](docs/wiki/README.md).
+Select an engine to check detection rules and game compatibility in the
+[Engine Wiki](docs/wiki/README.md).
 
 | Ad–Cu | Cy–Maj | Mal–Rs | Ru–Yu |
 | --- | --- | --- | --- |
@@ -73,25 +73,59 @@ to check detection rules and game compatibility in the [Engine Wiki](docs/wiki/R
 | [Custom Order Maid 3D 2](docs/wiki/engines/com3d2.md) | [MAGES.](docs/wiki/engines/mages.md) | [RScript](docs/wiki/engines/rscript.md) |  |
 |  | [Majiro](docs/wiki/engines/majiro.md) |  |  |
 
-## Try CrySirror
+## Launch a game
 
-Requires Rust 1.95 or newer and the platform's graphics/input/audio libraries.
+Point the desktop player at the installed game folder or a file inside it.
+CrySirror detects the engine and runs the game in place without extracting it first.
+
+```sh
+crysirror play "/path/to/game"
+```
+
+You can also play from an [SMB share](docs/DESKTOP_API.md#games-on-an-smb-share)
+or [NFS export](docs/DESKTOP_API.md#games-on-an-nfs-export). Saves stay local.
+
+To build from source, install Rust 1.95 or newer and your platform's graphics,
+input and audio libraries. From the repository root, build the player and
+launch a game or try the included demo.
 
 ```sh
 cargo build --release --locked
+./target/release/crysirror play "/path/to/game"
 ./target/release/crysirror run examples/desktop/systems.json --no-audio
-./target/release/crysirror play /path/to/game
 ```
 
-The desktop build includes the native adapters and format providers. Installed
-games are detected and mounted in place. See the [desktop guide](docs/DESKTOP_API.md)
-for launch options, headless rendering and project setup.
+See the [desktop guide](docs/DESKTOP_API.md) for launch options and headless rendering.
 
-Games can also be opened from `smb://server/share/game` or `nfs://server/export/game`
-with on-demand network reads and local saves; see [SMB](docs/DESKTOP_API.md#games-on-an-smb-share)
-and [NFS launch options](docs/DESKTOP_API.md#games-on-an-nfs-export).
+## Extract game files
 
-[Native application packages](docs/NATIVE_PACKAGING.md) describe the macOS app, iOS and Android frontends and their local Release build commands.
+Choose **Unpack Game…** in the desktop player, or use `unpack` to list the
+available archives and then extract them to a new folder.
+
+```sh
+crysirror unpack "/path/to/game" --list
+crysirror unpack "/path/to/game" -o "/path/to/game-unpacked"
+```
+
+See [Unpack game archives](docs/DESKTOP_API.md#unpack-game-archives) to select
+individual archives, filter file types or convert images to PNG.
+
+## Release builds
+
+Pre-built binaries are available on the [Releases](https://github.com/xmoezzz/CrySirror/releases) page.
+
+| Platform | Architecture |
+| --- | --- |
+| Windows | x86_64, ARM64 |
+| Linux | x86_64 |
+| macOS | ARM64 |
+| Web | WebAssembly (wasm32) |
+| PlayStation Vita | ARMv7 |
+| Nintendo Switch | ARM64 |
+
+Other platforms and architectures may also be supported by building from source,
+including Android and iOS. See the [packaging guide](docs/NATIVE_PACKAGING.md)
+for details.
 
 [Documentation](docs/README.md) · [Architecture](docs/ARCHITECTURE.md)
 

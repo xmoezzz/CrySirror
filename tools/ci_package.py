@@ -50,10 +50,33 @@ def archive(source: Path, output: Path, name: str, windows: bool = False) -> Pat
     return result
 
 
+def windows_arch(binary: Path) -> str:
+    """Read the PE machine field. Python itself can run under x64 emulation."""
+    with binary.open('rb') as stream:
+        header = stream.read(64)
+        if len(header) != 64 or header[:2] != b'MZ':
+            raise ValueError('Invalid DOS header in Windows player')
+        stream.seek(int.from_bytes(header[60:64], 'little'))
+        pe = stream.read(6)
+    if len(pe) != 6 or pe[:4] != b'PE\0\0':
+        raise ValueError('Invalid PE header in Windows player')
+    machine = int.from_bytes(pe[4:], 'little')
+    arch = {0x8664: 'x86_64', 0xAA64: 'arm64'}.get(machine)
+    if not arch:
+        raise ValueError(f'Unsupported Windows player machine: {machine:#06x}')
+    return arch
+
+
 def desktop(binary: Path, system: str, output: Path) -> Path:
-    arch = {'AMD64': 'x86_64', 'x86_64': 'x86_64', 'arm64': 'arm64', 'aarch64': 'arm64'}[platform.machine()]
     if not binary.is_file():
         raise FileNotFoundError(binary)
+    if system == 'windows':
+        arch = windows_arch(binary)
+        expected = {'X64': 'x86_64', 'ARM64': 'arm64'}.get(os.environ.get('RUNNER_ARCH'))
+        if expected and expected != arch:
+            raise ValueError(f'Expected a Windows {expected} player, got {arch}')
+    else:
+        arch = {'AMD64': 'x86_64', 'x86_64': 'x86_64', 'arm64': 'arm64', 'aarch64': 'arm64'}[platform.machine()]
     with tempfile.TemporaryDirectory(prefix='crysirror-package-') as work:
         stage = Path(work)
         package_metadata(stage)

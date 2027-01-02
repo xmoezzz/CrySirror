@@ -7,7 +7,7 @@ updates the [rolling pre-release download page](https://github.com/xmoezzz/CrySi
 Manual builds on the default branch can publish too; pull requests and other
 branches do not publish. All required build jobs must succeed first.
 
-The page contains Linux x86_64, Windows x86_64 and macOS arm64 CLI packages,
+The page contains Linux x86_64, Windows x86_64 and arm64, and macOS arm64 CLI packages,
 a Web ZIP, a PS Vita VPK and a Switch NRO, plus SHA-256 checksums and source
 commit metadata. The macOS CLI is not notarized. Android and iOS remain
 separate packaging routes below. Only the `pre-release` release/tag is replaced;
@@ -17,10 +17,14 @@ Intermediate package artifacts expire after one day and are deleted immediately
 after a successful transfer to the release. Build timings expire after three
 days. Downloading a release does not use the Actions cache.
 
-Dependency caches retain compressed Cargo downloads and Git object databases,
-not unpacked registry sources, Git checkouts or entire target trees. Linux/macOS
-keep compiler-object caching with sccache. Windows uses direct rustc and a short
-build path because its sccache wrapper exceeds the process command limit. Older
+Windows builds run on native x64 and ARM64 runners. Each runs the player with
+`--version` and checks the executable's PE machine type against the runner
+architecture before packaging. The two ZIPs are `crysirror-windows-x86_64.zip`
+and `crysirror-windows-arm64.zip`.
+
+Dependency caches retain compressed Cargo downloads and Git object databases.
+Desktop builds use sccache when available and fall back to rustc. Windows uses
+a short target path to keep build commands within system limits. Older
 dependency-cache generations are pruned after publication. Console Docker cache
 metadata lives in the published GHCR images using inline caching, rather than
 consuming Actions cache space.
