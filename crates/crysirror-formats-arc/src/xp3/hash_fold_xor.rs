@@ -1,7 +1,8 @@
 //! Constant-byte filter derived from the folded entry Adler-32, with an optional
 //! separately authenticated zero-key substitution. No title/module/key catalog.
 //! The generic algorithm is documented by GARbro b09ee4570ccb1daf6ac56710ee8934dc0b8baeb0
-//! ArcFormats/KiriKiri/CryptAlgorithms.cs (YuzuCrypt). Here parameters are
+//! ArcFormats/KiriKiri/CryptAlgorithms.cs (YuzuCrypt, and HashCrypt for the
+//! filters that use the low byte alone). Here parameters are
 //! inferred using the shared checksum solver, then checked on every entry open.
 use super::{cxdec::Adler, *};
 use crate::common::{EntryPlan, ParsedArchive};
@@ -32,8 +33,15 @@ fn hash(base: &ParsedArchive, entry: &ArchiveEntry) -> Result<u32> {
 }
 #[derive(Clone, Copy)]
 struct Profile {
+    /// The filter takes the low byte of the checksum and not all four.
+    low: bool,
     bias: u8,
     zero: Option<u8>,
+}
+impl Profile {
+    fn key(&self, hash: u32) -> u8 {
+        (if self.low { hash as u8 } else { fold(hash) }) ^ self.bias
+    }
 }
 fn byte(value: &serde_json::Value, name: &str) -> Result<Option<u8>> {
     value
@@ -67,11 +75,11 @@ fn recover_sample(
 }
 fn infer(samples: &[(u32, Vec<u8>)]) -> Option<Profile> {
     let mut profiles = Vec::new();
-    for bias in 0..=255u8 {
+    for (low, bias) in [false, true].into_iter().flat_map(|low| (0..=255u8).map(move |b| (low, b))) {
         let mut hashes = BTreeSet::new();
         let mut zeros: Option<BTreeSet<u8>> = None;
         let valid = samples.iter().all(|(hash, keys)| {
-            let key = fold(*hash) ^ bias;
+            let key = Profile { low, bias, zero: None }.key(*hash);
             if key != 0 {
                 hashes.insert(*hash);
                 keys.contains(&key)
@@ -85,7 +93,7 @@ fn infer(samples: &[(u32, Vec<u8>)]) -> Option<Profile> {
         });
         if valid && hashes.len() >= 2 {
             let zero = zeros.and_then(|s| (s.len() == 1).then(|| *s.first().unwrap()));
-            profiles.push(Profile { bias, zero });
+            profiles.push(Profile { low, bias, zero });
         }
     }
     (profiles.len() == 1).then(|| profiles[0])
@@ -98,6 +106,7 @@ pub(super) fn open(mut base: ParsedArchive, ctx: &DecodeContext) -> Result<Box<d
     );
     let bias = byte(parameter, "key_bias")?;
     let zero = byte(parameter, "zero_key")?;
+    let low = parameter["low_byte"].as_bool().unwrap_or_default();
     ensure!(
         bias.is_some() || zero.is_none(),
         "hash-fold zero key without a bias"
@@ -111,6 +120,11 @@ pub(super) fn open(mut base: ParsedArchive, ctx: &DecodeContext) -> Result<Box<d
             *encrypted = false;
         }
     }
+    // Some packers filter every file and leave the flag empty. The checksum
+    // still tells a plain file from a filtered one.
+    if protected.is_empty() {
+        protected.extend(base.entries.iter().filter(|e| e.size != 0).map(|e| e.id));
+    }
     let mut ordered: Vec<_> = base
         .entries
         .iter()
@@ -119,7 +133,7 @@ pub(super) fn open(mut base: ParsedArchive, ctx: &DecodeContext) -> Result<Box<d
     ordered.sort_by_key(|e| e.size);
     let mut bytes = 0u64;
     let mut profile = if let Some(bias) = bias {
-        Profile { bias, zero }
+        Profile { low, bias, zero }
     } else {
         let mut samples = Vec::new();
         let mut recovered = None;
@@ -149,10 +163,9 @@ pub(super) fn open(mut base: ParsedArchive, ctx: &DecodeContext) -> Result<Box<d
         )?
     };
     if profile.zero.is_none() {
-        let bias = profile.bias;
         for entry in ordered
             .iter()
-            .filter(|e| hash(&base, e).is_ok_and(|h| fold(h) == bias))
+            .filter(|e| hash(&base, e).is_ok_and(|h| profile.key(h) == 0))
             .take(MAX_SAMPLES)
         {
             ctx.check_cancelled()?;
@@ -206,6 +219,9 @@ impl Archive for FoldArchive {
         if self.protected.contains(&id) {
             out["hash_fold_xor"] =
                 serde_json::json!({"key_bias":self.profile.bias,"zero_key":self.profile.zero});
+            if self.profile.low {
+                out["hash_fold_xor"]["low_byte"] = true.into();
+            }
         }
         out
     }
@@ -221,7 +237,7 @@ impl Archive for FoldArchive {
             .get(id as usize)
             .context("hash-fold entry id")?;
         let expected = hash(&self.base, entry)?;
-        let folded = fold(expected) ^ self.profile.bias;
+        let folded = self.profile.key(expected);
         let key = if folded != 0 {
             Some(folded)
         } else {
@@ -390,6 +406,53 @@ mod tests {
             .contains("two distinct"));
     }
     #[test]
+    fn the_low_checksum_byte_can_be_the_key_of_files_without_the_flag() {
+        let plains: Vec<Vec<u8>> = (1..9u8)
+            .map(|n| (0..60 + n as usize).map(|i| (i * 7) as u8 ^ n).collect())
+            .collect();
+        let (mut source, mut entries, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, plain) in plains.iter().enumerate() {
+            let hash = checksum(plain);
+            let size = plain.len() as u64;
+            // The first file stays plain, as a bootstrap can be.
+            let key = if id == 0 { 0 } else { hash as u8 };
+            parts.push((source.len() as u64, size, hash));
+            source.extend(plain.iter().map(|b| b ^ key));
+            entries.push(ArchiveEntry {
+                id: id as u32,
+                path: format!("system/{id}.tjs"),
+                size,
+                stored_size: size,
+                metadata: serde_json::Value::Null,
+            });
+        }
+        let mut ctx = DecodeContext::new(ClientId(72));
+        ctx.parameters.insert("kirikiri/xp3".into(), serde_json::json!({"hash_fold_xor":{}}));
+        let base = || ParsedArchive {
+            format: "kirikiri/xp3",
+            source: Arc::new(MemoryAssetReader(source.clone().into())),
+            entries: entries.clone(),
+            plans: parts.iter().map(|&(offset, size, adler32)| EntryPlan::Segments {
+                segments: vec![Segment { offset, stored: size, size, compressed: false }],
+                encrypted: false,
+                facts: Xp3Facts { adler32, ..Default::default() },
+            }).collect(),
+        };
+        let archive = open(base(), &ctx).unwrap();
+        let profile = archive.entry_metadata(1)["hash_fold_xor"].clone();
+        assert_eq!(profile, serde_json::json!({"key_bias":0,"zero_key":null,"low_byte":true}));
+        // The recovered profile opens the next archive of the same game.
+        ctx.parameters.insert(
+            "kirikiri/xp3".into(),
+            serde_json::json!({"hash_fold_xor":{"key_bias":0,"low_byte":true}}),
+        );
+        for archive in [archive, open(base(), &ctx).unwrap()] {
+            for (id, plain) in plains.iter().enumerate() {
+                assert_eq!(read_all(archive.open(id as u32, &ctx).unwrap().as_ref(), 1000).unwrap(), *plain);
+            }
+        }
+    }
+    #[test]
     fn unproved_zero_substitution_and_wrong_profile_cannot_publish_bytes() {
         let (mut base, ctx, _) = fixture(false);
         for plan in &mut base.plans {
@@ -401,6 +464,7 @@ mod tests {
             base,
             protected: (0..5).collect(),
             profile: Profile {
+                low: false,
                 bias: 0xd2,
                 zero: None,
             },

@@ -852,7 +852,7 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&st
         modules: vec![exe.clone()],
         setup: true,
     });
-    candidates.push(Protection::HashFoldXor { key_bias: None, zero_key: None });
+    candidates.push(Protection::HashFoldXor { low_byte: false, key_bias: None, zero_key: None });
     candidates.push(Protection::Plain);
     for protection in candidates {
         match open(dir, &exe, &protection) {
@@ -956,7 +956,7 @@ pub fn kirikiri_script_search(dir: &Path, needle: &str, limit: usize) -> Result<
     candidates.extend([
         Protection::Hxv4,
         Protection::Cxdec { modules: vec![exe.clone()], setup: true },
-        Protection::HashFoldXor { key_bias: None, zero_key: None },
+        Protection::HashFoldXor { low_byte: false, key_bias: None, zero_key: None },
         Protection::Plain,
     ]);
     let protection = candidates.into_iter()
@@ -1050,7 +1050,7 @@ mod krkr_probe {
         Nana { profile: String, setup_file: Option<String> },
         Cxdec { modules: Vec<String>, setup: bool },
         AdlerXor { modules: Vec<String> },
-        HashFoldXor { key_bias: Option<u8>, zero_key: Option<u8> },
+        HashFoldXor { low_byte: bool, key_bias: Option<u8>, zero_key: Option<u8> },
         Plain,
     }
     impl Protection {
@@ -1111,16 +1111,18 @@ mod krkr_probe {
                 .context("folded Adler XOR profile has no authenticated entry metadata")?;
             let bias = u8::try_from(profile["key_bias"].as_u64().context("folded Adler XOR key bias")?)?;
             let zero_key = profile["zero_key"].as_u64().map(u8::try_from).transpose()?;
-            Ok(Self::HashFoldXor { key_bias: Some(bias), zero_key })
+            let low_byte = profile["low_byte"].as_bool().unwrap_or_default();
+            Ok(Self::HashFoldXor { low_byte, key_bias: Some(bias), zero_key })
         }
         /// `kirikiri/xp3` profile parameters, as the mount script declares.
         pub fn parameters(&self, exe: &str) -> Value {
             match self {
                 Self::AdlerXor { modules } => json!({"adler_xor_modules": modules}),
-                Self::HashFoldXor { key_bias, zero_key } => {
+                Self::HashFoldXor { low_byte, key_bias, zero_key } => {
                     let mut profile = serde_json::Map::new();
                     if let Some(bias) = key_bias { profile.insert("key_bias".into(), json!(bias)); }
                     if let Some(key) = zero_key { profile.insert("zero_key".into(), json!(key)); }
+                    if *low_byte { profile.insert("low_byte".into(), json!(true)); }
                     json!({"hash_fold_xor": profile})
                 },
                 Self::Hxv4 => {
