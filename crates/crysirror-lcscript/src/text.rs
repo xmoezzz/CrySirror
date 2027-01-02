@@ -106,7 +106,7 @@ fn check_rect([x, y, w, h]: [i32; 4]) -> Result<()> {
     Ok(())
 }
 impl Style {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         for family in [&self.font, &self.fallback].into_iter().flatten() {
             ensure!(
                 !family.is_empty() && family.len() <= 512 && !family.contains(['\0', '\n', '\r']),
@@ -195,7 +195,7 @@ impl Style {
         self.validate()
     }
 
-    fn command(
+    pub(super) fn command(
         &self,
         h: &mut dyn HostServices,
         id: ClientId,
@@ -292,6 +292,13 @@ impl TextSlots {
         ensure!(bytes <= 2 << 20, "SNX text slot memory limit");
         Ok(())
     }
+    pub(super) fn check_slot(&self, slot: u32) -> Result<()> {
+        ensure!(
+            (slot as usize) < self.0.len(),
+            "invalid SNX text wait target"
+        );
+        Ok(())
+    }
     pub(super) fn voice_channel(&self, slot: u32) -> Option<u32> {
         self.0.get(slot as usize)?.channel
     }
@@ -383,6 +390,7 @@ struct Message {
     text: String,
     wait: bool,
     clear: bool,
+    clear_after_wait: bool,
 }
 pub(super) fn dialog(script: &Script, state: &State, offset: u32) -> Result<String> {
     let msg = message(script, state, offset)?;
@@ -403,6 +411,7 @@ fn message(script: &Script, state: &State, offset: u32) -> Result<Message> {
         text: String::new(),
         wait: false,
         clear: false,
+        clear_after_wait: false,
     };
     while let Some((&code, rest)) = bytes.split_first() {
         let start = bytes;
@@ -414,6 +423,7 @@ fn message(script: &Script, state: &State, offset: u32) -> Result<Message> {
             13 => out.text.push('\n'),
             9 => out.text.push('\t'),
             2 => out.wait = true,
+            3 if out.wait => out.clear_after_wait = true,
             3 => out.clear = true,
             4..=6 => {
                 let word = bytes
@@ -519,6 +529,34 @@ impl Vm {
         Ok(())
     }
 
+    pub(super) fn clear_waited_line(
+        &mut self,
+        h: &mut dyn HostServices,
+        slot: Option<u32>,
+    ) -> Result<()> {
+        let (layer, visible, line) = if let Some(index) = slot {
+            let style = self
+                .state
+                .text_slots
+                .0
+                .get_mut(index as usize)
+                .context("invalid SNX text wait target")?;
+            (BASE + index, &mut style.visible, Some(&mut style.line))
+        } else {
+            (1, &mut self.state.text_visible, None)
+        };
+        if *visible {
+            submit(h, self.id, json!({"layers":[{"op":"remove","id":layer}]}))?;
+            *visible = false;
+        }
+        if let Some(line) = line {
+            line.clear();
+        } else {
+            self.state.loose_line = None;
+        }
+        Ok(())
+    }
+
     pub(super) fn write_message(&mut self, h: &mut dyn HostServices) -> Result<usize> {
         let script = self.script.as_ref().context("SNX not ready")?;
         let s = self.state.strings.view(script);
@@ -542,6 +580,21 @@ impl Vm {
         };
         let msg = message(script, &self.state, offset)?;
         let (layer, style) = self.state.text_slots.style(&args[args.len() - used..])?;
+        let continuation = if msg.clear_after_wait {
+            Wait::TextClear {
+                slot: style.map(|_| slot),
+            }
+        } else {
+            Wait::Text
+        };
+        // A control-only wait must leave the previous line up until input.
+        if msg.wait && !msg.clear && msg.text.is_empty() && voice.is_none() {
+            self.state.wait = continuation;
+            if let Some(id) = msg_id {
+                self.state.progress.mark_read(id);
+            }
+            return Ok(used);
+        }
         let present = style.map_or(self.state.text_visible, |v| v.visible);
         let mut next = style.cloned().unwrap_or_default();
         next.canvas = self.config.canvas;
@@ -606,11 +659,12 @@ impl Vm {
         }
         if layer == 1 {
             self.state.text_visible = !clear;
+            self.state.loose_line = (!clear).then(|| Box::new(next));
         } else {
             self.state.text_slots.0[slot as usize] = next;
         }
         if wait {
-            self.state.wait = Wait::Text;
+            self.state.wait = continuation;
         }
         Ok(used)
     }
@@ -664,7 +718,7 @@ mod tests {
         }
         show(&mut vm, &mut h)?;
         assert!(vm.state.progress.read(15));
-        assert_eq!(vm.state.wait, Wait::Text);
+        assert_eq!(vm.state.wait, Wait::TextClear { slot: Some(1) });
         assert_eq!(vm.state.text_slots.voice_channel(1), Some(2));
         let layer = &h.calls[0]["layers"][0]["layer"];
         let p = &layer["paint"];
@@ -680,6 +734,64 @@ mod tests {
         assert_eq!(st["raster"]["kind"], "binary");
         assert_eq!(st["shadow"]["offset"], json!([-1, 2]));
         assert_eq!(st["outline"]["color"], json!([4, 5, 6, 255]));
+        Ok(())
+    }
+
+    #[test]
+    fn advance_clears_only_the_waiting_window_and_cannot_redraw_it() -> Result<()> {
+        let (mut vm, mut h) = window()?;
+        vm.state.stack = vec![Object(0), Str(0), Int(2), Int(10)];
+        vm.write_message(&mut h)?;
+        vm.poll_dialogue(&mut h, buttons::ENTER)?;
+        show(&mut vm, &mut h)?;
+        vm.poll_dialogue(&mut h, 0)?;
+        assert_eq!(vm.state.text_slots.layers(), [BASE, BASE + 1]);
+        vm.poll_dialogue(&mut h, buttons::MOUSE_LEFT)?;
+        assert_eq!(h.calls[2]["layers"], json!([{"op":"remove","id":BASE+1}]));
+        assert_eq!(vm.state.text_slots.layers(), [BASE]);
+        assert_eq!(vm.state.text_slots.0[0].line, "Test");
+        assert!(vm.state.text_slots.0[1].line.is_empty());
+        set(&mut vm, &mut h, 128, &[])?;
+        set(&mut vm, &mut h, 129, &[])?;
+        assert_eq!(h.calls.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn clear_before_the_line_is_distinct_from_clear_after_the_wait() -> Result<()> {
+        let mut vm = program(&[[14, 0, 0]], &[b"\x03A\x02\0", b"\x02\x03\0"])?;
+        let mut h = Host::default();
+        for offset in [0, 8] {
+            vm.state.stack = vec![Str(offset)];
+            vm.write_message(&mut h)?;
+            assert!(vm.state.text_visible);
+            assert_eq!(h.calls.len(), 1);
+            vm.poll_dialogue(&mut h, buttons::ENTER)?;
+        }
+        assert_eq!(h.calls[0]["layers"][0]["layer"]["paint"]["text"], "A");
+        assert_eq!(h.calls[1]["layers"][0], json!({"op":"remove","id":1}));
+        assert!(!vm.state.text_visible);
+        Ok(())
+    }
+
+    #[test]
+    fn auto_and_read_skip_finish_deferred_clear() -> Result<()> {
+        for mode in [121, 76] {
+            let (mut vm, mut h) = window()?;
+            vm.state.progress.mark_read(15);
+            show(&mut vm, &mut h)?;
+            vm.state.stack.clear();
+            vm.dialogue_call(&mut h, mode)?;
+            if mode == 121 {
+                vm.poll_dialogue(&mut h, 0)?;
+                assert_eq!(vm.state.text_slots.layers(), [BASE + 1]);
+                h.clock = 65000;
+            }
+            vm.poll_dialogue(&mut h, 0)?;
+            assert_eq!(vm.state.wait, Wait::None);
+            assert_eq!(h.calls[1]["layers"], json!([{"op":"remove","id":BASE+1}]));
+            assert!(vm.state.text_slots.layers().is_empty());
+        }
         Ok(())
     }
 
@@ -780,7 +892,7 @@ mod tests {
             .store(cpu::Address { bank: 9, index: 5 }, Int(8))?;
         let result = message(script, &vm.state, 6)?;
         assert_eq!(result.text, "-1\nX8");
-        assert!(result.wait && result.clear);
+        assert!(result.wait && result.clear_after_wait);
         assert_eq!(script.raw_string(6)?, &[4, 3]);
         let bad = program(&[[14, 0, 0]], &[b"\x04\x01\0"])?;
         assert!(message(bad.script.as_ref().unwrap(), &bad.state, 0).is_err());

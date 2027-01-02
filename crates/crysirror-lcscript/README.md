@@ -90,7 +90,7 @@ be zero.
 | 31–34 | Select italic, underline, strikeout, smoothing, outline and shadow. |
 | 35–38 | Set RGB text and shadow colors, shadow offset, canvas clip and text layout rectangle. |
 | 39–43 | Select layout mode 0, toggle wrapping, current line visibility and history capture, then set reveal speed. A new line becomes visible again. |
-| 44 | Display a line or clear it on the lone control byte 3. Accept a text object, optional voice path, line, operand count and line ID, or a loose message. |
+| 44 | Display a line in its text window. Byte 2 waits for advance. A following byte 3 clears that window on resume, while a standalone byte 3 clears immediately. Accept a text object, optional voice path, line, operand count and line ID, or a loose message. |
 | 45–47 | Allocate audio slots and attach a pack index or music flag. |
 | 48, 51 | Play an asset with a loop flag or stop a channel through the shared mixer. |
 | 49, 50 | Allocate and name sound packs already mounted at the client asset root. |
@@ -175,7 +175,9 @@ Restoration checks the script, cursor, references and wait site. The host
 owns scene and UI restoration. Snapshots wait for script transfers and
 audio preparation to finish. A pending progress operation, active movie or
 right-click menu also blocks a host snapshot. In-game slot saves inside
-that menu use the suspended main stage.
+that menu use the suspended main stage. Rebuilding a stage restores both
+numbered text windows and the loose message, including any pending clear.
+Closing history respects the dialogue visibility in effect before it opened.
 
 ## Format references
 

@@ -13,6 +13,11 @@ pub(super) enum Wait {
     #[default]
     None,
     Text,
+    // SYS 44 can suspend between the wait and clear controls. Keep the
+    // target with the continuation across snapshots and menu callbacks.
+    TextClear {
+        slot: Option<u32>,
+    },
     Backlog,
     Dialog {
         widget: u16,
@@ -33,6 +38,12 @@ pub(super) enum Wait {
         deadline: u64,
         skippable: bool,
     },
+}
+
+impl Wait {
+    pub(super) fn is_text(self) -> bool {
+        matches!(self, Self::Text | Self::TextClear { .. })
+    }
 }
 
 fn event(h: &mut dyn HostServices, id: ClientId, widget: u16, count: u8) -> Result<Option<u32>> {
@@ -63,12 +74,10 @@ impl State {
     ) -> Result<Option<VmYield>> {
         match self.wait {
             Wait::None => {}
-            Wait::Text => {
-                if pressed & CONFIRM == 0 {
-                    return Ok(Some(VmYield::WaitForInput));
-                }
+            // Only poll_dialogue can consume an advance (including auto/skip).
+            Wait::Text | Wait::TextClear { .. } | Wait::Grid { .. } | Wait::Backlog => {
+                return Ok(Some(VmYield::WaitForInput));
             }
-            Wait::Grid { .. } | Wait::Backlog => return Ok(Some(VmYield::WaitForInput)),
             Wait::Timer {
                 deadline,
                 skippable,
@@ -146,7 +155,12 @@ impl State {
                 self.regs.can_write(dest)?;
                 self.graphics.check_menu()?;
             }
-            Wait::Text => ensure!(prev == Some(Instruction::Text), "invalid SNX text wait"),
+            Wait::Text | Wait::TextClear { .. } => {
+                ensure!(prev == Some(Instruction::Text), "invalid SNX text wait");
+                if let Wait::TextClear { slot: Some(slot) } = self.wait {
+                    self.text_slots.check_slot(slot)?;
+                }
+            }
             Wait::Dialog { widget, mode, dest } => {
                 ensure!(
                     widget != 0
@@ -535,7 +549,7 @@ impl Vm {
                     if self.state.movie.active() {
                         return Ok(VmYield::BudgetExhausted);
                     }
-                    if self.state.wait == Wait::Text && self.text_ticks() {
+                    if self.state.wait.is_text() && self.text_ticks() {
                         return Ok(VmYield::BudgetExhausted);
                     }
                     if self.audio_pending() {

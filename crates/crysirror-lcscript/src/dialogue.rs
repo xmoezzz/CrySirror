@@ -155,14 +155,21 @@ impl Dialogue {
     }
 }
 
+impl State {
+    fn message_visibility(&self, hide: bool) -> Vec<Value> {
+        let mut layers = self.graphics.message_visibility(hide);
+        layers.extend(self.text_slots.visibility(!hide));
+        if self.text_visible {
+            layers.push(json!({"op":"set_visible","id":1,"visible":!hide}));
+        }
+        layers
+    }
+}
+
 impl Vm {
     fn hide_dialogue(&mut self, h: &mut dyn HostServices, hide: bool) -> Result<()> {
         let s = &mut self.state;
-        let mut layers = s.graphics.message_visibility(hide);
-        layers.extend(s.text_slots.visibility(!hide));
-        if s.text_visible {
-            layers.push(json!({"op":"set_visible","id":1,"visible":!hide}));
-        }
+        let mut layers = s.message_visibility(hide);
         let mut ui = Vec::new();
         if hide {
             s.hud.clear(&mut layers, &mut ui);
@@ -198,8 +205,7 @@ impl Vm {
             .sprite(atlas, [0, 0, 0, 0, w, height], LOG, None, false, false)?
             .0;
         bg["layer"]["order"] = json!([1, LOG]);
-        let mut layers = self.state.graphics.message_visibility(true);
-        layers.extend(self.state.text_slots.visibility(false));
+        let mut layers = self.state.message_visibility(true);
         layers.extend([
             bg,
             self.state
@@ -329,7 +335,7 @@ impl Vm {
         pressed: u64,
     ) -> Result<Option<VmYield>> {
         let wait = self.state.wait;
-        if !matches!(wait, Wait::Text | Wait::Grid { .. } | Wait::Backlog) {
+        if !wait.is_text() && !matches!(wait, Wait::Grid { .. } | Wait::Backlog) {
             return Ok(None);
         }
         // The host routes pointer edges over retained buttons to the
@@ -354,7 +360,7 @@ impl Vm {
                 & (buttons::MOUSE_LEFT | buttons::MOUSE_RIGHT | buttons::MOUSE_MIDDLE);
         }
         let right = pressed & (buttons::MOUSE_RIGHT | buttons::ESCAPE) != 0;
-        if wait == Wait::Text && self.state.dialogue.hidden {
+        if wait.is_text() && self.state.dialogue.hidden {
             if right || pressed & CONFIRM != 0 {
                 self.hide_dialogue(h, false)?;
             }
@@ -365,7 +371,7 @@ impl Vm {
             && self.rclick.is_none()
             && self.state.progress.ready()
             && !self.state.progress.busy()
-            && matches!(wait, Wait::Text | Wait::Grid { cancel: false, .. })
+            && (wait.is_text() || matches!(wait, Wait::Grid { cancel: false, .. }))
         {
             self.cursor(h, false)?;
             self.state.dialogue.skip = false;
@@ -394,8 +400,7 @@ impl Vm {
                 } else if right || pressed & CONFIRM != 0 {
                     let mut layers = vec![];
                     self.state.dialogue.clear_history(&mut layers);
-                    layers.extend(self.state.graphics.message_visibility(false));
-                    layers.extend(self.state.text_slots.visibility(true));
+                    layers.extend(self.state.message_visibility(self.state.dialogue.hidden));
                     submit(h, self.id, json!({"layers":layers}))?;
                     self.state.dialogue.position = None;
                     self.state.wait = Wait::None;
@@ -428,7 +433,7 @@ impl Vm {
                     return Ok(Some(VmYield::BudgetExhausted));
                 }
             }
-            Wait::Text => {
+            Wait::Text | Wait::TextClear { .. } => {
                 let d = &mut self.state.dialogue;
                 let erase = pressed & buttons::MOUSE_MIDDLE != 0;
                 if (erase || (!d.history_locked && pressed & buttons::WHEEL_UP != 0))
@@ -474,6 +479,9 @@ impl Vm {
                 }
                 if advance || pressed & CONFIRM != 0 {
                     self.cursor(h, false)?;
+                    if let Wait::TextClear { slot } = wait {
+                        self.clear_waited_line(h, slot)?;
+                    }
                     self.state.wait = Wait::None;
                 } else if self.text_ticks() {
                     self.cursor(h, true)?;

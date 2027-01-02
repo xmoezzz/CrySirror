@@ -83,6 +83,10 @@ impl State {
         self.graphics.validate()?;
         self.sound.validate()?;
         self.text_slots.validate()?;
+        if let Some(line) = &self.loose_line {
+            ensure!(self.text_visible && line.visible, "invalid loose SNX line");
+            line.validate()?;
+        }
         Ok(())
     }
 }
@@ -128,7 +132,7 @@ impl Vm {
             matches!(self.state.stack.as_slice(), [] | [Operand::Discard])
                 && matches!(
                     self.state.wait,
-                    Wait::Text | Wait::Grid { .. } | Wait::Backlog
+                    Wait::Text | Wait::TextClear { .. } | Wait::Grid { .. } | Wait::Backlog
                 ),
             "invalid SNX callback continuation"
         );
@@ -179,6 +183,7 @@ impl Vm {
                     self.state.graphics = Default::default();
                     self.state.text_slots.clear();
                     self.state.text_visible = false;
+                    self.state.loose_line = None;
                     self.state.hud.reset();
                     self.state.dialogue.clear_cursor();
                 } else {
@@ -222,7 +227,7 @@ impl Vm {
                         && matches!(
                             (script.instruction(caller.pc - 1), caller.suspended),
                             (Instruction::Load { call: true }, None)
-                                | (Instruction::Text, Some(Wait::Text))
+                                | (Instruction::Text, Some(Wait::Text | Wait::TextClear { .. }))
                                 | (Instruction::Grid(70 | 109), Some(Wait::Grid { .. }))
                                 | (Instruction::Dialogue(82), Some(Wait::Backlog))
                         ),

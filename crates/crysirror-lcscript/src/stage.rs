@@ -51,6 +51,13 @@ impl Vm {
         self.state
             .text_slots
             .restore(h, self.id, self.state.dialogue.hidden)?;
+        if let Some(line) = &self.state.loose_line {
+            let cmd = line.command(h, self.id, 1, self.state.dialogue.hidden, true)?;
+            submit(h, self.id, json!({"layers":[cmd]}))?;
+        } else {
+            // A legacy save may have no text to rebuild on a fresh stage.
+            self.state.text_visible = false;
+        }
         self.state.dialogue.clear_cursor();
         if self.state.dialogue.in_history() {
             self.show_history(h)?;
@@ -111,6 +118,7 @@ impl State {
         }
         self.text_slots.clear();
         self.text_visible = false;
+        self.loose_line = None;
         if clear_hud {
             self.hud.reset();
         }

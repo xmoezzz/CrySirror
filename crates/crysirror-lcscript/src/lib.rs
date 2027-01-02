@@ -70,7 +70,10 @@ struct State {
     stack: Vec<Operand>,
     wait: Wait,
     font: Option<String>,
+    // Older snapshots recorded only the presence of layer 1.
     text_visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loose_line: Option<Box<text::Style>>,
     #[serde(default)]
     text_slots: text::TextSlots,
     title: Option<String>,

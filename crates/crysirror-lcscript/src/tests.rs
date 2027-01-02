@@ -48,7 +48,7 @@ pub(super) struct Host {
     storage: Option<Arc<dyn ClientStorage>>,
     audio: Vec<String>,
     channel: u32,
-    clock: u64,
+    pub(super) clock: u64,
 }
 impl FileSystem for Host {
     fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
@@ -231,7 +231,8 @@ fn worker_and_vm_preserve_string_order_wait_and_held_input() -> Result<()> {
         restored.step(&mut host, answer(), 8)?,
         VmYield::WaitForInput
     );
-    assert_eq!(host.calls[1]["layers"][0]["layer"]["paint"]["text"], "A");
+    assert_eq!(host.calls[1]["layers"][0], json!({"op":"remove","id":1}));
+    assert_eq!(host.calls[2]["layers"][0]["layer"]["paint"]["text"], "A");
     restored.step(&mut host, InputFrame::default(), 8)?;
     assert_eq!(restored.step(&mut host, answer(), 8)?, VmYield::Halted);
     Ok(())
@@ -1316,7 +1317,7 @@ fn message_button_runs_child_and_restores_the_same_text_wait() -> Result<()> {
             DROP,
             RET,
         ],
-        &[b"A\0", b"hide\0", b"line\0"],
+        &[b"A\0", b"hide\0", b"line\x02\x03\0"],
     );
     std::fs::write(dir.path().join("INIT.SNX"), data)?;
     std::fs::write(
@@ -1339,6 +1340,7 @@ fn message_button_runs_child_and_restores_the_same_text_wait() -> Result<()> {
     assert_eq!(run_to_wait(&mut vm, &mut h)?, VmYield::WaitForInput);
     assert!(vm.state.dialogue.hidden);
     assert_eq!(vm.state.pc, pc);
+    assert_eq!(vm.state.wait, Wait::TextClear { slot: None });
     assert_eq!(
         h.calls.last().unwrap()["layers"][0],
         json!({"op":"set_visible","id":2,"visible":false})
@@ -1366,6 +1368,10 @@ fn message_button_runs_child_and_restores_the_same_text_wait() -> Result<()> {
     h.events
         .push(json!({"kind":"activate","widget":{"owner":7,"id":advance_id}}));
     assert_eq!(vm.step(&mut h, InputFrame::default(), 32)?, VmYield::Halted);
+    assert_eq!(
+        h.calls.last().unwrap()["layers"][0],
+        json!({"op":"remove","id":1})
+    );
     Ok(())
 }
 
@@ -1630,6 +1636,102 @@ fn system_menu_restores_main_mask_and_continuation() -> Result<()> {
     );
     assert!(vm.snapshot().is_ok());
     assert_eq!(vm.step(&mut h, answer(), 16)?, VmYield::Halted);
+    Ok(())
+}
+
+#[test]
+fn loose_message_survives_system_menu_then_clears_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("INIT.SNX"),
+        fixture(
+            &[
+                [13, 91, 0],
+                DROP,
+                [17, 1, 1],
+                [13, 73, 0],
+                DROP,
+                PUSH,
+                TEXT,
+                DROP,
+                RET,
+            ],
+            &[b"live\x02\x03\0"],
+        ),
+    )?;
+    std::fs::write(
+        dir.path().join("RCLICK.SNX"),
+        fixture(&[[13, 85, 0], DROP, RET], &[]),
+    )?;
+    let mut fs = crysirror_runtime::vfs::DiskVfs::new(dir.path(), state.path())?;
+    fs.register(ClientId(7), "lcscript", "fixture")?;
+    let mut h = Host {
+        storage: Some(fs.storage(ClientId(7))?),
+        ..Host::default()
+    };
+    let mut vm = machine();
+    assert_eq!(run_to_wait(&mut vm, &mut h)?, VmYield::WaitForInput);
+    let save = vm.snapshot()?;
+    vm.restore(&save)?;
+    h.calls.clear();
+    let right = InputFrame {
+        buttons_pressed: buttons::MOUSE_RIGHT,
+        ..Default::default()
+    };
+    assert_eq!(vm.step(&mut h, right, 32)?, VmYield::BudgetExhausted);
+    assert_eq!(run_to_wait(&mut vm, &mut h)?, VmYield::WaitForInput);
+    let remove = json!({"op":"remove","id":1});
+    assert_eq!(h.calls[0]["layers"][0], remove);
+    assert_eq!(h.calls[1]["layers"][0]["layer"]["paint"]["text"], "live");
+    assert_eq!(vm.step(&mut h, answer(), 32)?, VmYield::Halted);
+    assert_eq!(h.calls[2]["layers"][0], remove);
+    vm.clear_stage(&mut h)?;
+    vm.restore_stage(&mut h)?;
+    assert_eq!(h.calls.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn history_respects_hidden_dialogue_and_loose_lines() -> Result<()> {
+    for hidden in [false, true] {
+        let mut code = vec![PUSH, TEXT, DROP];
+        if hidden {
+            code.extend([[13, 60, 0], DROP]);
+        }
+        code.extend([
+            [15, 0, 6],
+            [17, 2, 9],
+            [13, 18, 0],
+            DROP,
+            [17, 0, 1],
+            [13, 29, 0],
+            DROP,
+            [15, 0, 6],
+            [15, 0, 6],
+            [13, 80, 0],
+            DROP,
+            [13, 82, 0],
+            DROP,
+            RET,
+        ]);
+        let mut vm = program(&code, &[b"live\0", b"log\0"])?;
+        let mut h = Host::default();
+        vm.state.dialogue.line(0, 1, "older", None, true, false, 0);
+        assert_eq!(run_to_wait(&mut vm, &mut h)?, VmYield::WaitForInput);
+        assert_eq!(vm.step(&mut h, answer(), 32)?, VmYield::WaitForInput);
+        assert!(vm.state.dialogue.in_history());
+        vm.step(&mut h, InputFrame::default(), 32)?;
+        assert_eq!(
+            h.calls.last().unwrap()["layers"][0],
+            json!({"op":"set_visible","id":1,"visible":false})
+        );
+        assert_eq!(vm.step(&mut h, answer(), 32)?, VmYield::Halted);
+        assert_eq!(
+            h.calls.last().unwrap()["layers"][2],
+            json!({"op":"set_visible","id":1,"visible":!hidden})
+        );
+    }
     Ok(())
 }
 
