@@ -297,6 +297,22 @@ fn tree(s: &dyn AssetReader, cx: &DecodeContext, unicode: bool) -> Result<Vec<Ro
     checked_rows(s, cx, rows)
 }
 
+/// Builds pad the index to 4096 or to 1024 bytes. The last file is padded to
+/// the 1024-byte offset unit, so only one of them ends exactly at the file end.
+fn data_alignment(s: &dyn AssetReader, table: &[u8], entries: usize, offsets: usize) -> Result<u64> {
+    let mut end = 0u64;
+    for row in table[..entries * 32].chunks_exact(32) {
+        let slot = le32(row, 24)? as usize;
+        if le32(row, 20)? & 0x30000 != 0 && slot < offsets {
+            let at = u64::from(le32(table, entries * 32 + slot * 4)?) * 1024;
+            end = end.max(at + u64::from(le32(row, 28)?));
+        }
+    }
+    let index = 16 + table.len() as u64;
+    let size = length(s)?;
+    let fits = |align: u64| index.next_multiple_of(align) + end.next_multiple_of(1024) == size;
+    Ok(if !fits(4096) && fits(1024) { 1024 } else { 4096 })
+}
 pub(super) fn libp(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {
     let encrypted = !magic(s, 0, b"LIBP")?;
     let h = index_profile(
@@ -337,7 +353,7 @@ pub(super) fn libp(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
                 .context("LIBP data_alignment must be an unsigned integer")
         })
         .transpose()?
-        .unwrap_or(4096);
+        .map_or_else(|| data_alignment(s, &t, n, m), Ok)?;
     ensure!(
         align > 0 && align.is_power_of_two() && align <= 1 << 20,
         "invalid LIBP data alignment"

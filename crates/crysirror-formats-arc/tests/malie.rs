@@ -222,6 +222,26 @@ fn libu_uses_full_64_bit_offsets_without_materializing_a_large_archive() {
 }
 
 #[test]
+fn libp_index_padding_follows_from_the_file_size() {
+    for align in [1024usize, 4096] {
+        let mut bytes = vec![0; align + 2048];
+        bytes[..4].copy_from_slice(b"LIBP");
+        put(&mut bytes, 4, 2);
+        put(&mut bytes, 8, 1);
+        put(&mut bytes, 16 + 24, 1);
+        put(&mut bytes, 16 + 28, 1);
+        bytes[48..53].copy_from_slice(b"a.txt");
+        put(&mut bytes, 48 + 20, 0x10000);
+        put(&mut bytes, 48 + 28, 3);
+        put(&mut bytes, 80, 1);
+        bytes[align + 1024..align + 1027].copy_from_slice(b"ABC");
+        let cx = context();
+        let archive = open("malie/libp", bytes, &cx).unwrap();
+        assert_eq!(read_all(archive.open(0, &cx).unwrap().as_ref(), 3).unwrap(), b"ABC", "{align}");
+    }
+}
+
+#[test]
 fn libp_accepts_the_second_file_flag_and_profile_alignment() {
     let mut bytes = vec![0; 1155];
     bytes[..4].copy_from_slice(b"LIBP");
