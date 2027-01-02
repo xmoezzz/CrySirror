@@ -1456,6 +1456,7 @@ mod krkr_probe {
         } else {
             ""
         };
+        const KAG_DEFAULT: [u32; 2] = [640, 480];
         for path in [
             "system/Config.tjs",
             "Config.tjs",
@@ -1471,17 +1472,7 @@ mod krkr_probe {
             let Some(bytes) = archive.read(&format!("{prefix}{path}")) else {
                 continue;
             };
-            let text = if bytes.starts_with(b"TJS2") {
-                let file = crysirror_tjs2::bytecode::BytecodeFile::parse(&bytes)?;
-                let out = crysirror_tjs2::decompile::decompile(&file, &Default::default())?;
-                out.sources
-                    .iter()
-                    .map(|s| s.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            } else {
-                crysirror_resource::text_stream::decode_auto(&bytes, 4 * 1024 * 1024)?
-            };
+            let text = script_text(&bytes)?;
             if std::env::var_os("CRYSIRROR_DETECT_TRACE").is_some() {
                 for l in text
                     .lines()
@@ -1490,13 +1481,70 @@ mod krkr_probe {
                     eprintln!("[detect] {path}: {}", l.trim());
                 }
             }
-            for (width,height) in [("scWidth","scHeight"),("nWND_WIDTH","nWND_HEIGHT")] {
-                if let Some(canvas)=canvas_assignments(&text,width,height) {
-                    return Ok(canvas);
+            if let Some(canvas) = canvas_constants(&text) {
+                if canvas == KAG_DEFAULT {
+                    break;
                 }
+                return Ok(canvas);
             }
         }
-        bail!("initial canvas constants scWidth/scHeight or nWND_WIDTH/nWND_HEIGHT not found")
+        // A game with its own system can keep the constants in any script:
+        // your diary has them in Status.tjs.
+        const OTHER_SCRIPTS: usize = 256;
+        let scripts = archive.archive.entries().iter()
+            .filter(|e| e.path.starts_with(prefix) && e.path.to_ascii_lowercase().ends_with(".tjs"));
+        // MainWindow.tjs and Config.tjs of KAG have 640x480, and another script
+        // of the game can overwrite this default.
+        let mut default = None;
+        for entry in scripts.take(OTHER_SCRIPTS) {
+            let text = archive.read(&entry.path).and_then(|bytes| script_text(&bytes).ok());
+            match text.and_then(|text| canvas_constants(&text)) {
+                Some(KAG_DEFAULT) => default = Some(KAG_DEFAULT),
+                Some(canvas) => return Ok(canvas),
+                None => {}
+            }
+        }
+        if let Some(canvas) = default {
+            return Ok(canvas);
+        }
+        // The system of Otomaid @ Cafe reads its size from text/settings.txt.
+        let settings = archive.archive.entries().iter()
+            .filter(|e| e.path.starts_with(prefix) && e.path.to_ascii_lowercase().ends_with("settings.txt"));
+        for entry in settings.take(16) {
+            let text = archive.read(&entry.path).and_then(|bytes| script_text(&bytes).ok());
+            if let Some(canvas) = text.and_then(|text| canvas_settings(&text)) {
+                return Ok(canvas);
+            }
+        }
+        bail!("initial canvas constants not found: scWidth, nWND_WIDTH or WINDOW_WIDTH")
+    }
+
+    /// Lines of a name, white space and a number.
+    fn canvas_settings(text: &str) -> Option<[u32; 2]> {
+        let value = |name: &str| {
+            text.lines()
+                .filter_map(|line| line.split_once(char::is_whitespace))
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.trim().parse().ok())
+                .filter(|size| (64..=8192).contains(size))
+        };
+        Some([value("CanvasWidth")?, value("CanvasHeight")?])
+    }
+
+    /// Source text, encrypted text or a compiled script, which is decompiled.
+    fn script_text(bytes: &[u8]) -> Result<String> {
+        if bytes.starts_with(b"TJS2") {
+            let file = crysirror_tjs2::bytecode::BytecodeFile::parse(bytes)?;
+            let out = crysirror_tjs2::decompile::decompile(&file, &Default::default())?;
+            return Ok(out.sources.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("\n"));
+        }
+        crysirror_resource::text_stream::decode_auto(bytes, 4 * 1024 * 1024).map_err(Into::into)
+    }
+
+    fn canvas_constants(text: &str) -> Option<[u32; 2]> {
+        [("scWidth", "scHeight"), ("nWND_WIDTH", "nWND_HEIGHT"), ("WINDOW_WIDTH", "WINDOW_HEIGHT")]
+            .into_iter()
+            .find_map(|(width, height)| canvas_assignments(text, width, height))
     }
 
     fn canvas_assignments(text:&str,width:&str,height:&str)->Option<[u32;2]> {

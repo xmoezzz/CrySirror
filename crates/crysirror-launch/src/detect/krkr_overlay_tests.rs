@@ -175,3 +175,32 @@ fn selected_launcher_loads_plain_xp3_members_before_the_base() {
     let error = detect_source_with_entry(&dir, Some("launcher.exe")).unwrap_err();
     assert!(error.to_string().contains("missing.xp3"), "{error:#}");
 }
+
+/// The canvas of a game with these scripts in `data.xp3`.
+fn canvas(scripts: &[(&str, &[u8])]) -> serde_json::Value {
+    let game = tempfile::tempdir().unwrap();
+    fs::write(game.path().join("game.exe"), b"MZoriginal").unwrap();
+    fs::write(game.path().join("data.xp3"), xp3(scripts)).unwrap();
+    let plan = detect_source_with_entry(&SourcePath::local(game.path()), Some("game.exe")).unwrap();
+    plan.project["canvas"].clone()
+}
+
+#[test]
+fn a_script_can_overwrite_the_default_canvas_of_kag() {
+    let startup: (&str, &[u8]) = ("startup.tjs", b"Scripts.execStorage('system/Initialize.tjs');");
+    let config: (&str, &[u8]) = ("system/Config.tjs", b";scWidth = 640;\n;scHeight = 480;\n");
+    let window: (&str, &[u8]) = ("system/MainWindow.tjs", b"var scWidth = 640;\nvar scHeight = 480;\n");
+    let settings: (&str, &[u8]) = ("alter/main_setting.tjs", b"scWidth = 1280;\nscHeight = 720;\n");
+    assert_eq!(canvas(&[startup, config, window]), serde_json::json!([640, 480]));
+    assert_eq!(canvas(&[startup, window]), serde_json::json!([640, 480]));
+    assert_eq!(canvas(&[startup, config, window, settings]), serde_json::json!([1280, 720]));
+}
+
+#[test]
+fn the_canvas_can_come_from_any_script_or_a_settings_file() {
+    let startup: (&str, &[u8]) = ("startup.tjs", b"Scripts.execStorage('system/Status.tjs');");
+    let status: (&str, &[u8]) = ("system/Status.tjs", b"var WINDOW_WIDTH = 1024;\nvar WINDOW_HEIGHT = 576;\n");
+    let text: (&str, &[u8]) = ("text/settings.txt", b"CanvasWidth 800\nCanvasHeight 600\n");
+    assert_eq!(canvas(&[startup, status]), serde_json::json!([1024, 576]));
+    assert_eq!(canvas(&[startup, text]), serde_json::json!([800, 600]));
+}
