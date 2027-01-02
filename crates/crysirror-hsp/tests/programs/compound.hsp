@@ -1,0 +1,20 @@
+#include "hsp3dish.as"
+screen 0,320,240
+qreset
+dim hull,20
+hull=-8,-3,-8,3,-2,3,-2,-3,-8,-3,2,-3,2,3,8,3,8,-3,2,-3
+qaddmodel item,hull,20,40,30,0,1,1,0
+mes item
+qinner n,35,30,item:mes n
+qinner n,40,30,item:mes n
+qinner n,45,30,item:mes n
+qtype item,$20000,1
+qaddpoly bad,4,40,30,0,1,1,3
+mes bad
+qaddpoly good,4,35,30,0,1,1,3
+mes good
+qstat good,1,0
+qaddpoly blocked,4,35,30,0,1,1,2
+mes blocked
+qexec
+stop

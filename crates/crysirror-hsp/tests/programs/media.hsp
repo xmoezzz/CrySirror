@@ -1,0 +1,29 @@
+screen 0,320,240
+chgdisp 2,320,240
+mes stat
+chgdisp 1,ginfo(20),ginfo(21)
+mes stat
+chgdisp 0
+mes stat
+chgdisp 0
+mes stat
+mci "OPEN \"test clip.wav\" type waveaudio ALIAS S"
+mes stat
+mci "status s mode"
+mes refstr
+mci "play S repeat"
+mci "status s mode"
+mes refstr
+mci "pause s"
+mci "status s mode"
+mes refstr
+mci "resume s"
+mci "status s mode"
+mes refstr
+mci "stop s"
+mci "status s mode"
+mes refstr
+mci "close s"
+mci "status s mode"
+mes stat
+end

@@ -1,0 +1,75 @@
+#include "hsp3dish.as"
+screen 0,320,240
+qgetversion banner:mes instr(banner,0,"ver.090707")
+qreset
+qgetreq r,39:mes int(r)
+qview 4,4,3,5
+qcnvaxis x,y,5,6:mes x:mes y
+qcnvaxis x,y,23,29,1:mes int(x):mes int(y)
+qview
+qborder -36,-27,36,27
+qgravity 0,0.005
+qaddpoly obj,4,22,22,0,6,6,0
+mes obj
+qgetaxis obj,x,y,0:mes x
+qgetaxis obj,x,y,2:mes x
+qinner n,22,22,obj:mes n
+qspeed obj,1,0,0,1
+qgetspeed obj,x,y,r:mes int(x)
+qexec
+qgetpos obj,x,y,r:mes x:mes y
+qgetspeed obj,x,y,r:mes x:mes y
+qexec
+qgetpos obj,x,y,r:mes x:mes y
+qpos obj,20,30,0
+qweight obj,8,123
+qgetweight obj,x,y:mes int(x+y)
+qspeed obj,0,0,0,2
+qpush obj,20,30,4,8
+qgetspeed obj,x,y,r:mes x:mes y
+qtype obj,64,1
+qgettype obj,t:mes t
+qgroup obj,16,32,64
+qgetgroup obj,a,b,c:mes a+b+c
+qstat obj,1,3
+qgetstat obj,a,b:mes a:mes b
+qfind 16,1
+qnext a:mes a
+qnext a:mes a
+qstat obj,2
+qmat obj,1,2,3
+qgetmat obj,a,b,c:mes a+b+c
+qmat2 obj,4,5,1.5,2.5
+qgetmat2 obj,a,b,c,d:mes a+b+int(c+d)
+qmat3 obj,3,100
+qgetmat3 obj,a,b:mes a+b
+quser obj,7,8,9
+quser2 obj,1.5,2.5,3.5
+qgetuser obj,a,b,c:mes a+b+c
+qgetuser2 obj,a,b,c:mes int(a+b+c)
+qdamper obj,0.5,1.5
+qgetdamper obj,a,b:mes int(a+b)
+qinertia obj,0.75,0.5
+qgetinertia obj,a,b:mes a+b
+qdel obj
+qsetreq 42,12
+dim pts,8
+pts=-1,-1,-1,1,1,1,1,-1
+qaddmodel obj,pts,8,25,30,0,3,3,0
+qgetweight obj,a,b:mes int(a)
+qblast 10,30,2
+qgetspeed obj,x,y,r:mes x>0
+qreset
+qborder -36,-27,36,27
+qgravity 0,0
+qaddpoly obj,4,22,22,0,6,6,0
+qweight obj,6,1200
+qtype obj,$2000,1
+qpush obj,25,22,6,12,0
+qgetspeed obj,x,y,r:mes x+y+r
+qexec
+qgetspeed obj,x,y,r:mes x+y+r
+qpush obj,25,22,6,12,1
+qgetspeed obj,x,y,r:mes x:mes y:mes r
+qterm
+stop

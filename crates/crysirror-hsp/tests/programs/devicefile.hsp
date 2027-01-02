@@ -1,0 +1,12 @@
+#runtime "hsp3cl"
+sdim s,64
+s="abcdef"
+bsave "param",s,6
+devprm "param","OK"
+mes stat
+bload "param",s
+mes s
+mes peek(s,4)
+devprm "absent","no"
+mes stat
+end

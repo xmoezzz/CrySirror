@@ -1,0 +1,8 @@
+a=int64("4294967300")
+mes a
+a=a*3
+mes a
+mes int(a)
+mes vartype(a)
+mes varsize(a)
+end

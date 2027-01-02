@@ -1126,7 +1126,10 @@ impl Renderer {
                     // ProjectedMesh; that raster path already consumes the
                     // same sampler (projected_mesh.rs). Rejecting it here
                     // discarded a valid scene contract before preparation.
-                    matches!(p.paint, Paint::Image { .. } | Paint::ProjectedMesh { .. })
+                    (matches!(p.paint, Paint::Image { .. } | Paint::ProjectedMesh { .. })
+                        || (matches!(p.paint, Paint::Snapshot { .. })
+                            && p.sampling == (crysirror_scene::layer::ImageSampling {linear:false,..Default::default()})
+                            && p.filter.as_ref().is_some_and(|f| f.encoded_sampling)))
                         && p.sampling.valid_uv(p.uv),
                     "invalid extracted image sampling: owner={} layer={} projected_mesh={} uv={:?} sampling={:?}",
                     p.owner, p.id, matches!(p.paint, Paint::ProjectedMesh { .. }), p.uv, p.sampling

@@ -1,0 +1,10 @@
+#module
+#deffunc show int q
+mref v,0
+mes v
+v=77
+mes q
+return
+#global
+show 9
+end

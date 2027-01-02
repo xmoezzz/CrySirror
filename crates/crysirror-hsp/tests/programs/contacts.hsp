@@ -1,0 +1,30 @@
+#include "hsp3dish.as"
+screen 0,320,240
+qreset
+qborder -36,-27,36,27
+qgravity 0,0
+qaddpoly first,4,71,22,0,8,6,0,1,0,-1
+qspeed first,0.3,0,0,0
+qexec
+qgetpos first,x,y,r:mes int(x*1000)
+qgetspeed first,vx,vy,vr:mes int(vx*1000)
+qcollision first
+repeat 3
+qgetcol other,x,y
+qgetcol2 dep,nx,ny
+qgetcol3 bound,slide
+mes other:mes int(y*1000):mes int(dep*1000):mes int(nx):mes int(bound*100)
+loop
+qpos first,20,22,0
+qaddpoly second,4,29,22,0.1,6,6,0,1,0,-1
+qspeed first,0.3,0,0,0
+qexec
+qgetpos first,x,y,r:mes int(x*1000):mes int(y*1000):mes int(r*10000)
+qcollision first,second
+repeat 5
+qgetcol other,x,y
+qgetcol2 dep,nx,ny
+qgetcol3 bound,slide
+mes other:mes int(dep*1000):mes int(bound*1000):mes int(slide*1000)
+loop
+stop

@@ -1,0 +1,29 @@
+mes int("12")
+mes strlen("abc")
+mes str(41)
+s="abcde"
+mes strmid(s,-1,2)
+t="  xyz  "
+mes strtrim(t)
+mes strf("%04d",32)
+mes getpath("folder/abc.TXT",8)
+mes instr(s,0,"bc")
+mes abs(-7)
+mes limit(21,10,20)
+mes sin(0)
+mes cos(0)
+mes tan(0)
+mes atan(1,1)
+mes sqrt(4)
+mes double("1.5")
+mes absf(-2.5)
+mes expf(0)
+mes logf(1)
+mes limitf(4.0,1.0,3.5)
+mes powf(2.0,3.0)
+setease 0,100,1
+mes getease(50,100)
+mes geteasef(0.5)
+randomize 32
+mes rnd(1)
+end

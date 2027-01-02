@@ -1,0 +1,12 @@
+#include "mod_appconfig.as"
+cfg_init "prefs.cfg","Test"
+cfg_getpath userfile
+mes userfile
+cfg_seti "number",27
+cfg_save
+cfg_init "prefs.cfg","Test"
+cfg_load
+mes stat
+cfg_getvari n,"number"
+mes n
+stop

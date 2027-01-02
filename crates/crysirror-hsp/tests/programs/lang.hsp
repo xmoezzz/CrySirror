@@ -1,0 +1,14 @@
+mes "Apple"
+strexchange "strings.strmap"
+mes stat
+mes "Apple"
+strexchange "strings.strmap",1
+mes stat
+mes "Apple"
+strexchange "strings.strmap"
+strexchange ""
+mes stat
+mes "Apple"
+strexchange "missing.strmap"
+mes stat
+end

@@ -106,6 +106,8 @@ pub const COMMAND_API: &[(&str, &str, &str)] = &[
     ("canvas", "resize", "Canvases.apply"),
     ("canvas", "fill", "Canvases.apply"),
     ("canvas", "transform_copy", "Canvases.apply"),
+    ("canvas", "draw_instances", "Canvases.apply"),
+    ("canvas", "sample_copy", "Canvases.apply"),
     ("canvas", "copy_subtree", "Canvases.apply"),
     ("canvas", "draw_subtree", "Canvases.apply"),
     ("canvas", "fade", "Canvases.apply"),

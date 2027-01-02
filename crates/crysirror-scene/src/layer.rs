@@ -3765,7 +3765,7 @@ impl LayerSystem {
                 // Coverage commands expose their inner paint during extraction.
                 // Only textured payloads retain the wrapper's image sampler;
                 // a solid or glyph coverage write has no image to sample.
-                let sampling = if matches!(&paint, Paint::Image { .. } | Paint::ProjectedMesh { .. } | Paint::LegacyMesh { .. }) {
+                let sampling = if matches!(&paint, Paint::Image { .. } | Paint::Snapshot { .. } | Paint::ProjectedMesh { .. } | Paint::LegacyMesh { .. }) {
                     spec.sampling
                 } else {
                     ImageSampling::default()
@@ -3974,7 +3974,11 @@ fn validate_layer(
         f.validate()?;
     }
     ensure!(
-        s.sampling == ImageSampling::default() || matches!(s.paint, Paint::Image { .. }|Paint::ProjectedMesh{..}|Paint::LegacyMesh{..}|Paint::CoverageWrite{..}),
+        s.sampling == ImageSampling::default()
+        || (matches!(s.paint, Paint::Snapshot { .. })
+            && s.sampling == (ImageSampling {linear:false,..Default::default()})
+            && s.filter.as_ref().is_some_and(|f| f.encoded_sampling))
+        || matches!(s.paint, Paint::Image { .. }|Paint::ProjectedMesh{..}|Paint::LegacyMesh{..}|Paint::CoverageWrite{..}),
         "image sampling requires an image paint"
     );
     if let Some(uv) = s.uv {

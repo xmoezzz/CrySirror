@@ -1,0 +1,13 @@
+screen 0,320,240,1
+pos 4,50
+palette 65,18,52,86,0
+palcolor 65
+a=ginfo(16)
+palette -1,,,,1
+palcolor 65
+boxf 32,8,64,32
+mes a:mes ginfo(16):mes ginfo(17):mes ginfo(18)
+mouse -1,-1
+mouse 12,22,1
+mouse 12,22
+stop

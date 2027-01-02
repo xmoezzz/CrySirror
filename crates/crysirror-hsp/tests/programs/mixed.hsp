@@ -1,0 +1,11 @@
+#varstr greeting
+#vardouble ratio
+#varint64 xxlong
+mes vartype(greeting)
+mes vartype(ratio)
+mes vartype(xxlong)
+mes "Apple"
+strexchange "strings.strmap"
+mes stat
+mes "Apple"
+end

@@ -1,0 +1,4 @@
+n=45
+mes "first"
+run "child.ax","carrot"
+end

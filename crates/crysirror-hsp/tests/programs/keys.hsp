@@ -1,0 +1,14 @@
+#include "hsp3dish.as"
+getkey xpressed,88
+getkey hpressed,72
+getkey lpressed,76
+mes xpressed
+mes hpressed
+mes lpressed
+stick a
+mes a
+stick a
+mes a
+stick a,4096
+mes a
+end

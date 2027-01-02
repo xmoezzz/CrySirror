@@ -1,0 +1,14 @@
+#uselib "kernel32"
+#func Lookup "GetEnvironmentVariableA" sptr,sptr,sptr
+sdim buf,128
+key="APPDATA"
+dimtype argv,8,3
+argv(0)=varptr(key)
+argv(1)=varptr(buf)
+argv(2)=int64(128)
+fn=varptr(Lookup)
+mes callfunc(argv,fn,3,4)
+mes buf
+argv(2)=int64(1)
+mes callfunc(argv,fn,3)
+end

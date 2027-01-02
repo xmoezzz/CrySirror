@@ -1,0 +1,60 @@
+#include "dish_enhance.as"
+sdim payload,64
+sdim answer,64
+sockopen 2,"127.0.0.1",DENIED
+mes stat
+sockmake 2,DENIED
+mes stat
+sockwait 2
+mes stat
+sockmake 1,PORT
+mes stat
+sockwait 1
+mes stat
+sockopen 0,"127.0.0.1",PORT
+mes stat
+repeat 100
+sockwait 1
+if stat!=-1 : break
+await 1
+loop
+mes stat
+sockgetm answer,1,1,64
+mes stat
+payload="ABC"
+sockput payload,0
+mes stat
+sockgetm answer,3,1,2
+mes stat
+mes answer
+sockgetc answer,1,1
+mes peek(answer,0)
+sockget answer,2,1
+mes peek(answer,0)
+mes peek(answer,1)
+poke payload,1,0
+sockputb payload,0,3,1
+mes stat
+sockgetbm answer,4,3,0,256
+mes stat
+mes peek(answer,4)
+mes peek(answer,5)
+mes peek(answer,6)
+sockputb payload,2,1,1
+mes stat
+sockgetb answer,1,1,0
+mes stat
+mes peek(answer,1)
+payload="D"
+sockput payload,1
+sockget answer,1,0
+mes peek(answer,0)
+sockputc 90,1
+mes stat
+sockreadbyte
+mes stat
+sockclose 0
+mes stat
+sockclose 1
+mes stat
+stop

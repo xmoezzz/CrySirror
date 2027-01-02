@@ -1,0 +1,23 @@
+screen 0,320,240
+color 5,20,200:boxf
+bgscr 1,160,80,0,16,16,80,60
+color 10,180,40:boxf
+color 240,10,20:boxf 80,0,159,79
+groll 200,-4
+x=ginfo(8):y=ginfo(9):w=ginfo(12):b=ginfo(26)
+gsel 0
+pos 210,16:gcopy 1,0,0,64,50
+pos 12,90
+mes x:mes y:mes w:mes b
+gsel 1
+*poll
+await 5
+a=mousew
+if a!=0 {
+second=mousew
+gsel 0
+mes a
+if a>0 : mes second
+gsel 1
+}
+goto *poll

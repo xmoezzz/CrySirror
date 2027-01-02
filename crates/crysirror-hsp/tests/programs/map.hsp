@@ -1,0 +1,45 @@
+#include "hsp3dish.as"
+screen 0,320,240
+buffer 2,48,16
+color 20,150,235:boxf
+color 210,80,35:boxf 32,0,47,15
+celdiv 2,16,16
+gsel 0
+es_ini 8,4,360
+dim tiles,8
+es_bgmap 0,tiles,4,2,4,2,2,0
+es_bgmes 0,0,0,"ABCA",-65
+es_bgattr 0,1,1,80
+es_bgattr 0,2,2,192
+mes tiles(2)
+es_getbgattr atval,0,1
+mes atval
+es_bghitpos 0,0,0,8,8,30,0
+mes stat
+dim info,7
+repeat 3
+es_getbghit info,0,cnt
+mes info(0):mes info(5)
+loop
+es_bghitpos 0,0,0,8,8,30<<16,0,1
+mes stat
+es_getbghit info,0,2:mes info(5)
+es_bgparam 0,2,16
+es_putbg 0,100,100,4,0
+mes stat
+es_bgfetch 0,4
+mes stat
+es_getbghit info,0,0
+mes info(0)
+es_size 8,8
+es_pat 0,16,0,0,2
+es_bglink 0,256
+es_set 0,0,0,0
+es_apos 0,30,0
+es_bghit 0
+mes stat
+es_getpos 0,xx,yy,7
+mes xx
+es_get n,0,30
+mes n
+stop

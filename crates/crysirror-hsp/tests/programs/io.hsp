@@ -1,0 +1,13 @@
+mkdir "test"
+sdim s,100
+s="abc"
+memfile s,1,2
+sdim t,100
+bload "MEM:",t
+mes t
+mes strsize
+bsave "test/data.bin",s,3
+exist "test/data.bin"
+mes strsize
+delete "test/data.bin"
+end

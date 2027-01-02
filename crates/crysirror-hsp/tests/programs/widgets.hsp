@@ -1,0 +1,26 @@
+screen 0,320,240
+objmode 5,1
+objcolor 220,240,255
+objsize 135,22
+pos 8,10
+chkbox "Enabled",checked
+pos 8,40
+listbox choice,45,"Red\nGreen\nBlue"
+pos 8,120
+combox flavor,70,"Tea\nCoffee"
+objprm 2,1
+pos 8,155
+button "Go",*test
+objprm 3,"Continue"
+objsel 0
+objsel -1
+mes stat
+objskip 2,3
+stop
+*test
+clrobj 0,3
+pos 165,10
+mes checked
+mes choice
+mes flavor
+end

@@ -1,0 +1,18 @@
+#module counter value
+#modinit int initial
+value=initial
+return
+#modfunc bump int amount
+value+=amount
+return
+#modcfunc current
+return value
+#modterm
+mes "deleted"
+return
+#global
+newmod counters,counter,5
+bump counters,3
+mes current(counters)
+delmod counters
+end

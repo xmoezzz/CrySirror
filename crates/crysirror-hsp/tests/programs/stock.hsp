@@ -1,0 +1,29 @@
+screen 0,320,180
+syscolor 13
+boxf 0,0,39,39
+r=ginfo(16):g=ginfo(17):b=ginfo(18)
+sysfont 16
+pos 0,90
+mes "AB"
+w=ginfo(14):h=ginfo(15)
+sysfont 0
+mes "C"
+fallback=ginfo(15)
+sysfont 11
+mes "XY"
+cw=ginfo(14)
+font "",18
+mes "Z"
+normal=ginfo(14)
+color w,h,fallback
+boxf 50,0,89,39
+color cw,normal,0
+boxf 100,0,139,39
+syscolor 999
+boxf 150,0,189,39
+font "",20,28
+color 0,0,0
+pos 10,45:mes "AAAAA"
+pos 200,50
+mes r:mes g:mes b:mes w:mes h:mes fallback:mes cw:mes normal
+stop

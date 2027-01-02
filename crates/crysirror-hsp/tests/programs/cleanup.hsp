@@ -1,0 +1,7 @@
+#module
+#deffunc leave onexit
+mes "closing"
+return
+#global
+mes "begin"
+end

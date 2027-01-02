@@ -134,6 +134,7 @@ members = [
     "crates/crysirror-pc98",
     "crates/crysirror-bruns",
     "crates/crysirror-eagls",
+    "crates/crysirror-hsp",
     "crates/crysirror-ikura",
     "crates/crysirror-lcscript",
     "crates/crysirror-lightvn",
@@ -188,6 +189,7 @@ crysirror-lucifen = { path = "crates/crysirror-lucifen" }
 crysirror-pc98 = { path = "crates/crysirror-pc98" }
 crysirror-bruns = { path = "crates/crysirror-bruns" }
 crysirror-eagls = { path = "crates/crysirror-eagls" }
+crysirror-hsp = { path = "crates/crysirror-hsp" }
 crysirror-ikura = { path = "crates/crysirror-ikura" }
 crysirror-lcscript = { path = "crates/crysirror-lcscript" }
 crysirror-lightvn = { path = "crates/crysirror-lightvn" }

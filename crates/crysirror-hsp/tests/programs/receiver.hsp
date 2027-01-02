@@ -1,0 +1,19 @@
+#module counter val
+#modfunc add int n
+val+=n
+return
+#modcfunc readval
+return val
+#modfunc report
+mes readval(thismod)
+return
+#global
+newmod a,counter
+newmod a,counter
+add a(1),7
+delmod a(0)
+foreach a
+report a(cnt)
+loop
+mes varuse(a(1))
+end

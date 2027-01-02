@@ -1,0 +1,41 @@
+#module
+#deffunc testentry int value
+return
+#global
+screen 0,320,240
+title "first"
+h=hwnd
+dc=hdc
+ins=hinstance
+screen 1,160,120
+mes int(h!=hwnd)
+mes int(dc!=hdc)
+mes int(ins=hinstance)
+gsel 0
+mes int(h=hwnd)
+sendmsg h,14,0,0
+mes stat
+sendmsg h,12,0,"renamed"
+mes stat
+sdim buf,64
+sendmsg h,13,8,varptr(buf)
+mes stat
+if hspstat&$20000 : mes wpeek(buf,2) : else : mes peek(buf,1)
+winobj "STATIC","Hello",0,$50000000,110,20
+n=stat
+mes n
+child=objinfo(n,2)
+sendmsg child,12,0,"Updated"
+sendmsg child,14,0,0
+mes stat
+winobj "BUTTON","Flag",0,$50000003
+child=objinfo(stat,2)
+sendmsg child,$f5,0,0
+sendmsg child,$f0,0,0
+mes stat
+sendmsg child,$f1,0,0
+sendmsg child,$f0,0,0
+mes stat
+dupptr info,libptr(testentry),24,4
+mes info(2)
+end

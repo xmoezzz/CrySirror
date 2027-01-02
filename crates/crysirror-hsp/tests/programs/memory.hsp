@@ -1,0 +1,27 @@
+sdim bin,128
+mes varsize(bin)
+poke bin,0,"one,two"
+mes strsize
+getstr linebuf,bin,0,44
+mes linebuf
+mes stat
+mes strsize
+getstr linebuf,bin,4,44
+mes linebuf
+mes stat
+mes strsize
+wpoke bin,11,513
+lpoke bin,13,$12345678
+mes peek(bin,12)
+mes wpeek(bin,11)
+mes lpeek(bin,13)
+dim x,4
+memcpy x,bin,4,4,13
+mes x(1)
+mes varsize(x(1))
+memset x,1,4
+mes x
+memexpand bin,256
+mes varsize(bin)
+mes bin
+end

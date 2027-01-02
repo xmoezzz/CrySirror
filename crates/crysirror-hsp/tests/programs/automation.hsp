@@ -1,0 +1,44 @@
+newcom dict,"Scripting.Dictionary"
+mes stat
+mes vartype(dict)
+mes varuse(dict)
+mcall dict,"Add","id",42
+mes stat
+mes dict("Count")
+mes dict("Item","id")
+comres ret
+dict->"Exists" "id"
+mes ret
+querycom second,dict,"{00020400-0000-0000-C000-000000000046}"
+mes stat
+delcom dict
+mes varuse(dict)
+mes varuse(second)
+second("Item","id")=73
+mes second("Item","id")
+mcall second,"Remove","id"
+mcall second,"Exists","id"
+mes ret
+comres
+delcom second
+dim a,3
+a=10,20,30
+sarrayconv sa,a,0
+a(1)=0
+mes vartype(sa)
+mes sa("vt")
+mes sa("arraycount")
+mes sa("value",1)
+sarrayconv out,a,4
+mes out("vtmask")
+sarrayconv b,sa,1
+mes b(1)
+sdim buf,64
+buf="ABCD"
+sarrayconv sa,buf,2,4
+sdim copy,64
+sarrayconv copy,sa,3
+mes copy
+delcom sa
+mes varuse(sa)
+end

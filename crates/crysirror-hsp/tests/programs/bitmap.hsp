@@ -1,0 +1,19 @@
+#include "hsp3dish.as"
+screen 0,320,240
+buffer 2,2,2,screen_offscreen
+gsel 0
+dim pixels,4
+repeat 4
+pixels(cnt)=$ff204080
+loop
+pos 8,72
+celbitmap 2,pixels,0
+mes stat
+pos 10,10:gzoom 24,24,2,0,0,2,2
+celbitmap 2,pixels,1
+pos 8,100
+mes stat
+pos 50,10:gzoom 24,24,2,0,0,2,2
+gmulcolor 0,255,255
+pos 90,10:gzoom 24,24,2,0,0,2,2
+stop

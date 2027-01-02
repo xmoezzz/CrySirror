@@ -1,0 +1,28 @@
+a=50,30,20,40
+sortval a
+sortget i,0
+mes i
+mes a(2)
+sdim b,64,3
+b="dog","cat","fox"
+sortstr b,1
+mes b(0)
+c="fox\ncat\ndog"
+sortnote c
+notesel c
+noteget d,0
+mes d
+noteadd "abc"
+mes noteinfo(0)
+mes notefind("abc")
+notedel 1
+noteget d,1
+mes d
+noteunsel
+e="1234"
+strrep e,"2","x"
+mes e
+split e,"x",u,v
+mes u
+mes v
+end

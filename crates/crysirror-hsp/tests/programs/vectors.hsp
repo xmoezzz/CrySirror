@@ -1,0 +1,26 @@
+#include "hgimg4.as"
+screen 0,320,240
+fvset v,1,2,3
+fvadd v,2,1,-1
+fvsub v,1,1,0
+fvmul v,1,2,3
+fvdiv v,2,2,2
+fvmin v,2,1,0
+fvmax v,3,4,2
+fv2str v:mes refstr
+fvunit v
+mes int(v(0)*1000)
+fvset v,1,0,0
+fvouter v,0,1,0
+fvinner v,1,2,3
+mes int(v(0))
+fvface v,3,1,1
+mes int(v(0)*1000)
+str2fv v,"0.2,0.3,0.4"
+fvdir v,1,2,3,0
+mes int(v(0)*1000)
+mes int(v(1)*1000)
+mes int(v(2)*1000)
+f2str textval,1.25
+mes textval
+stop

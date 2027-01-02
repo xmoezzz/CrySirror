@@ -1,0 +1,41 @@
+dim x,2,3,4,5
+mes length(x)
+mes length2(x)
+mes length3(x)
+mes length4(x)
+mes vartype(x)
+dimtype z,4,4
+z=10,20,30,40
+dup q,z(2)
+q+=4
+foreach z
+mes z(cnt)
+loop
+repeat 5
+if cnt==1 : continue
+if cnt==3 : break
+if cnt==0 {
+mes looplev
+} else {
+mes cnt
+}
+loop
+gosub *sub
+mes stat
+on 1 gosub *sub,*sub2
+mes refstr
+newlab ptr,*sub3
+gosub ptr
+mes refdval
+goto *done
+*sub
+mes sublev
+return 55
+*sub2
+return "test"
+*sub3
+return 2.25
+*done
+mes system
+mes hspver
+end

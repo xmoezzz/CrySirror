@@ -1,0 +1,24 @@
+#include "hsp3dish.as"
+screen 0,320,200
+buffer 2,40,20
+color 222,24,44:boxf
+color 144,214,255:boxf 20,0,39,19
+celdiv 2,20,20
+gsel 0
+setcls 1,$003344
+setreq SYSREQ_CLSCOLOR,$243340
+getreq mode,SYSREQ_CLSMODE
+redraw 0
+mes mode
+vx=70,120,170
+vy=80,90,100
+tiles=0,-1,1
+celputm vx,vy,tiles,2,3
+mes stat
+mtlist ids
+mes stat
+mtinfo touch,0
+mes stat
+mes touch(3)
+redraw 1
+stop

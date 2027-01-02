@@ -1,0 +1,50 @@
+#include "hgimg4.as"
+screen 0,320,240
+gpreset
+gpusecamera GPOBJ_CAMERA
+setpos GPOBJ_CAMERA,0,0,16
+gpload missing,"none"
+mes missing
+gpload model,"triangle"
+mes model
+getobjname title1,model:mes title1
+gpnodeinfo first,model,GPNODEINFO_CHILD:mes first
+gpnodeinfo parts,model,GPNODEINFO_MATNUM,first:mes parts:mes stat
+gpnodeinfo n,model,GPNODEINFO_MATNUM,"absent":mes stat
+gpload partobj,"triangle","piece"
+getobjname objtext,partobj:mes objtext
+getpos partobj,tx,ty,tz:mes int(tx)
+setpos partobj,40,10,0
+gpload absent,"triangle","not_here"
+mes absent
+gpgetanim clipname,model,0,16:mes clipname
+gpgetanim t,model,0,2:mes t
+gpaddanim model,"run",20,80:mes stat
+gpaddanim model,"run",0,50:mes stat
+gpaddanim model,"bad",50,10:mes stat
+gpgetanim clipname,model,1,16:mes clipname
+gpgetanim t,model,1,0:mes t
+gpgetanim t,model,1,1:mes t
+gpgetanim t,model,1,2:mes t
+gpsetanim model,1,4,50
+gpgetanim f,model,1,36:mes int(f*100)
+gpsetanim model,1,38,0.5
+gpgetanim t,model,1,6:mes t
+gpact model,"run"
+gpgetanim t,model,1,5:mes t
+gpact model,"run",2
+gpgetanim t,model,1,5:mes t
+gpsetanim model,1,5,1
+gpgetanim t,model,1,5:mes t
+setreq SYSREQ_FIXEDFRAME,10
+wait 3
+gpgetanim f,model,1,35:mes f>0
+gpact model,"run",0
+wait 3
+gpgetanim t,model,1,5:mes t
+gpsetanim model,0,2,100
+gpact model
+wait 30
+gpdraw
+redraw 1
+stop

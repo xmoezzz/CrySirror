@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Immutable projected geometry for the ordered Layer compositor. Projection
 //! and shading producers run in shared CPU services, without GPU handles.
+pub mod instances;
 use crate::layer::Blend;
 use anyhow::{Result, ensure};
 use crysirror_core::path::{Mount, VfsPath};

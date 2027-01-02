@@ -20,6 +20,7 @@ mod g;
 mod h;
 mod i;
 mod j;
+mod hsp;
 mod ikura;
 mod lcscript;
 mod tmrhiro;
@@ -202,6 +203,7 @@ pub(crate) fn formats() -> impl Iterator<Item = &'static Legacy> {
         .chain(h::FORMATS)
         .chain(i::FORMATS)
         .chain(j::FORMATS)
+        .chain(hsp::FORMATS)
         .chain(ikura::FORMATS)
         .chain(lcscript::FORMATS)
         .chain(e::malie::ADDITIONAL_FORMATS)

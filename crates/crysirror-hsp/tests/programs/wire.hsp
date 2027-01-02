@@ -1,0 +1,12 @@
+#include "hsp3dish.as"
+screen 0,320,240
+qreset
+dim hull,20
+hull=-8,-3,-8,3,-2,3,-2,-3,-8,-3,2,-3,2,3,8,3,8,-3,2,-3
+qaddmodel item,hull,20,40,30,0,1,1,0
+qmat item,mat_wire,$ff0000
+redraw 0
+color 0,0,0:boxf
+qdraw 1
+redraw 1
+stop

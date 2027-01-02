@@ -233,6 +233,7 @@ fn category(engine: &str, pack: &str, point: &str, ext: &str) -> &'static str {
         }
     }
     match (engine, ext) {
+        ("hsp", "ax") => "scripts",
         ("ikura", "isf") | ("bruns", "bso") | ("lcscript", "snx") | ("eagls", "dat") => "scripts",
         ("ikura", "gg0" | "gg1" | "gg2" | "gg3" | "ggd") | ("marble", "prs") | ("eagls", "gr") => {
             "images"

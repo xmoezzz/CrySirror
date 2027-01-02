@@ -1,0 +1,12 @@
+#module x value
+#modinit int n
+value=n
+return
+#modterm
+mes value
+return
+#global
+newmod a,x,3
+newmod a,x,5
+mes "fin"
+end

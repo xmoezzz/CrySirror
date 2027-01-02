@@ -1,0 +1,32 @@
+#include "hsp3dish.as"
+screen 0,320,200
+buffer 2,2,2
+color 255,0,0:boxf
+color 0,0,255:boxf 1,0,1,1
+gsel 0
+redraw 0
+gfilter 0
+pos 0,0:gzoom 80,80,2,0,0,2,2
+gfilter 1
+pos 100,0:gzoom 80,80,2,0,0,2,2
+buffer 3,24,24
+color 128,0,0:boxf
+gsel 0
+color 0,128,0:boxf 8,100,90,150
+es_ini 8,4
+es_size 24,24,100,1023
+es_pat 0,0,0,0,3
+es_set 0,12,108,0
+es_setp 0,15,$5ff
+es_draw
+qreset
+qaddpoly id,4,55,30,0,5,5,0
+qmat id,2,3,0
+qdraw 1
+viewcalc 1,12,8
+viewcalc 5,2,2,0
+color 20,90,210:boxf 90,4,100,14
+pos 90,20:gcopy 3,0,0,12,12
+viewcalc 0
+redraw 1
+stop

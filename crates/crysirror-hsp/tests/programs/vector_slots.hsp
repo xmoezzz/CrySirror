@@ -1,0 +1,52 @@
+#include "hgimg4.as"
+screen 0,320,240
+gpreset
+gpnull obj
+setpos obj,5,6,7
+setefx obj,9,8,7
+addefx obj,1,2,3
+setaxang obj,1,2,3
+addaxang obj,4,5,6
+addangz obj,0,0,1
+x=1:y=2:z=3
+getefx obj,x,y,z
+mes vartype(x):mes int(x+y+z)
+getefxi obj,x,y,z
+mes vartype(x):mes x+y+z
+selpos obj:objgetfv vec:mes int(vec(0))
+selefx obj:objgetfv vec:mes int(vec(0))
+newevent ev
+event_setefx ev,9,8,7
+event_setaxang ev,1,2,3
+event_addefx ev,1,1,1
+event_addaxang ev,1,1,1
+event_addangr ev,32,32,32
+event_efx ev,2,4,5,6
+event_axang ev,2,1,2,3
+event_pos ev,2,9,6,7,16
+event_wait ev,2
+event_setwork ev,77,0,0
+mes stat
+setevent obj,ev
+repeat 5
+gpdraw 1
+getposi obj,x,y,z:mes x
+getworki obj,x,y,z:mes x
+loop
+getquat obj,x,y,z,w
+mes int(w*10)
+delevent ev
+newevent ev
+mes ev
+event_addpos ev,0,0,0.5
+event_angz ev,1,0,0,0
+event_wait ev,0
+event_setwork ev,88,0,0
+setevent obj,ev
+gpdraw 1
+getquat obj,x,y,z,w:mes int(z*100)
+gpdraw 1
+getworki obj,x,y,z:mes x
+gpdraw 1
+getworki obj,x,y,z:mes x
+stop

@@ -1,0 +1,52 @@
+#include "hgimg4.as"
+screen 0,320,240
+gpreset
+gpcnvaxis x,y,z,0,0,0
+mes int(x):mes int(y)
+gpnull cam
+gpcamera cam,40,1.5,0.5,768,1
+gpusecamera cam
+gpviewport 10,20,160,100
+gpcnvaxis x,y,z,10,10,0
+mes int(x):mes int(y)
+gpcnvaxis x,y,z,10,10,0,1
+mes int(x*1000):mes int(y*1000)
+gpcnvaxis x,y,z,1,2,3,2:mes int(z)
+gpcnvaxis x,y,z,1,2,3,3:mes int(z)
+gplookat cam,0,0,0
+getquat cam,x,y,z,w:mes int(w*1000)
+buffer 2,48,24
+color 30,70,200:boxf
+color 200,50,25:boxf 24,0,47,23
+celdiv 2,24,24
+gsel 0
+gpspr a,2,0,1
+setpos a,200,110,0
+newevent ev
+event_uv ev,1,0
+setevent a,ev
+gpdraw 1
+gpgetprm cell,a,$101:mes cell
+gpclone b,a,$4000
+getpos b,x,y,z:mes int(x)
+gpsetprm b,$101,0
+setpos b,240,110,0
+gpgetprm m,b,$102:mes m
+gpgetprm m,a,3:mes m
+gpdraw 4
+gpdraw 16
+newevent turn
+event_angy turn,1,0,0,0.5
+event_wait turn,1
+event_angz turn,1,0,0,0.25
+event_wait turn,1
+setevent a,turn
+gpdraw 1
+getang a,x,y,z:mes int(z*100)
+gpdraw 1
+getang a,x,y,z:mes int(z*100)
+gpdraw 1
+gpdraw 1
+getang a,x,y,z:mes int(z*100)
+redraw 1
+stop

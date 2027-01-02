@@ -1583,6 +1583,7 @@ pub fn generate() -> api_doc::ApiDocs {
             ("lucifen", config("crates/crysirror-lucifen/src/lib.rs")),
             ("bruns", config("crates/crysirror-bruns/src/lib.rs")),
             ("eagls", config("crates/crysirror-eagls/src/lib.rs")),
+            ("hsp", config("crates/crysirror-hsp/src/lib.rs")),
             ("ikura", config("crates/crysirror-ikura/src/lib.rs")),
             ("lcscript", config("crates/crysirror-lcscript/src/lib.rs")),
             ("lightvn", config("crates/crysirror-lightvn/src/lib.rs")),

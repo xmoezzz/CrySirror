@@ -1,0 +1,12 @@
+mes strlen(dirinfo(0))>0
+mes strlen(sysinfo(0))>0
+mes sysinfo(3)>=0
+mes strlen(dirinfo(6))=2
+mes "["+dirinfo(4)+"]"
+base=dirinfo(0)
+mkdir "other"
+chdir "other"
+mes dirinfo(0)!=base
+chdir base
+mes dirinfo(0)=base
+end

@@ -1,0 +1,48 @@
+#include "hgimg4.as"
+screen 0,320,240
+setreq SYSREQ_FIXEDFRAME,17
+gpreset
+getreq dt,SYSREQ_FIXEDFRAME
+mes dt
+gpbox floorbox,2,$3344ff
+setcoli floorbox,1,2
+gppbind floorbox,0
+mes stat
+gpnull eye
+setpos eye,0,0,6
+gppraytest found,eye,20,1
+mes found
+getwork eye,x,y,z:mes int(z+0.5)
+getwork2 eye,x,y,z:mes int(z+0.5)
+gpbox mover,1,$eeee33
+setpos mover,0,1.45,0
+setcoli mover,2,1
+gppbind mover,1
+gppset mover,GPPSET_GRAVITY,0,-9.8,0
+gppset mover,GPPSET_FRICTION,0.5,0
+gppset mover,GPPSET_DAMPING,0,0
+gpbox third,1,$44ffee
+setpos third,-5,0,0
+setcoli third,4,1
+gppbind third,1
+gppset third,GPPSET_GRAVITY,0,0,0
+gppsweeptest found,third,5,0,0,1
+mes found
+gppapply third,GPPAPPLY_IMPULSE,1,0,0
+setreq SYSREQ_FIXEDFRAME,0
+wait 4
+getpos third,x,y,z
+mes x=-5.0
+setreq SYSREQ_FIXEDFRAME,17
+wait 10
+gppcontact total,mover
+mes total>0
+gppinfo v,other,mover,0
+mes stat
+mes other
+getpos third,x,y,z
+mes x>-5.0
+getpos mover,x,y,z
+mes y>1.44
+gpdraw
+stop

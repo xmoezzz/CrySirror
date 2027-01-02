@@ -120,6 +120,10 @@ impl Source {
                 let formats = direct::registry()?;
                 return Ok(Some(direct::mount(self, &formats, path, format, cancel)?));
             }
+            "hsp" => {
+                let formats = direct::registry()?;
+                return Ok(Some(direct::mount(self, &formats, path, "hsp/dpm", cancel)?));
+            }
             "marble" | "ikura" | "lightvn" => {
                 return novel::bank(self, path, file, cancel);
             }

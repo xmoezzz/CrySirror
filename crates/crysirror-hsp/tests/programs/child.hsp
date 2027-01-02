@@ -1,0 +1,3 @@
+mes n
+mes dirinfo(4)
+end

@@ -1,0 +1,22 @@
+screen 0,320,180
+picload "shapes.bmp",1
+celload "shapes.bmp",2
+mes stat
+celdiv 2,96,96
+pos 220,79
+celput 2,0
+mmload "silence.wav",1,1
+mmpan 1,-60
+mmvol 1,-80
+mmplay 1
+mmstat mode,1,0
+mmstat volume,1,1
+mmstat pan,1,2
+pos 16,95
+color 0,0,0
+mes mode
+mes volume
+mes pan
+wait 3
+mmstop 1
+stop

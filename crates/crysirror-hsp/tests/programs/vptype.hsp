@@ -1,0 +1,16 @@
+onerror *bad
+n=42
+varprop n,1
+n="bad"
+mes n
+varprop n,0
+n="new"
+mes n
+varprop n,2
+n="rejected"
+mes n
+end
+*bad
+mes err
+mes n
+end

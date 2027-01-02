@@ -1,0 +1,25 @@
+#include "dish_enhance.as"
+sdim data,64
+sockopen 0,"127.0.0.1",PORT
+mes stat
+sockgetm data,3,0,2
+mes stat:mes data
+sockgetc data,1,0
+mes stat:mes peek(data,0)
+sockget data,2,0
+mes stat:mes data
+sockputc 90,0
+mes stat
+sockgetb data,4,3,0
+mes stat
+mes peek(data,4):mes peek(data,5):mes peek(data,6)
+sockputb data,4,3,0
+mes stat
+data="OK"
+sockput data,0
+mes stat
+sockreadbyte
+mes stat
+sockclose 0
+mes stat
+end

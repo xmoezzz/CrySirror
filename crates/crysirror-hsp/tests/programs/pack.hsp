@@ -1,0 +1,12 @@
+chdpm "one.dpm"
+exist "DATA.TXT":mes strsize
+sdim txt,32
+bload "data.txt",txt:mes txt
+chdpm "two.dpm"
+exist "DATA.TXT":mes strsize
+notesel txt
+noteload "data.txt":mes txt
+noteload "else.txt":mes txt
+noteload "loose.txt":mes txt
+exist "absent.txt":mes strsize
+end

@@ -29,6 +29,7 @@ ENGINES = {
     "entisgls": ["EntisGLS"],
     "exhibit": ["ExHibit"],
     "flash": ["Flash Player"],
+    "hsp": ["Hot Soup Processor"],
     "ikura": ["Ikura GDL"],
     "kid": ["KID Engine"],
     "krkr": ["KiriKiri", "KRKR2/KAG3"],

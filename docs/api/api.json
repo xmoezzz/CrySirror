@@ -506,6 +506,21 @@
       ]
     },
     {
+      "adapter": "hsp",
+      "config": [
+        {
+          "doc": "Client-relative AX object, including the pack mount when present.",
+          "name": "entry",
+          "rust_type": "String"
+        },
+        {
+          "doc": "Initial width and height in HSP screen pixels.",
+          "name": "canvas",
+          "rust_type": "[u32; 2]"
+        }
+      ]
+    },
+    {
       "adapter": "ikura",
       "config": [
         {
@@ -8540,6 +8555,16 @@
     {
       "api": "Canvases.apply",
       "op": "transform_copy",
+      "system": "canvas"
+    },
+    {
+      "api": "Canvases.apply",
+      "op": "draw_instances",
+      "system": "canvas"
+    },
+    {
+      "api": "Canvases.apply",
+      "op": "sample_copy",
       "system": "canvas"
     },
     {
@@ -29162,6 +29187,12 @@
         },
         {
           "default": null,
+          "doc": "Project indexed model instances together, retaining a single depth domain.",
+          "name": "draw_instances",
+          "rust_type": "id: u32, rect: [f32; 4], transform: SpriteTransform, mesh: crate::projected_mesh::instances::Instances"
+        },
+        {
+          "default": null,
           "doc": "Append a draw; with `atop` it is drawn source-atop (see Copy).",
           "name": "draw",
           "rust_type": "id: u32, layer: LayerSpec, atop: Option<AtopMode>"
@@ -29201,6 +29232,12 @@
           "doc": "Copy `rect` of `source` through an affine map of source-surface coordinates (`[a, b, c, d, tx, ty]`: x' = a·x + c·y + tx, y' = b·x + d·y + ty) without skew. `replace` replaces the covered destination region; it requires an axis-aligned result.",
           "name": "transform_copy",
           "rust_type": "source: u32, destination: u32, rect: [f32; 4], matrix: [f32; 6], replace: bool, clip: Option<[f32; 4]>, opacity: u8, atop: Option<AtopMode>"
+        },
+        {
+          "default": null,
+          "doc": "Freeze the source rectangle at native pixel density before applying an affine copy. Sampling and blending apply to the composed image.",
+          "name": "sample_copy",
+          "rust_type": "source: u32, destination: u32, rect: [f32; 4], matrix: [f32; 6], linear: bool, blend: crate::layer::Blend, replace: bool, opacity: u8"
         },
         {
           "default": null,
@@ -33112,7 +33149,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "007ef5d20f1d19ed",
+  "fingerprint": "408697b1220d5201",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

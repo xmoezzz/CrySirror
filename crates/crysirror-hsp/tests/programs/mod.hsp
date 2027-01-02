@@ -1,0 +1,16 @@
+#module
+#deffunc incby var target,int amount,local temp
+temp=amount+1
+target+=temp
+return temp
+#defcfunc twice int value
+return value*2
+#defcfunc joiner str a,str b
+return a+b
+#global
+n=10
+incby n,5
+mes n
+mes twice(n)+twice(3)
+mes joiner("one","two")
+end

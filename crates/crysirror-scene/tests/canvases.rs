@@ -632,3 +632,130 @@ fn atop_copy_keeps_destination_alpha_in_one_isolated_snapshot() {
     c.validate().unwrap();
 }
 
+
+#[test]
+fn indexed_instances_share_geometry_and_reject_foreign_or_invalid_draws() {
+    use crysirror_scene::layer::Paint;
+    let (mut c, mut l) = setup();
+    let owner = ClientId(1);
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let draw = json!({
+        "source": 0, "model": identity, "cull_clockwise": false,
+        "uv_scale": [2, 1], "uv_offset": [0.25, 0], "blend": null,
+        "depth_test": true, "depth_write": true,
+        "program": {"glsl":"","varyings":["world","normal","uv"],"params":[],
+                    "images":[{"asset":null,"linear":true,"repeat":false}]}
+    });
+    let mut shifted = draw.clone();
+    shifted["program"]["images"][0]["asset"] = json!("__image_resource/17-1");
+    shifted["model"] = json!(glam::Mat4::from_translation(glam::Vec3::X * 0.5).to_cols_array());
+    let data = json!({
+        "op":"draw_instances", "id":2, "rect":[0,0,10,10],
+        "mesh":{"clip_from_world":identity,"draws":[draw,shifted],
+        "surfaces":[{"points":[[-0.5,0,0,0,0,1,0,0],[0,0,0,0,0,1,1,0],[0,0.5,0,0,0,1,0,1]],
+                     "indices":[0,1,2]}]}
+    });
+    let cmd: C = serde_json::from_value(data.clone()).unwrap();
+    assert!(
+        c.apply_batch(ClientId(2), std::slice::from_ref(&cmd), &mut l)
+            .is_err()
+    );
+    c.apply_batch(owner, &[cmd], &mut l).unwrap();
+    let mut live = vec![];
+    c.visit_image_dependencies(&mut |client, asset| live.push((client, asset.to_owned())));
+    assert!(live.contains(&(owner, "__image_resource/17-1".into())));
+    let Some(CanvasNode::Draw { layer }) = c.surface(owner, 2).unwrap().nodes.last() else {
+        panic!()
+    };
+    let Paint::ProjectedMesh { frame, .. } = &layer.paint else {
+        panic!()
+    };
+    assert_eq!(frame.parts.len(), 2);
+    assert_eq!(frame.parts[0].vertices[0].position[0], 2.5);
+    assert_eq!(frame.parts[1].vertices[0].position[0], 5.);
+    assert_eq!(frame.parts[1].vertices[0].varyings[2], [0.25, 0., 0., 0.]);
+    for path in ["/mesh/draws/1/source", "/mesh/surfaces/0/indices/1"] {
+        let mut bad = data.clone();
+        *bad.pointer_mut(path).unwrap() = json!(99);
+        let before = to_value(&c).unwrap();
+        assert!(
+            c.apply_batch(owner, &[serde_json::from_value(bad).unwrap()], &mut l)
+                .is_err()
+        );
+        assert_eq!(before, to_value(&c).unwrap());
+    }
+}
+
+#[test]
+fn sampled_copies_freeze_pixels_and_preserve_sampling_policy() {
+    use crysirror_scene::layer::{Blend, Paint};
+    let (mut c, mut l) = setup();
+    let cmd = C::SampleCopy {
+        source: 1,
+        destination: 2,
+        rect: [0., 0., 5., 5.],
+        matrix: [2., 0., 0., 2., 0., 0.],
+        linear: false,
+        blend: Blend::Add,
+        replace: false,
+        opacity: 128,
+    };
+    c.apply_batch(
+        ClientId(1),
+        &[
+            cmd,
+            C::Clear {
+                id: 1,
+                color: [0; 4],
+            },
+        ],
+        &mut l,
+    )
+    .unwrap();
+    let Some(CanvasNode::Group { nodes, .. }) = c.surface(ClientId(1), 2).unwrap().nodes.last()
+    else {
+        panic!()
+    };
+    let [CanvasNode::Draw { layer }] = nodes.as_slice() else {
+        panic!()
+    };
+    assert_eq!(layer.opacity, 128);
+    assert!(matches!(layer.paint, Paint::Snapshot { .. }));
+    assert!(!layer.sampling.linear);
+    assert_eq!(layer.blend, Blend::Add);
+}
+
+#[test]
+fn sampled_alpha_over_uses_stored_bytes_and_rejects_forced_opaque_destinations() {
+    use crysirror_image::rgb_lut::ConstantByteBlend;
+    use crysirror_scene::layer::Blend;
+    let (mut canvases, mut layers) = setup();
+    let copy = |force_output_opaque| C::SampleCopy {
+        source: 1,
+        destination: 2,
+        rect: [0., 0., 5., 5.],
+        matrix: [1., 0., 0., 1., 0., 0.],
+        linear: false,
+        blend: Blend::StoredByte {
+            mode: ConstantByteBlend::AlphaOver255,
+            force_source_opaque: false,
+            force_output_opaque,
+        },
+        replace: false,
+        opacity: 128,
+    };
+    let client = ClientId(1);
+    assert!(canvases.apply_batch(client, &[copy(true)], &mut layers).is_err());
+    canvases.apply_batch(client, &[copy(false)], &mut layers).unwrap();
+    let Some(CanvasNode::Group { nodes, .. }) = canvases.surface(client, 2).unwrap().nodes.last()
+    else {
+        panic!("missing sampled group")
+    };
+    let [CanvasNode::Draw { layer }] = nodes.as_slice() else {
+        panic!("missing sampled layer")
+    };
+    let Blend::StoredByte { mode, .. } = layer.blend else {
+        panic!("lost stored-byte blend")
+    };
+    assert_eq!(mode.pixel([0, 0, 0, 255], [80, 120, 200, 255], layer.opacity), [40, 60, 100, 255]);
+}

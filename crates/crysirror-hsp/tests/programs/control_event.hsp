@@ -1,0 +1,22 @@
+screen 0,320,180
+pos 0,0
+axobj btn,"Forms.CommandButton.1",100,32
+mes stat
+btn("Caption")="Press"
+mes btn("Caption")
+comevent listener,btn,"",*clicked
+stop
+*clicked
+eventid=comevdisp(listener)
+mes eventid
+if eventid=-605 {
+ comevarg buttonnum,listener,0
+ mes buttonnum
+ comevarg pointx,listener,2,1
+ mes pointx
+ comevarg pointy,listener,3,2
+ mes pointy("vt")
+ mes int(pointy("value"))
+}
+if eventid=-600 : delcom listener
+return

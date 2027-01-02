@@ -60,6 +60,13 @@ impl LayerSpec {
             Paint::ProjectedMesh { frame, .. } => {
                 for part in &frame.parts {
                     if let Some(asset) = &part.texture { visitor(asset); }
+                    if let Some(program) = &part.program {
+                        for image in &program.images {
+                            if let Some(asset) = &image.asset {
+                                visitor(asset);
+                            }
+                        }
+                    }
                 }
             }
             Paint::LegacyMesh { spec } => {

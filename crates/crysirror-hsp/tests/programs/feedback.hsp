@@ -1,0 +1,25 @@
+#include "hsp3dish.as"
+screen 0,320,240
+buffer 1,32,32,screen_offscreen
+buffer 2,32,32,screen_offscreen
+gsel 1
+redraw 0
+color 210,70,35:boxf
+redraw 1
+srcid=1
+repeat 18
+dstid=3-srcid
+gsel dstid
+redraw 0
+pos 0,0:gmode 3,32,32,256
+gcopy srcid,0,0,32,32
+color 35,80,215:boxf 20,20,29,29
+redraw 1
+srcid=dstid
+loop
+gsel 0
+redraw 0
+pos 0,0:gmode 0,32,32
+gcopy srcid
+redraw 1
+stop

@@ -16,6 +16,7 @@ roxmltree = "0.21"
 crysirror-lucifen.workspace = true
 crysirror-bruns.workspace = true
 crysirror-eagls.workspace = true
+crysirror-hsp.workspace = true
 crysirror-ikura.workspace = true
 crysirror-lcscript.workspace = true
 crysirror-lightvn.workspace = true

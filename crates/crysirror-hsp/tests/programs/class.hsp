@@ -1,0 +1,13 @@
+#module test n
+#modfunc xadd int n1
+n+=n1
+return
+#modcfunc xget
+return n
+#global
+newmod st,test
+newmod st,test
+xadd st(1),6
+mes xget(st(0))
+mes xget(st(1))
+end

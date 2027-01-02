@@ -409,6 +409,7 @@ fn native_file(engine: &str, path: &str, ext: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     match engine {
         "marble" => ext == "mbl" && path.starts_with("mg_"),
+        "hsp" => ext == "dpm",
         "ikura" => matches!(path, "data" | "isf" | "ggd" | "voice" | "se" | "wmsc"),
         "lightvn" => ext == "vndat" && path.starts_with("data/"),
         "eagls" => ext == "pak" && path.contains('/'),

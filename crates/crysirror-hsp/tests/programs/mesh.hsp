@@ -1,0 +1,96 @@
+#include "hgimg4.as"
+screen 0,320,240
+gpreset
+gpnull cam
+gpcamera cam,40,1.5,0.5,768,1
+gpusecamera cam
+gpcolormat red,$ef3030,1
+gpcolormat green,$10d040,1
+gpcolormat blue,$2040f0,1
+gpplate plate,8,8,-1,red
+setpos plate,-10,0,0
+gpgetmat n,plate:mes n
+gpbox cube,8,-1,green
+gpnodeinfo parts,cube,2:mes parts
+gpfloor plane,4,4,-1,red
+setpos plane,0,-12,0
+setang plane,1.5707963,0,0
+gpmeshclear
+gpmeshadd v0,-4,4,0,0,0,1
+gpmeshadd v1,-4,-4,0,0,0,1
+gpmeshadd v2,4,4,0,0,0,1
+gpmeshadd v3,4,-4,0,0,0,1
+gpmeshadd dupv,4,-4,0,0,0,1
+mes dupv
+gpmeshpolygon v0,v1,v2,v3
+mes stat
+gpmesh meshobj,-1,blue
+setobjname meshobj,"quad"
+gpnodeinfo textval,meshobj,256:mes textval
+setpos meshobj,10,0,0
+gpmeshclear
+gpresetlight 1,0,0
+gpnull sun
+gplight sun,0
+setdir sun,0,0,0
+setcolor sun,0,0,1
+gpuselight sun,0
+gpplate lit,6,6,$ffffff
+setpos lit,0,12,0
+setobjlight lit
+gpmatprm lit,"u_ambientColor",0,0,0
+gpmatprm4 plane,"u_diffuseColor",0,1,1,1
+gpmatstate plane,"cullFace","false"
+gptexmat tex,"tiles.png",4097
+gpmatprm1 tex,"u_specularExponent",5
+gptexmat desttex,"tiles.png",4097
+gpmatprmt desttex,"","tiles.png",2
+mes stat
+gpplate uvplane,8,6,-1,desttex
+gpmatprmp uvplane,"u_diffuseTexture",tex
+mes stat
+gpmatprmf tex,"FILTER","Nearest"
+mes stat
+gpmatprmf uvplane,"wrap","REPEAT"
+mes stat
+gpmatprmf tex,"wrap","missing"
+mes stat
+gpmatprmf tex,"bad","linear"
+mes stat
+gpusescene -1
+gpnull hidden
+setobjname hidden,"hiddenNode"
+gpusescene 0
+setreq SYSREQ_LOGWRITE,0
+gpreport
+gpgetlog log1
+mes strlen(log1)
+setreq SYSREQ_LOGWRITE,1
+gpreport
+gpgetlog log2
+mes (instr(log2,0,"#model quad (deep:0)(part:1)")>=0)
+mes instr(log2,0,"hiddenNode")
+setpos uvplane,10,12,0
+gpmatprm2 uvplane,"u_textureOffset",0.25,0
+buffer 1,4,4,screen_offscreen
+gsel 0
+dim texels,16
+repeat 16
+texels(cnt)=$ff1177bb
+loop
+celbitmap 1,texels,0
+gpscrmat targetmat,1,1
+gpplate liveplate,6,6,-1,targetmat
+setpos liveplate,-10,12,0
+repeat 16
+texels(cnt)=$ffbb7711
+loop
+celbitmap 1,texels,0
+ddim rows,16
+rows=0.2,0.0,0.0,-0.6,0.0,0.2,0.0,-0.65,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0
+gpplate matrixplane,1,1,-1,green
+gpmatprm16 matrixplane,"u_worldViewProjectionMatrix",rows
+mes stat
+gpdraw 3
+redraw 1
+stop

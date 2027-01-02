@@ -1,0 +1,16 @@
+screen 0,320,240
+oncmd gosub *pressed,$204
+oncmd 0,$204
+oncmd 1,$204
+onexit *quit
+stop
+*pressed
+mes iparam
+mes wparam
+mes lparam&65535
+mes lparam>>16
+mes ginfo(24)
+return 1
+*quit
+mes iparam:mes wparam:mes lparam
+end

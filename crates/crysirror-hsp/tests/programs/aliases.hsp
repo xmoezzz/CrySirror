@@ -1,0 +1,15 @@
+#module
+#deffunc fill array a,int n
+ repeat n
+  a(cnt)=cnt*3
+ loop
+return
+#defcfunc fib int n
+if n<2:return n
+return fib(n-1)+fib(n-2)
+#global
+dim a,4
+fill a,4
+mes a(3)
+mes fib(7)
+end

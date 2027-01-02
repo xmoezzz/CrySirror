@@ -120,6 +120,7 @@ pub struct SharedHost {
     host_tasks: crysirror_tasks::TaskPool,
     //Owner-only capabilities: never serialized from VM/project/save data.
     loopback_ports: BTreeMap<ClientId, BTreeSet<u16>>,
+    tcp_ports: BTreeMap<ClientId, BTreeSet<(u16, crysirror_core::service::TcpRole)>>,
     http_origins: BTreeMap<ClientId, BTreeSet<String>>,
     audio_capture: BTreeMap<ClientId, Arc<dyn crysirror_core::service::AudioCaptureSource>>,
     pub(crate) published_images: crate::published_images::PublishedImages,
@@ -269,6 +270,19 @@ impl SharedHost {
     /// Replacing it before a tick replaces unpublished hardware observations.
     pub fn publish_input_sources(&mut self,mut sources:crysirror_core::service::InputSourcesFrame)->Result<()> {
         sources.validate()?;sources.controllers.sort_by_key(|pad|pad.id);self.pending_input_sources=Some(sources);Ok(())
+    }
+    /// Authorize a loopback TCP port and direction for a single client.
+    /// Revocation affects future requests. Live endpoints retain ownership.
+    pub fn set_local_tcp_grant(&mut self, client: ClientId, port: u16,
+        role: crysirror_core::service::TcpRole, enabled: bool) -> crysirror_core::Result<()> {
+        if !self.clients.contains(&client) { return Err(Error::NotFound); }
+        if port == 0 { return Err(Error::Invalid("TCP grant requires an exact port")); }
+        if cfg!(any(target_arch="wasm32",target_os="horizon",target_os="vita")) {
+            return Err(Error::Unsupported("local TCP transport"));
+        }
+        let grants = self.tcp_ports.entry(client).or_default();
+        if enabled { grants.insert((port, role)); } else { grants.remove(&(port, role)); }
+        Ok(())
     }
     /// Grant one client an inbound loopback port before boot. Zero permits
     /// only ephemeral assignment. Independent of outgoing HTTP permissions.
@@ -781,6 +795,17 @@ impl HostServices for SharedHost {
         crate::civil_time::begin_timezone(&self.host_tasks, client)
     }
 
+    fn begin_local_tcp(&mut self, client: ClientId, port: u16, role: crysirror_core::service::TcpRole)
+        -> crysirror_core::Result<Box<dyn crysirror_core::service::LocalTcpEndpoint>> {
+        if !self.clients.contains(&client) { return Err(Error::NotFound); }
+        if !self.tcp_ports.get(&client).is_some_and(|set| set.contains(&(port, role))) {
+            return Err(Error::Unsupported("local TCP port not authorized"));
+        }
+        #[cfg(not(any(target_arch="wasm32",target_os="horizon",target_os="vita")))]
+        { crysirror_network::local_tcp::begin(&self.host_tasks, client, port, role) }
+        #[cfg(any(target_arch="wasm32",target_os="horizon",target_os="vita"))]
+        { Err(Error::Unsupported("local TCP transport")) }
+    }
     fn loopback_http(&self,client:ClientId)->Option<Arc<dyn crysirror_core::service::LoopbackHttpGrant>> {
         #[cfg(not(any(target_arch="wasm32",target_os="horizon",target_os="vita")))]
         { Some(Arc::new(crysirror_network::loopback::Ports(self.loopback_ports.get(&client)?.clone()))) }
@@ -2949,6 +2974,7 @@ impl Runtime {
                 text_input: crate::text_input::TextInputBroker::default(),
                 host_tasks: assets.io_tasks(),
                 loopback_ports: BTreeMap::new(),
+                tcp_ports: BTreeMap::new(),
                 http_origins: BTreeMap::new(),
                 audio_capture: BTreeMap::new(),
                 published_images,

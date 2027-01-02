@@ -1,0 +1,98 @@
+#include "hgimg4.as"
+screen 0,320,240
+gpreset
+gpobjpool 4,2
+gpnull a
+gpnull b
+gpnull c
+mes a:mes b:mes c
+setobjname a,"root"
+getobjname nameval,a
+mes nameval
+setpos a,1.5,2,3
+addpos a,3,4,5
+getpos a,x,y,z
+mes x
+getposi a,x,y,z:mes x+y+z
+setquat a,0,0,0,1
+addquat a,0,0,0
+getquat a,x,y,z,w:mes int(w)
+getquati a,x,y,z
+mes x+y+z
+setscale a,2,3,4
+addscale a,2,3,4
+getscale a,x,y,z:mes int(x+y+z)
+getscalei a,x,y,z:mes y
+setdir a,1,3,4
+adddir a,2,3,5
+getdir a,x,y,z:mes int(y)
+getdiri a,x,y,z:mes z
+setcolor a,1,2,3
+addcolor a,2,1,0
+getcolor a,x,y,z:mes int(y)
+getcolori a,x,y,z:mes z
+setwork a,5,6,7
+addwork a,1,1,1
+getwork a,x,y,z:mes int(y)
+getworki a,x,y,z:mes z
+setwork2 a,1,2,3
+addwork2 a,2,3,4
+getwork2 a,x,y,z:mes int(y)
+getwork2i a,x,y,z:mes x
+selwork a
+objsetf3 1,2,3
+objaddf3 1,3,5
+objgetfv vec
+mes int(vec(2))
+selwork2 a
+objsetfv vec
+objaddfv vec
+objgetfv vec
+mes int(vec(1))
+selmoc a,6
+objgetfv vec
+mes int(vec(1))
+selpos a:objgetfv vec:mes int(vec(3))
+selquat a:objgetfv vec:mes int(vec(3))
+selscale a:objgetfv vec:mes int(vec(0))
+seldir a:objgetfv vec:mes int(vec(1))
+selcolor a:objgetfv vec:mes int(vec(2))
+setang a,0.2,0.3,0.4
+getang a,x,y,z:mes int(x*1000)
+setangy a,0.2,0.3,0.4
+getang a,x,y,z:mes int(y*1000)
+setangz a,0.2,0.3,0.4
+getang a,x,y,z:mes int(z*1000)
+addang a,0.1,0,0
+addangy a,0,0.1,0
+getang a,x,y,z:mes int(x*1000)
+setangr a,0,0,16
+addangr a,0,0,16
+getangr a,x,y,z:mes z
+setcoli a,2,4
+setcoli b,4,2
+setobjrender a,3,7
+getobjcoli n,a,3:mes n
+setpos a,0,0,0
+setpos b,3,4,0
+getnearobj n,a,0,6:mes n
+getcoli n,a,5,4,2:mes n
+findobj 0,2
+nextobj n:mes n
+nextobj n:mes n
+setalpha a,300
+gpsetprm a,13,-20
+gpsetprmon a,3,33
+gpsetprmoff a,3,1
+setobjmode a,192
+mes stat
+setborder 10,10,10
+gpdraw 1
+gpgetprm n,a,12:mes n
+getposi a,x,y,z:mes z
+getdiri a,x,y,z:mes z
+objexist b:mes stat
+delobj b
+objexist b:mes stat
+gpnull b:mes b
+stop

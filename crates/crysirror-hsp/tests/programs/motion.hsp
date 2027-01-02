@@ -1,0 +1,32 @@
+#include "hsp3dish.as"
+screen 0,320,200
+buffer 2,64,32
+color 250,90,40:boxf
+color 0,160,230:boxf 32,0,63,31
+gsel 0
+es_ini 8,4,360
+es_size 32,32
+es_patanim 0,2,0,0,3,2
+es_exnew n,7,-1,-1
+mes n
+es_set n,150,60,0
+es_adir n,90,200
+es_move 2
+es_getpos n,u,v
+mes u
+mes v
+es_aim n,154,120,100
+es_move
+es_getpos n,u,v
+mes v
+es_dist d,1,1,4,5
+mes d
+es_ang 1,1,4,1
+mes stat
+es_sin 0
+mes stat
+es_cos 90
+mes stat
+es_setrot n,40,170,90
+es_draw
+stop

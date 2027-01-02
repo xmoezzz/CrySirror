@@ -13,6 +13,8 @@ pub use nfs::NfsRoot;
 pub mod http;
 #[cfg(all(feature="http",not(any(target_arch="wasm32",target_os="horizon",target_os="vita"))))]
 pub mod loopback;
+#[cfg(not(any(target_arch="wasm32",target_os="horizon",target_os="vita")))]
+pub mod local_tcp;
 
 use crysirror_core::{service::AssetReader, vfs::VfsProvider, Result};
 use std::sync::Arc;

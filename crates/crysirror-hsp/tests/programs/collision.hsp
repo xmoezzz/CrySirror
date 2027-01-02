@@ -1,0 +1,45 @@
+#include "hsp3dish.as"
+screen 0,320,240
+buffer 2,64,32
+celdiv 2,16,16
+gsel 0
+es_ini 8,4,360,2
+es_size 24,4,100,1023
+es_pat 0,0,0,0,2
+es_set 0,20,20,0
+es_set 1,20,30,0
+repeat 5
+es_setp 0,19,cnt*45
+es_check n,0,0,1
+mes n
+loop
+es_size 8,8
+es_pat 1,0,0,0,2
+dim tiles,8
+tiles(1)=1
+es_bgmap 0,tiles,4,2,4,2,2,0
+es_bgattr 0,1,1,512
+es_bgparam 0,512,5
+es_bglink 0,1280
+es_set 2,0,0,1
+es_apos 2,30,0
+es_bghit 2
+mes stat
+es_getpos 2,xx,yy,7:mes xx
+es_get n,2,30:mes n
+es_set 1,0,16,0
+es_setp 1,26,$10000
+es_set 2,0,0,1
+es_setp 2,26,$20100
+es_apos 2,0,24
+es_bghit 2
+mes stat
+es_getpos 2,xx,yy,7:mes yy
+es_get n,2,30:mes n
+es_get n,2,27:mes n
+dim inf,7
+es_getbghit inf,0,0
+repeat 7
+mes inf(cnt)
+loop
+stop

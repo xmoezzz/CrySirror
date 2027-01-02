@@ -35,6 +35,8 @@ mod audio_resident;
 pub use audio_resident::*;
 mod civil_time;
 pub use civil_time::*;
+mod tcp;
+pub use tcp::*;
 mod http;
 pub use http::*;
 mod stepped_pointer;
@@ -2020,6 +2022,11 @@ pub trait HostServices: FileSystem {
         Err(crate::Error::Unsupported("host civil timezone policy"))
     }
 
+    /// Request one explicitly granted loopback endpoint. Denied by default.
+    fn begin_local_tcp(&mut self, _client: ClientId, _port: u16, _role: TcpRole)
+        -> Result<alloc::boxed::Box<dyn LocalTcpEndpoint>> {
+        Err(crate::Error::Unsupported("local TCP endpoint"))
+    }
     /// Optional client-specific inbound HTTP capability, independent of outbound origins.
     fn loopback_http(&self, _client: ClientId) -> Option<Arc<dyn LoopbackHttpGrant>> { None }
     /// Observe an exact-origin grant installed by the host owner. VM/project

@@ -1,0 +1,29 @@
+#include "hsp3dish.as"
+screen 0,320,240
+buffer 2,2,2,screen_offscreen
+gsel 0
+color 20,60,90:boxf 0,0,1,0
+color 80,30,40:boxf 0,1,1,1
+dim readout,5
+readout(4)=33
+celbitmap 2,readout,16
+color peek(readout,0),peek(readout,1),peek(readout,2)
+boxf 130,10,150,30
+readout(2)=0
+celbitmap 2,readout,17
+color peek(readout,8),peek(readout,9),peek(readout,10)
+boxf 160,10,180,30
+celbitmap 2,readout,99
+color readout(4),-stat,peek(readout,11)
+boxf 190,10,210,30
+repeat 4
+readout(cnt)=$ff5078c8
+loop
+celbitmap 2,readout,0
+gmode 2,2,2,0
+pos 10,45:gzoom 20,20,2,0,0,2,2
+gmode 4,2,2,128
+pos 40,45:gzoom 20,20,2,0,0,2,2
+gmode 4,2,2,255
+pos 70,45:gzoom 20,20,2,0,0,2,2
+stop

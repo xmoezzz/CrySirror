@@ -1,0 +1,25 @@
+screen 0,320,240
+buffer 2,80,80
+color 200,50,30:boxf
+color 0,125,222:boxf 40,0,79,79
+gsel 0
+pos 10,5
+gcopy 2,0,0,80,80
+celdiv 2,40,40
+pos 10,95
+celput 2,1
+celput 2,0
+pos 120,5
+gzoom 160,80,2,0,0,80,80
+gmode 3,80,80,128
+pos 215,155
+grotate 2,0,0,0.5,80,80
+gsel 2
+cls 4
+gsel 0
+bgscr 1,72,40,0,8,170
+color 30,150,60:boxf
+color 255,255,255:pos 2,2
+mes "window"
+gsel 0
+stop

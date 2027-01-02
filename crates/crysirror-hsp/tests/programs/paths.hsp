@@ -1,0 +1,12 @@
+mkdir "saves"
+chdir "saves"
+s="ok"
+bsave "one.txt",s,2
+dirlist results,"*.txt"
+mes stat
+notesel results
+noteget name,0
+mes name
+delete name
+chdir ".."
+end

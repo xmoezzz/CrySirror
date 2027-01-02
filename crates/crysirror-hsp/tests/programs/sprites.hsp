@@ -1,0 +1,45 @@
+#include "hsp3dish.as"
+screen 0,320,200
+buffer 2,64,32
+color 240,80,20:boxf
+color 30,120,240:boxf 32,0,63,31
+gsel 0
+es_ini 8,4
+es_area 0,0,320,200
+es_size 32,32,100,1023
+es_pat 0,0,0,2,2
+es_pat 1,32,0,0,2
+es_link 0,1
+es_new n
+es_set n,20,36,0
+es_apos n,3,0
+es_type n,2
+es_set 1,45,36,1
+es_check hit,1,2
+mes hit
+es_find found,2
+mes found
+es_move 2
+es_get xx,n,1
+mes xx>>16
+es_get ch,n,7
+mes ch
+es_kill 1
+es_new j
+mes j
+es_offset 80,10
+es_pos n,55,48
+es_chr n,0
+es_setpri n,3
+es_flag n,256
+es_effect n,1023
+es_setp n,13,8
+es_get opt,n,13
+mes opt
+es_draw
+mes stat
+es_put 210,58,1
+es_clear
+es_find found,2
+mes found
+stop

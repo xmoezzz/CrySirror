@@ -1,0 +1,24 @@
+sdim a,100
+a="abc"
+bsave "state.dat",a,3
+mes strsize
+exist "state.dat"
+mes strsize
+bcopy "state.dat","slot.dat"
+delete "state.dat"
+exist "state.dat"
+mes strsize
+sdim b,100
+bload "slot.dat",b,2,1
+mes b
+mes strsize
+notesel c
+noteload "slot.dat"
+mes c
+noteadd "tail"
+notesave "saved.txt"
+noteload "saved.txt",3
+mes c
+delete "slot.dat"
+delete "saved.txt"
+end

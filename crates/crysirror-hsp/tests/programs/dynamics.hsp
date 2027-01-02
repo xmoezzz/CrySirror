@@ -1,0 +1,41 @@
+#include "hsp3dish.as"
+screen 0,320,200
+buffer 2,32,32
+color 50,180,215:boxf
+gsel 0
+es_ini 8,4,360
+es_screen 320,200
+es_opt 320,180
+es_sizeex 16,16,1023,12,14,2,1,4,6
+es_pat 0,0,0,0,2
+es_gravity -1,0,256
+es_bound -1,128,3
+es_set 0,40,30,0
+es_set 1,60,35,0
+es_set 2,128,70,0
+es_nearobj n,0,0,30
+mes n
+es_setlife 1,12,1
+es_setlife 0,1,5
+mes stat
+es_modaxis 0,1,0,3,4,0
+mes stat
+es_setparent 1,0
+es_getpos 1,u,v,7
+mes u:mes v
+es_stick 1,0
+es_get n,1,28
+mes n>>16
+es_arot 0,5,25,0
+es_fade 0,6,4
+es_gravity 2,0,256
+es_bound 2,128,2
+es_flag 2,1024,1
+es_move 2
+es_get n,0,19:mes n
+es_get n,0,17:mes n
+es_get n,0,15:mes n
+es_get n,2,2:mes n>>16
+es_get n,2,4:mes n>>16
+es_draw 0,-1,1
+stop

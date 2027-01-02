@@ -1,0 +1,9 @@
+exec "https://example.invalid/game",16
+mes "opened"
+onerror goto *caught
+exec "file:///not-a-url",16
+mes "unexpected"
+end
+*caught
+mes err
+end

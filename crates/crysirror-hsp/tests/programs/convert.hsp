@@ -1,0 +1,16 @@
+sdim buf,64
+cnvstow buf,"Aあ"
+mes stat
+mes wpeek(buf,0)
+mes wpeek(buf,2)
+mes cnvwtos(buf)
+cnvstoa buf,"Aあ"
+mes stat
+mes peek(buf,1)
+mes peek(buf,2)
+mes cnvatos(buf)
+dim small,1
+cnvstow small,"AB"
+mes stat
+mes cnvwtos(small)
+stop

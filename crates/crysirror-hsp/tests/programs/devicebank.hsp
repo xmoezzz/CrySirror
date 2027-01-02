@@ -1,0 +1,15 @@
+#include "hsp3dish.as"
+devprm "unknown","one":mes stat
+devcontrol "unknown",1:mes stat
+mmload "one.wav",1,1
+mmstat m,1,0:mes m
+devcontrol "mmsystem",0:mes stat
+mmstat m,1,0:mes m
+mmload "ignored.wav",1,1
+devcontrol "mmsystem",1:mes stat
+mmstat m,1,0:mes m
+mmload "two.wav",2,1
+mmstat m,2,0:mes m
+devcontrol "mmsystem",1
+mmstat m,2,0:mes m
+stop

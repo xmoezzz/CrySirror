@@ -1,0 +1,23 @@
+dim a,5
+a=10,20,30,40,50
+p=varptr(a(1))
+mes strsize
+mes int(p-varptr(a))
+dupptr b,p,12,4
+mes length(b)
+b(1)=77
+mes a(2)
+a(1)=123
+mes b(0)
+dupptr c,p+4,4
+mes c
+lpoke c,0,99
+mes b(1)
+mes a(2)
+sdim buf,128
+buf="abc"
+dupptr w,varptr(buf),4,4
+mes w
+poke w,1,90
+mes buf
+end

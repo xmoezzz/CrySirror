@@ -93,6 +93,8 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_bruns::register(&mut registry)?;
     #[cfg(any(console_engine = "all", console_engine = "eagls"))]
     crysirror_eagls::register(&mut registry)?;
+    #[cfg(any(console_engine = "all", console_engine = "hsp"))]
+    crysirror_hsp::register(&mut registry)?;
     #[cfg(any(console_engine = "all", console_engine = "ikura"))]
     crysirror_ikura::register(&mut registry)?;
     #[cfg(any(console_engine = "all", console_engine = "lcscript"))]

@@ -1,0 +1,25 @@
+#include "hsp3dish.as"
+httpinfo mode,HTTPINFO_MODE:mes mode
+httpload "http://invalid.example/denied"
+mes stat
+httpinfo mode,HTTPINFO_MODE:mes mode
+httpinfo msg,HTTPINFO_ERROR:mes strlen(msg)>0
+httpload "http://127.0.0.1:PORT/test","a=b"
+mes stat
+httpload "http://invalid.example/busy"
+mes stat
+repeat
+ httpinfo mode,HTTPINFO_MODE
+ if mode<0 : mes mode : stop
+ if mode=HTTPMODE_DATAEND : break
+ await 1
+loop
+mes mode
+httpinfo count,HTTPINFO_SIZE:mes count
+httpinfo body,HTTPINFO_DATA
+mes peek(body,0)
+mes peek(body,1)
+mes peek(body,2)
+httpinfo count,HTTPINFO_SIZE:mes count
+httpinfo mode,HTTPINFO_MODE:mes mode
+stop

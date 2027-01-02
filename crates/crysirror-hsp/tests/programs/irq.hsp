@@ -1,0 +1,9 @@
+onkey gosub *kbd
+onclick *hit
+stop
+*kbd
+mes iparam
+return
+*hit
+mes wparam
+end

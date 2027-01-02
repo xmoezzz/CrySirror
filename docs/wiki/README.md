@@ -63,6 +63,7 @@ compatibility ratings.
 | [EntisGLS / Entis GDS 1](engines/entisgls.md) | `entisgls`, `entisgds` |
 | [ExHibit](engines/exhibit.md) | `exhibit` |
 | [Flash](engines/flash.md) | `flash` |
+| [Hot Soup Processor](engines/hsp.md) | `hsp` |
 | [Ikura GDL](engines/ikura.md) | `ikura` |
 | [KaGuYa](engines/kaguya.md) | `kaguya` |
 | [KID](engines/kid.md) | `kid` |

@@ -1,0 +1,30 @@
+#include "hsp3dish.as"
+screen 0,320,240
+buffer 2,32,32
+color 35,140,250:boxf
+gsel 0
+es_ini 8,4,360
+es_spropt 1,1
+es_size 16,16
+es_pat 0,0,0,0,2
+es_set 0,50,60,0
+es_set 1,80,60,0
+es_set 2,110,60,0
+es_regdeco 0,281,0,100,10
+mes stat
+es_setdeco 180,45,0
+mes stat
+es_get n,3,14:mes n
+es_get n,3,4:mes n
+es_get n,4,3:mes n
+es_setgosub 1,*callback
+es_draw
+mes hits
+es_draw 0,-1,4
+mes hits
+stop
+*callback
+hits+=1
+mes iparam:mes wparam:mes lparam
+es_pos iparam,150,135
+return

@@ -1,0 +1,30 @@
+screen 0,320,240
+title "Diagnostics"
+mes (hspstat&$20000)!=0
+width 320,240,0,0
+redraw 0
+color 90,110,210
+line 100,100,10,60
+pset 22,4
+pos 200,52
+grect 200,52,0.4,40,30
+font "Arial",14,1
+rgbcolor $0000ff
+pos 10,112
+mes ginfo(3)
+mes ginfo(12)
+mes mousex
+mes mousey
+getkey a,13
+stick b
+mes a+b
+objsize 90,20
+button "Test",*hit
+objenable 0,0
+redraw 1
+wait 1
+await 10
+mes gettime(0)>2000
+stop
+*hit
+end

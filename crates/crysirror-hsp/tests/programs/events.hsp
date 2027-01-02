@@ -1,0 +1,70 @@
+#include "hgimg4.as"
+screen 0,320,240
+gpreset
+gpnull a
+newevent ev
+mes ev
+event_prmset ev,5,20
+event_prmon ev,5,8
+event_prmoff ev,5,4
+event_prmadd ev,5,5,0,27
+event_setpos ev,2,3,4
+event_setscale ev,3,4,5
+event_setdir ev,4,5,6
+event_setcolor ev,5,6,7
+event_setwork ev,6,7,8
+event_setwork2 ev,7,8,9
+event_setquat ev,0,0,0
+event_setang ev,0.1,0.2,0.3
+event_setangy ev,0.4,0.5,0.6
+event_setangz ev,0.7,0.8,0.9
+event_setangr ev,0,0,0
+event_addpos ev,1,0,0
+event_addscale ev,1,0,0
+event_adddir ev,1,0,0
+event_addcolor ev,1,0,0
+event_addwork ev,1,0,0
+event_addwork2 ev,1,0,0
+event_addquat ev,0,0,0
+event_addang ev,0.1,0,0
+event_addangy ev,0,0.1,0
+event_addangz ev,0,0,0.1
+event_wait ev,2
+event_jump ev,28
+event_setwork ev,90,0,0
+event_suicide ev
+setevent a,ev
+mes stat
+repeat 4
+gpdraw 1
+getposi a,x,y,z:mes x
+loop
+gpgetprm n,a,5:mes n
+getworki a,x,y,z:mes x
+gpdraw 1
+gpdraw 1
+objexist a:mes stat
+delevent ev
+newevent ev
+mes ev
+gpnull a
+event_pos ev,2,8,0,0
+event_work ev,2,8,0,0,0
+event_scale ev,2,6,0,0,2
+event_dir ev,2,2,0,0
+event_color ev,2,2,0,0
+event_work2 ev,2,8,0,0,3
+event_quat ev,2,0,0,0
+event_ang ev,2,0,0,0
+event_angr ev,2,0,0,32
+event_wait ev,2
+setevent a,ev
+gpdraw 1
+gpdraw 1
+getposi a,x,y,z:mes x
+getworki a,x,y,z:mes x
+getscalei a,x,y,z:mes x
+getwork2i a,x,y,z:mes x
+gpdraw 1
+getposi a,x,y,z:mes x
+stop

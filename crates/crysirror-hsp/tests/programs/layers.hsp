@@ -1,0 +1,24 @@
+screen 0,320,320
+layerobj 32,24,2,*notice,23
+layerobj 32,24,2,*notice,44
+mes stat
+objprm 0,77
+objprm 0,"text"
+objprm 0,1.5
+redraw 0:redraw 1
+redraw 0:redraw 1
+mes objinfo(0,16)
+clrobj 0
+stop
+*notice
+mes lparam
+if lparam=4 {
+mes refstr
+}else{
+mes iparam
+}
+if lparam=6 {
+color 110,80,20
+boxf 205,35,240,75
+}
+return

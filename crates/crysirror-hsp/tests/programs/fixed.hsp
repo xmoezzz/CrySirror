@@ -1,0 +1,15 @@
+#varstr greeting
+#vardouble ratio
+#varint64 xxlong
+mes vartype(greeting)
+mes vartype(ratio)
+mes vartype(xxlong)
+greeting="double"
+mes vartype(greeting)
+mes vartype("double")
+onerror *trap
+mes vartype("no-such-type")
+end
+*trap
+mes err
+end

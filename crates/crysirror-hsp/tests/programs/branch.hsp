@@ -1,0 +1,8 @@
+v=7
+exgoto v,1,5,*ok
+mes "wrong"
+*ok
+assert v=7
+logmes "trace"
+mes v
+end

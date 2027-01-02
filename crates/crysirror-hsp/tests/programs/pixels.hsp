@@ -1,0 +1,16 @@
+screen 0,320,180
+hsvcolor 0,255,255
+circle 12,12,88,88
+gradf 100,12,204,76,0,$0000ff,$00ff00
+color 180,55,85
+circle 12,100,88,172,0
+xx=128,201,231,100
+yy=100,100,172,172
+gsquare -1,xx,yy
+pget 42,42
+pos 246,105
+mes ginfo(16)
+mes ginfo(17)
+mes ginfo(18)
+bmpsave "shapes.bmp"
+stop

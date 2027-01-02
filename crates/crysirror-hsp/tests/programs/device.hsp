@@ -1,0 +1,20 @@
+#include "hsp3dish.as"
+devinfo item,"name"
+mes stat
+mes strlen(item)>0
+devinfo item,"error"
+mes stat
+mes strlen(item)
+item="kept"
+devinfo item,"unknown"
+mes stat
+mes item
+devinfoi item,"missing"
+mes stat
+mes vartype(item)
+mes item
+item=123
+devinfoi item,"missing"
+mes stat
+mes item
+end

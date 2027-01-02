@@ -1,0 +1,6 @@
+screen 0,640,480
+dialog "Ready",0,"Test"
+mes stat
+dialog "Confirm?",2,"Test"
+mes stat
+end

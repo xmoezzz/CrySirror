@@ -3280,6 +3280,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-hsp"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-formats-arc",
+ "crysirror-image",
+ "crysirror-physics",
+ "crysirror-resource",
+ "crysirror-runtime",
+ "crysirror-scene",
+ "crysirror-shaders",
+ "crysirror-tasks",
+ "crysirror-text",
+ "crysirror-win32",
+ "encoding_rs",
+ "glam 0.27.0",
+ "pp-rs",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "crysirror-html"
 version = "0.2.0"
 dependencies = [
@@ -3526,6 +3550,7 @@ dependencies = [
  "crysirror-exhibit",
  "crysirror-flash",
  "crysirror-formats-arc",
+ "crysirror-hsp",
  "crysirror-ikura",
  "crysirror-illusion",
  "crysirror-kaguya",

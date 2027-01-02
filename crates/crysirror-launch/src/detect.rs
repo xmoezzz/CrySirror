@@ -60,6 +60,7 @@ mod azsystem;
 mod adv_machines;
 mod novel;
 mod lightvn;
+mod hsp;
 mod ikura;
 mod bruns;
 mod eagls;
@@ -328,6 +329,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>, _unity_executable
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "game".into());
+    if let Some(plan) = hsp::detect(dir, &names, &name, entry)? { return Ok(plan); }
     if let Some(plan) = lightvn::detect(dir, &names, &name, explicit_exe)? { return Ok(plan); }
     if let Some(plan) = ikura::detect(dir, &names, &name, explicit_exe)? { return Ok(plan); }
     if let Some(plan) = bruns::detect(dir, &names, &name, explicit_exe)? { return Ok(plan); }

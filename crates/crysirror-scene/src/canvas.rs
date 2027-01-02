@@ -106,6 +106,14 @@ pub enum CanvasCommand {
         width: u32,
         height: u32,
     },
+    /// Project indexed model instances together, retaining a single depth domain.
+    DrawInstances {
+        id: u32,
+        rect: [f32; 4],
+        #[serde(default)]
+        transform: SpriteTransform,
+        mesh: crate::projected_mesh::instances::Instances,
+    },
     /// Append a draw; with `atop` it is drawn source-atop (see Copy).
     Draw {
         id: u32,
@@ -189,6 +197,21 @@ pub enum CanvasCommand {
         /// Blend against the isolated destination while preserving its alpha.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         atop: Option<AtopMode>,
+    },
+    /// Freeze the source rectangle at native pixel density before applying
+    /// an affine copy. Sampling and blending apply to the composed image.
+    SampleCopy {
+        source: u32,
+        destination: u32,
+        rect: [f32; 4],
+        matrix: [f32; 6],
+        linear: bool,
+        #[serde(default)]
+        blend: crate::layer::Blend,
+        #[serde(default)]
+        replace: bool,
+        #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
+        opacity: u8,
     },
     /// Freeze a visible, static, normal-alpha Layer subtree as one snapshot draw.
     /// The renderer rasterizes it at its original size before later effects.
@@ -580,6 +603,17 @@ impl CanvasSystem {
                     s.width = *width;
                     s.height = *height;
                 }
+                CanvasCommand::DrawInstances { id, rect, transform, mesh } => {
+                    let s = next.get_mut(c, *id)?;
+                    let frame = mesh.project([rect[2], rect[3]])?;
+                    if !frame.parts.is_empty() {
+                        let mut layer = spec(0, *rect, Paint::ProjectedMesh {
+                            frame: Arc::new(frame), tint: [255; 4],
+                        });
+                        layer.transform = transform.clone();
+                        s.nodes.push(CanvasNode::Draw { layer });
+                    }
+                }
                 CanvasCommand::Draw { id, layer, atop } => {
                     let node = CanvasNode::Draw {
                         layer: layer.clone(),
@@ -851,10 +885,15 @@ impl CanvasSystem {
                     rect,
                     matrix,
                     replace,
-                    clip: draw_clip,
                     opacity,
-                    atop,
+                    ..
+                } | CanvasCommand::SampleCopy {
+                    source, destination, rect, matrix, replace, opacity, ..
                 } => {
+                    let (draw_clip, atop) = match command {
+                        CanvasCommand::TransformCopy {clip, atop, ..} => (clip, atop),
+                        _ => (&None, &None),
+                    };
                     ensure!(!*replace || atop.is_none(), "cannot replace and preserve alpha together");
                     ensure!(
                         !*replace || *opacity == 255,
@@ -927,7 +966,28 @@ impl CanvasSystem {
                     // A bitmap copy samples the source after its own clips and
                     // blending. A rotated source clip cannot be represented by
                     // the axis-aligned scissors used to present layer groups.
-                    let nodes = if oblique {
+                    let nodes = if let CanvasCommand::SampleCopy {linear, blend, ..} = command {
+                        use crate::layer::Blend;
+                        ensure!(matches!(blend, Blend::Normal | Blend::Add | Blend::Subtract
+                            | Blend::StoredByte {
+                                mode: crysirror_image::rgb_lut::ConstantByteBlend::AlphaOver255,
+                                force_source_opaque: false, force_output_opaque: false,
+                            }), "unsupported sampled copy blend");
+                        ensure!(!*replace || *blend == Blend::Normal, "replacement requires normal blending");
+                        let (paint, uv) = region_paint(&source.nodes, local)?;
+                        let mut layer = spec(0, local, paint);
+                        layer.uv = Some(uv);
+                        layer.blend = *blend;
+                        if !*linear {
+                            // Frozen targets share a linear sampler. Use the existing
+                            // point-load filter path without mutating the cached texture.
+                            layer.sampling.linear = false;
+                            layer.filter = Some(crate::layer::LayerFilter {
+                                encoded_sampling: true, ..Default::default()
+                            });
+                        }
+                        vec![CanvasNode::Draw { layer }]
+                    } else if oblique {
                         rotated_source_pages(&source, local, *matrix, bounds, [dst.width, dst.height])?
                     } else {
                         clip_to_band_mode(&source.nodes, local, false, *atop == Some(AtopMode::Copy))
@@ -1155,6 +1215,7 @@ impl CanvasSystem {
                 | CanvasCommand::Restore { id, .. }
                 | CanvasCommand::Clear { id, .. }
                 | CanvasCommand::Resize { id, .. }
+                | CanvasCommand::DrawInstances { id, .. }
                 | CanvasCommand::Draw { id, .. }
                 | CanvasCommand::Set { id, .. }
                 | CanvasCommand::Fill { id, .. }
@@ -1162,6 +1223,7 @@ impl CanvasSystem {
                 | CanvasCommand::Filter { id, .. } => Some(*id),
                 CanvasCommand::Copy { destination, .. }
                 | CanvasCommand::TransformCopy { destination, .. }
+                | CanvasCommand::SampleCopy { destination, .. }
                 | CanvasCommand::CopySubtree { destination, .. }
                 | CanvasCommand::DrawSubtree {destination,..} => Some(*destination),
                 CanvasCommand::Present { layer, .. }

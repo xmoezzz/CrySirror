@@ -1,0 +1,12 @@
+x(0)=8:x(3)=42
+mes length(x):mes x(0):mes x(2):mes x(3)
+dim a,2,2
+a(0,1)=91:a(1,5)=7
+mes length2(a):mes a(0,1):mes a(1,4):mes a(1,5)
+sdim s,16
+s(4)="word"
+mes length(s):mes strlen(s(2)):mes s(4)
+ddim d,1
+d(2)=1.25
+mes d(1):mes d(2)
+end
