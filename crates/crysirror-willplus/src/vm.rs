@@ -54,8 +54,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub const CANVAS: [f32; 2] = [1280., 720.];
-/// Save thumbnail extent (the data page frame is sized by the scripts'
-/// PNA; this is the composed scene scaled to it).
+/// Extent of a save thumbnail, when `GameInfo.lua` has no `getSaveInfo`.
 pub const THUMB_SIZE: [f64; 2] = [192., 108.];
 const ROOT: u32 = 0x5700_0000;
 const MOVIE_MEDIA: u32 = 1;
@@ -215,6 +214,9 @@ pub struct State {
     /// A log layer scrolled: the host runs `onLogDraw` after the Lua call.
     #[serde(skip)]
     pub log_redraw: bool,
+    /// Mode and slot of the saves since the last call of the save callbacks.
+    #[serde(skip)]
+    pub saved: Vec<(i64, i64)>,
     /// Voice of the line on screen (voice repeat).
     pub line_voice: Option<(String, String)>,
     pub master_volume: Option<i64>,
@@ -506,7 +508,7 @@ impl Machine {
             //integral floats without a `.0` suffix, or names the scripts
             //build (`"sys_config_P" .. page .. ".pna"`) miss real files.
             system: crate::system::System { lua: crysirror_lua::Lua::with_dialect(crysirror_lua::Dialect::Lua51), ..Default::default() },
-            res: Resources { client, archives, index: BTreeMap::new(), root_index: BTreeMap::new(), root_indexed: false, pna: BTreeMap::new() },
+            res: Resources { client, archives, index: BTreeMap::new(), root_index: BTreeMap::new(), root_indexed: false, pna: BTreeMap::new(), thumbnail: THUMB_SIZE },
             programs: BTreeMap::new(),
             tunnel: None,
             tunnel_loaded: false,
@@ -567,12 +569,26 @@ impl Machine {
         Ok(())
     }
 
+    /// `getSaveInfo` of `GameInfo.lua` returns six numbers. The program takes
+    /// the extent of the save thumbnails from the fourth and the fifth.
+    fn read_save_info(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if matches!(self.system.lua.global("getSaveInfo"), crysirror_lua::Value::Function(_)) {
+            let info = self.lua_call(host, "getSaveInfo", vec![])?;
+            let extent = |n: usize| info.get(n).and_then(|v| v.as_f64()).filter(|v| (1. ..=4096.).contains(v));
+            if let (Some(width), Some(height)) = (extent(3), extent(4)) {
+                self.res.thumbnail = [width, height];
+            }
+        }
+        Ok(())
+    }
+
     ///Call a global Lua function by name (WS2 0x1A/0x1C).
     pub fn lua_call(&mut self, host: &mut dyn HostServices, name: &str, args: Vec<crysirror_lua::Value>) -> Result<Vec<crysirror_lua::Value>> {
         if !self.system.loaded {
             self.boot_system(host).context("AdvHD Lua system boot")?;
+            self.read_save_info(host)?;
         }
-        if !self.state.system_ready && !matches!(name, "initLegacyGame" | "initSystemScreen" | "checkInitVersion") {
+        if !self.state.system_ready && !matches!(name, "getSaveInfo" | "initLegacyGame" | "initSystemScreen" | "checkInitVersion") {
             self.state.system_ready = true;
             //g_checkInit starts false; initLegacyGame returns at once (no
             //settings loaded) unless the host first calls checkInitVersion.
@@ -610,6 +626,11 @@ impl Machine {
             self.lua_depth -= 1;
             applied?;
         }
+        if self.lua_depth == 0 && result.is_ok() && !self.state.saved.is_empty() {
+            self.lua_depth += 1;
+            self.after_save(host);
+            self.lua_depth -= 1;
+        }
         if self.lua_depth == 0 && result.is_ok() && !self.state.processes.is_empty() {
             self.lua_depth += 1;
             let ran = self.run_processes(host);
@@ -617,6 +638,25 @@ impl Machine {
             ran?;
         }
         result
+    }
+
+    /// After a save the program draws the slot again (ten slots on a page) and
+    /// moves the mark of the newest save. It ignores errors of the two calls:
+    /// the save screen is not open after a quick save.
+    fn after_save(&mut self, host: &mut dyn HostServices) {
+        use crysirror_lua::Value as V;
+        for (mode, slot) in std::mem::take(&mut self.state.saved) {
+            if !matches!(self.system.lua.global("updateNewIconC"), V::Function(_)) {
+                continue; // Scripts of later releases draw the slot themselves.
+            }
+            let slot = V::Int((slot - 1).rem_euclid(10) + 1);
+            for (name, args) in [("initThumbnail", vec![V::Bool(true), slot, V::Bool(true)]), ("updateNewIconC", vec![V::Int(mode)])] {
+                if let Err(error) = self.lua_call(host, name, args) {
+                    log::debug!("AdvHD {name} after a save: {error:#}");
+                }
+            }
+            self.dirty = true;
+        }
     }
 
     /// Load the VNTextPatch tunnel table once; a game without `sjis_ext.bin`
@@ -933,7 +973,7 @@ impl Machine {
                         let (scene, size) = match &item.kind {
                             Kind::Thumbnail { path } => {
                                 let save = path.strip_prefix(crate::save::THUMB_PREFIX).and_then(|rest| rest.split_once('/')).and_then(|(m, n)| Some((m.parse::<i64>().ok()?, n.parse::<i64>().ok()?)));
-                                (save.and_then(|(m, n)| self.read_save(host, m, n)).map(|s| (s.state.layers.clone(), s.state.order.clone())), THUMB_SIZE)
+                                (save.and_then(|(m, n)| self.read_save(host, m, n)).map(|s| (s.state.layers.clone(), s.state.order.clone())), self.res.thumbnail)
                             }
                             Kind::Preview { size } => (Some((self.state.layers.clone(), self.state.order.clone())), *size),
                             Kind::LogPreview { entry, size } => (self.state.log.get(*entry).and_then(|e| e.checkpoint.clone()).map(|c| (c.layers.clone(), c.order.clone())), *size),
@@ -2025,6 +2065,9 @@ impl crate::layers::Geometry for GeometryOf<'_> {
         let resolved = self.res.resolve(self.services, path)?;
         Ok(self.services.image_size(self.res.client, &resolved)?)
     }
+    fn thumbnail_size(&self) -> [f64; 2] {
+        self.res.thumbnail
+    }
 }
 
 impl Bridge<'_> {
@@ -2098,9 +2141,11 @@ impl Bridge<'_> {
                     self.state.cursor = [f64::NAN; 2];
                 } else if Some(process) == named("LUA_PROCESS_SAVEGAME") {
                     crate::save::save_slot(self.state, self.checkpoint.as_deref(), self.checkpoint_text, self.global_written, self.services, self.client, crate::save::MODE_NORMAL, int(args, 1)?)?;
+                    self.state.saved.push((crate::save::MODE_NORMAL, int(args, 1)?));
                 } else if Some(process) == named("LUA_PROCESS_QUICKSAVEGAME") {
                     let next = crate::save::newest_in(self.state, self.services, self.client, crate::save::MODE_QUICK) % 5 + 1;
                     crate::save::save_slot(self.state, self.checkpoint.as_deref(), self.checkpoint_text, self.global_written, self.services, self.client, crate::save::MODE_QUICK, next)?;
+                    self.state.saved.push((crate::save::MODE_QUICK, next));
                 } else if Some(process) == named("LUA_PROCESS_SELECTSAVEGAME") {
                     crate::save::save_slot(self.state, self.checkpoint.as_deref(), self.checkpoint_text, self.global_written, self.services, self.client, crate::save::MODE_SELECT, 0)?;
                 } else if Some(process) == named("LUA_PROCESS_RTSNAP") {
@@ -2264,6 +2309,8 @@ impl Bridge<'_> {
             //Pointer warp toward a button (mouseAutoMove setting): the host
             //does not move the OS pointer, so no auto-move is ever running.
             ("lua_AutoCursor", "AutoCursor") => vec![],
+            // The pointer is never moved here, so there is nothing to put back.
+            ("lua_AutoCursor", "RestoreCursor") => vec![],
             ("lua_AutoCursor", "IsMove") => vec![V::Bool(false)],
             ("lua_AutoCursor", "GetCursorPos") => vec![V::Num(self.state.cursor[0]), V::Num(self.state.cursor[1])],
             //Scale for effect delays measured since construction (1 = as authored).
@@ -2561,6 +2608,8 @@ pub struct Resources {
     index: BTreeMap<String, String>,
     root_index: BTreeMap<String, String>,
     root_indexed: bool,
+    /// Extent of a save thumbnail.
+    thumbnail: [f64; 2],
     pna: BTreeMap<String, Arc<(Pna, Vec<u8>)>>,
 }
 impl Resources {
@@ -3088,6 +3137,52 @@ end
         let mut vm = Machine::new(ClientId(1), vec!["script".into()], "START");
         let out = vm.lua_call(&mut host, "saveAndCheck", vec![]).unwrap();
         assert_eq!(out.first().map(|v| v.truthy()), Some(true), "save slot must be visible to initThumbnail in the same Lua call");
+    }
+
+    #[test]
+    fn a_save_redraws_its_slot_and_ignores_script_errors() {
+        let lua = r#"
+function checkInitVersion() end
+function initLegacyGame() end
+function initSystemScreen() end
+calls = ""
+function initThumbnail(save, slot, effect)
+  calls = calls .. tostring(save) .. slot .. tostring(effect) .. ";"
+  if slot == 2 then error("no save screen") end
+end
+function updateNewIconC(mode) calls = calls .. "m" .. mode .. ";" end
+function save(slot)
+  cfunc.LegacyGame__lua_NeedProcess(LUA_PROCESS_SAVEGAME, slot)
+  calls = calls .. "saved;"
+end
+function isCalls(expected) return calls == expected end
+"#;
+        let mut host = StubHost::new();
+        install_stub_lua(&host, lua);
+        let mut vm = Machine::new(ClientId(1), vec!["script".into()], "START");
+        for slot in [20, 2] {
+            vm.lua_call(&mut host, "save", vec![crysirror_lua::Value::Int(slot)]).unwrap();
+        }
+        let expected = crysirror_lua::Value::str("saved;true10true;m0;saved;true2true;m0;");
+        let same = vm.lua_call(&mut host, "isCalls", vec![expected]).unwrap();
+        assert_eq!(same.first().map(|v| v.truthy()), Some(true));
+    }
+
+    #[test]
+    fn the_game_gives_the_thumbnail_size() {
+        let lua = r#"
+function checkInitVersion() end
+function initLegacyGame() end
+function initSystemScreen() end
+"#;
+        for (info, expected) in [("", THUMB_SIZE), ("function getSaveInfo() return 5, 5, 5, 116, 64, 1 end", [116., 64.])] {
+            let mut host = StubHost::new();
+            install_stub_lua(&host, lua);
+            host.put_asset("script/GameInfo.lua", info.as_bytes());
+            let mut vm = Machine::new(ClientId(1), vec!["script".into()], "START");
+            vm.lua_call(&mut host, "initSystemScreen", vec![]).unwrap();
+            assert_eq!(vm.res.thumbnail, expected);
+        }
     }
 
     #[test]

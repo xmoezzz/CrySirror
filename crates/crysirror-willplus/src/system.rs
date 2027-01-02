@@ -57,57 +57,46 @@ pub const CLASSES: &[&str] = &[
     "lua_Sounds",
 ];
 
-/// Host-assigned constant values. Key codes use the Windows virtual-key
-/// numbering and charsets the Windows charset ids, which the host also
-/// produces; the others are opaque enumerations.
+/// Constants that AdvHD registers in its Lua state, with the numbers of the
+/// program. Scripts also use them as table indexes (the text picture of a
+/// confirm box, the system voice of a process), so the numbers matter.
+const CONSTANTS: &[(&str, i64)] = &[
+    ("LUA_LAYER_PNA", 0), ("LUA_LAYER_STD", 1),
+    ("LUA_PARAM_POS", 0), ("LUA_PARAM_ROTATE", 1), ("LUA_PARAM_SCALE", 2), ("LUA_PARAM_CENTERZ", 3), ("LUA_PARAM_CENTERR", 4),
+    ("LUA_PARAM_OFFSET", 5), ("LUA_PARAM_COLOR", 6), ("LUA_PARAM_RECT", 7), ("LUA_PARAM_SIZE", 8), ("LUA_PARAM_DISSOLVE_PROGRESS", 9),
+    ("LUA_EFFECT_OPACITY", 0), ("LUA_EFFECT_POS", 1), ("LUA_EFFECT_SCALE", 2), ("LUA_EFFECT_ROTATE", 3), ("LUA_EFFECT_OFFSET", 4),
+    ("LUA_EFFECT_RECT", 5), ("LUA_EFFECT_GAZE", 6), ("LUA_EFFECT_ANGLE", 7), ("LUA_EFFECT_HERMITE", 8), ("LUA_EFFECT_MASK", 9),
+    ("EFFECT_LINEAR", 0), ("EFFECT_EASEIN", 1), ("EFFECT_EASEOUT", 2), ("EFFECT_EASEINOUT", 3),
+    ("LUA_TRANSITION_NORMAL", 0), ("LUA_TRANSITION_ERASE", 1),
+    ("LUA_STATE_MSGSKIP", 0), ("LUA_STATE_MSGCTRLSKIP", 1), ("LUA_STATE_MSGAUTO", 2), ("LUA_STATE_MSGHIDE", 3), ("LUA_STATE_MSGOPEN", 4),
+    ("LUA_STATE_DISABLEDATA", 10), ("LUA_STATE_ENABLELOAD", 11), ("LUA_STATE_ENABLEQLOAD", 12), ("LUA_STATE_ENABLESKIP", 13),
+    ("LUA_STATE_ENABLEVOICEREPEAT", 14), ("LUA_STATE_ENABLELOG", 15), ("LUA_STATE_ENABLESELECTLOAD", 16), ("LUA_STATE_ENABLEMENUSAVE", 17),
+    ("LUA_STATE_TRANSITION", 20),
+    ("LUA_PROCESS_VOICEREPEAT", 1), ("LUA_PROCESS_QUIT", 2), ("LUA_PROCESS_LOG_VOICEPLAY", 3), ("LUA_PROCESS_GAME_PAUSED", 4),
+    ("LUA_PROCESS_GAME_UNPAUSED", 5), ("LUA_PROCESS_TITLE", 6), ("LUA_PROCESS_SAVEGAME", 7), ("LUA_PROCESS_LOADGAME", 8),
+    ("LUA_PROCESS_QUICKSAVEGAME", 9), ("LUA_PROCESS_QUICKLOADGAME", 10), ("LUA_PROCESS_AUTOSAVEGAME", 11), ("LUA_PROCESS_AUTOLOADGAME", 12),
+    ("LUA_PROCESS_INTERRUPT", 13), ("LUA_PROCESS_SCREENMODE", 14), ("LUA_PROCESS_ASPECTMODE", 15), ("LUA_PROCESS_UPDATEPAN", 16),
+    ("LUA_PROCESS_UPDATEVOLUME", 17), ("LUA_PROCESS_UPDATEBGV", 18), ("LUA_PROCESS_MINIMIZED", 19), ("LUA_PROCESS_UPDATEBGMCUT", 20),
+    ("LUA_PROCESS_RTSNAP", 21), ("LUA_PROCESS_MOUSEMOVE", 22), ("LUA_PROCESS_PREVIEW", 23), ("LUA_PROCESS_UPDATEMSGSPEED", 24),
+    ("LUA_PROCESS_BACKGAME", 25), ("LUA_PROCESS_SELECTSAVEGAME", 26), ("LUA_PROCESS_SELECTLOADGAME", 27), ("LUA_PROCESS_SAVEPREVIEW", 28),
+    ("LUA_PROCESS_SHELL", 29), ("LUA_PROCESS_DELETEGAME", 30), ("LUA_PROCESS_QUICKDELETEGAME", 31), ("LUA_PROCESS_LOGPREVIEW", 32),
+    ("LUA_PROCESS_GOFILE", 33),
+    ("LUA_CONFIRM_TITLE", 1), ("LUA_CONFIRM_ALBUM", 2), ("LUA_CONFIRM_OVERWRITE", 3), ("LUA_CONFIRM_LOAD", 4), ("LUA_CONFIRM_QUICKLOAD", 5),
+    ("LUA_CONFIRM_QUIT", 6), ("LUA_CONFIRM_DEFAULT", 7), ("LUA_CONFIRM_MEMLOAD", 8), ("LUA_CONFIRM_SELECTLOAD", 9),
+    ("DATA_MODE_NORMAL", 0), ("DATA_MODE_QUICK", 1), ("DATA_MODE_AUTO", 2),
+    ("LUA_KEYCODE_ENTER", 13), ("LUA_KEYCODE_SPACE", 32), ("LUA_KEYCODE_PAGEUP", 33), ("LUA_KEYCODE_PAGEDOWN", 34), ("LUA_KEYCODE_END", 35),
+    ("LUA_KEYCODE_HOME", 36), ("LUA_KEYCODE_LEFT", 37), ("LUA_KEYCODE_UP", 38), ("LUA_KEYCODE_RIGHT", 39), ("LUA_KEYCODE_DOWN", 40),
+    ("SHIFTJIS_CHARSET", 128), ("GB2312_CHARSET", 134), ("CHINESEBIG5_CHARSET", 136),
+    //Only later releases have these names; their numbers are not known.
+    ("LUA_PROCESS_UPDATEDATA", 101), ("LUA_PROCESS_CHANGELANGUAGE", 102), ("LUA_PROCESS_RESUMEGAME", 103),
+    ("DATA_SORT_UPDATEDATE", 1), ("DATA_ORDER_DESC", 1),
+];
+
+/// Factors on the duration of an effect while the text is skipped.
+pub const SKIP_SPEEDS: [(&str, f64); 2] = [("LUA_SKIPSPEED_OMIT", 0.33), ("LUA_SKIPSPEED_NONE", 0.000_001)];
+
 pub fn constants() -> Vec<(&'static str, i64)> {
-    let mut out = vec![
-        ("LUA_KEYCODE_ENTER", 13),
-        ("LUA_KEYCODE_SPACE", 32),
-        ("LUA_KEYCODE_PAGEUP", 33),
-        ("LUA_KEYCODE_PAGEDOWN", 34),
-        ("LUA_KEYCODE_END", 35),
-        ("LUA_KEYCODE_HOME", 36),
-        ("LUA_KEYCODE_LEFT", 37),
-        ("LUA_KEYCODE_UP", 38),
-        ("LUA_KEYCODE_RIGHT", 39),
-        ("LUA_KEYCODE_DOWN", 40),
-        ("SHIFTJIS_CHARSET", 128),
-        ("GB2312_CHARSET", 134),
-        ("CHINESEBIG5_CHARSET", 136),
-    ];
-    let groups: &[&[&str]] = &[
-        &[
-            "LUA_STATE_DISABLEDATA", "LUA_STATE_MSGSKIP", "LUA_STATE_MSGHIDE", "LUA_STATE_TRANSITION", "LUA_STATE_ENABLELOAD",
-            "LUA_STATE_MSGOPEN", "LUA_STATE_MSGAUTO", "LUA_STATE_MSGCTRLSKIP", "LUA_STATE_ENABLESKIP", "LUA_STATE_ENABLELOG",
-            "LUA_STATE_ENABLEQLOAD", "LUA_STATE_ENABLEVOICEREPEAT", "LUA_STATE_ENABLESELECTLOAD",
-        ],
-        &[
-            "LUA_PROCESS_GAME_UNPAUSED", "LUA_PROCESS_GAME_PAUSED", "LUA_PROCESS_UPDATEBGMCUT", "LUA_PROCESS_ASPECTMODE",
-            "LUA_PROCESS_QUICKSAVEGAME", "LUA_PROCESS_SCREENMODE", "LUA_PROCESS_TITLE", "LUA_PROCESS_UPDATEBGV",
-            "LUA_PROCESS_QUICKLOADGAME", "LUA_PROCESS_SAVEGAME", "LUA_PROCESS_UPDATEDATA", "LUA_PROCESS_UPDATEMSGSPEED",
-            "LUA_PROCESS_CHANGELANGUAGE", "LUA_PROCESS_VOICEREPEAT", "LUA_PROCESS_SELECTSAVEGAME", "LUA_PROCESS_MINIMIZED",
-            "LUA_PROCESS_MOUSEMOVE", "LUA_PROCESS_QUIT", "LUA_PROCESS_AUTOLOADGAME", "LUA_PROCESS_LOADGAME",
-            "LUA_PROCESS_BACKGAME", "LUA_PROCESS_SELECTLOADGAME", "LUA_PROCESS_LOG_VOICEPLAY", "LUA_PROCESS_RESUMEGAME",
-            "LUA_PROCESS_RTSNAP",
-        ],
-        &["LUA_PARAM_POS", "LUA_PARAM_COLOR", "LUA_PARAM_SIZE", "LUA_PARAM_SCALE", "LUA_PARAM_RECT", "LUA_PARAM_ROTATE", "LUA_PARAM_CENTERZ"],
-        &["LUA_EFFECT_OPACITY", "LUA_EFFECT_POS", "LUA_EFFECT_SCALE", "LUA_EFFECT_ROTATE"],
-        &["LUA_CONFIRM_TITLE", "LUA_CONFIRM_ALBUM", "LUA_CONFIRM_LOAD", "LUA_CONFIRM_OVERWRITE", "LUA_CONFIRM_QUIT", "LUA_CONFIRM_QUICKLOAD", "LUA_CONFIRM_SELECTLOAD", "LUA_CONFIRM_MEMLOAD", "LUA_CONFIRM_DEFAULT"],
-        &["LUA_SKIPSPEED_NONE", "LUA_SKIPSPEED_OMIT"],
-        &["LUA_TRANSITION_NORMAL", "LUA_TRANSITION_ERASE"],
-        &["LUA_LAYER_STD", "LUA_LAYER_PNA"],
-        &["DATA_SORT_UPDATEDATE"],
-        &["DATA_ORDER_DESC"],
-    ];
-    //The scripts also pass these as literals (FindNewData(2, ..) for auto).
-    out.extend([("DATA_MODE_NORMAL", 0), ("DATA_MODE_QUICK", 1), ("DATA_MODE_AUTO", 2)]);
-    for group in groups {
-        for (n, name) in group.iter().enumerate() {
-            out.push((name, n as i64 + 1));
-        }
-    }
-    out
+    CONSTANTS.to_vec()
 }
 
 /// Host function ids: cfunc entries, then class constructors/methods.
@@ -195,6 +184,9 @@ impl System {
         }
         for (name, value) in constants() {
             lua.set_global(name, Value::Int(value))?;
+        }
+        for (name, value) in SKIP_SPEEDS {
+            lua.set_global(name, Value::Num(value))?;
         }
         Ok(())
     }

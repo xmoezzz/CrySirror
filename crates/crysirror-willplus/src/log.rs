@@ -112,7 +112,7 @@ pub fn call(layers: &mut Layers, log: &[LogEntry], fonts: &BTreeMap<(String, Str
         let visible = int(a, 9)? != 0;
         let target = layers.set_mut(&set)?;
         target.items.retain(|i| i.key != key);
-        target.items.push(Item { key, kind, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new() });
+        target.items.push(Item { key, kind, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new(), input: 0 });
         *redraw = true;
         return Ok(Some(vec![Value::Bool(true)]));
     }

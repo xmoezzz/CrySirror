@@ -12,7 +12,7 @@ use crysirror_core::{
 };
 use crysirror_lua::Value;
 use crysirror_willplus::{
-    layers::{Geometry, Item, Kind, Layers, Params, Set},
+    layers::{Geometry, Item, Kind, Layers, Params, Set, Sub},
     program::{Profile, Program},
     vm::{
         arithmetic, compare, screen_action, system_screen, Layer, Machine, Quake, ScreenAction, Source,
@@ -164,6 +164,44 @@ fn add_args(values: Vec<Value>) -> Vec<Value> {
     args
 }
 
+struct ButtonOf;
+impl Geometry for ButtonOf {
+    fn records(&mut self, _path: &str) -> anyhow::Result<Vec<Option<([i32; 2], [u32; 2])>>> {
+        Ok(vec![Some(([10, 10], [100, 50])); 2])
+    }
+    fn image_size(&mut self, _path: &str) -> anyhow::Result<[u32; 2]> {
+        Ok([320, 240])
+    }
+}
+
+#[test]
+fn input_ids_separate_the_hit_planes() {
+    let item = |key: &str, record: usize| Item {
+        key: key.into(),
+        kind: Kind::Pna { path: format!("{key}.pna") },
+        visible: true,
+        params: Params::default(),
+        effects: BTreeMap::new(),
+        subs: BTreeMap::from([(record, Sub { visible: true, hit: Some(0.), ..Default::default() })]),
+        animations: BTreeMap::new(),
+        input: 0,
+    };
+    let mut layers = Layers::default();
+    layers.sets.push(Set { name: "config".into(), items: vec![item("page", 0), item("tabs", 1)], opacity: 1., transition: None });
+    let mut call = |method: &str, args: Vec<Value>| match layers.call(method, &add_args(args), 0, [0.; 2], &mut ButtonOf).unwrap()[..] {
+        [Value::Int(answer)] => Some(answer),
+        _ => None,
+    };
+    let at = |id: &[i64]| [vec![Value::str("config"), Value::Int(20), Value::Int(20)], id.iter().map(|id| Value::Int(*id)).collect()].concat();
+    // Both are in plane 0: the upper layer gets the cursor.
+    assert_eq!(call("getCursorPos", at(&[0])), Some(2));
+    call("setInputID", vec![Value::str("config"), Value::str("tabs"), Value::Int(1)]);
+    assert_eq!(call("getCursorPos", at(&[0])), Some(1));
+    assert_eq!(call("getCursorPos", at(&[])), Some(1));
+    assert_eq!(call("getCursorPos", at(&[1])), Some(2));
+    assert_eq!(call("getCursorPos", at(&[2])), Some(0));
+}
+
 #[test]
 fn layers_add_applies_text_style() {
     let mut layers = Layers::default();
@@ -278,6 +316,7 @@ fn snapshot_excluded_attribute_keeps_the_layer_out_of_previews() {
                 effects: BTreeMap::new(),
                 subs: BTreeMap::new(),
                 animations: BTreeMap::new(),
+                input: 0,
             }],
             opacity: 1.,
             transition: None,
@@ -971,6 +1010,7 @@ fn text_layers_filter_control_chars_and_ruby_controls_before_scene_validation() 
             effects: BTreeMap::new(),
             subs: BTreeMap::new(),
             animations: BTreeMap::new(),
+            input: 0,
         }],
         opacity: 1.,
         transition: None,
@@ -1003,6 +1043,7 @@ fn text_layers_filter_control_chars_and_ruby_controls_before_scene_validation() 
                 effects: BTreeMap::new(),
                 subs: BTreeMap::new(),
                 animations: BTreeMap::new(),
+                input: 0,
             },
             Item {
                 key: "Ruby01".into(),
@@ -1021,6 +1062,7 @@ fn text_layers_filter_control_chars_and_ruby_controls_before_scene_validation() 
                 effects: BTreeMap::new(),
                 subs: BTreeMap::new(),
                 animations: BTreeMap::new(),
+                input: 0,
             },
         ],
         opacity: 1.,

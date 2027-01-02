@@ -375,7 +375,7 @@ impl Machine {
         self.state.cursor = pointer;
         let hit = {
             let mut geometry = crate::vm::GeometryOf { res: &mut self.res, services: host };
-            self.state.ui.hit(&target, pointer[0], pointer[1], &mut geometry)?
+            self.state.ui.hit(&target, pointer[0], pointer[1], 0, &mut geometry)?
         };
         let (key, record) = hit.clone().map_or((String::new(), -1), |(k, r)| (k, r as i64));
         let args = |flag: bool| vec![V::str(&target), V::str(&key), V::Int(record), V::Num(pointer[0]), V::Num(pointer[1]), V::Bool(flag)];

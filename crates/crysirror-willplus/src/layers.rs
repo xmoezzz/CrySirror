@@ -15,20 +15,20 @@ use crysirror_lua::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const PARAM_POS: i64 = 1;
-pub const PARAM_COLOR: i64 = 2;
-pub const PARAM_SIZE: i64 = 3;
-pub const PARAM_SCALE: i64 = 4;
-pub const PARAM_RECT: i64 = 5;
-pub const PARAM_ROTATE: i64 = 6;
-pub const PARAM_CENTERZ: i64 = 7;
-pub const EFFECT_OPACITY: i64 = 1;
-pub const EFFECT_POS: i64 = 2;
-pub const EFFECT_SCALE: i64 = 3;
-pub const EFFECT_ROTATE: i64 = 4;
-pub const TRANSITION_ERASE: i64 = 2;
+pub const PARAM_POS: i64 = 0;
+pub const PARAM_COLOR: i64 = 6;
+pub const PARAM_SIZE: i64 = 8;
+pub const PARAM_SCALE: i64 = 2;
+pub const PARAM_RECT: i64 = 7;
+pub const PARAM_ROTATE: i64 = 1;
+pub const PARAM_CENTERZ: i64 = 3;
+pub const EFFECT_OPACITY: i64 = 0;
+pub const EFFECT_POS: i64 = 1;
+pub const EFFECT_SCALE: i64 = 2;
+pub const EFFECT_ROTATE: i64 = 3;
+pub const TRANSITION_ERASE: i64 = 1;
 pub const LAYER_STD: i64 = 1;
-pub const LAYER_PNA: i64 = 2;
+pub const LAYER_PNA: i64 = 0;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Params {
@@ -129,6 +129,9 @@ pub struct Item {
     pub subs: BTreeMap<usize, Sub>,
     #[serde(default)]
     pub animations: BTreeMap<String, Animation>,
+    /// The hit plane of a PNA layer (setInputID).
+    #[serde(default)]
+    pub input: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -166,6 +169,9 @@ pub struct Layers {
 pub trait Geometry {
     fn records(&mut self, path: &str) -> Result<Vec<Option<([i32; 2], [u32; 2])>>>;
     fn image_size(&mut self, path: &str) -> Result<[u32; 2]>;
+    fn thumbnail_size(&self) -> [f64; 2] {
+        crate::vm::THUMB_SIZE
+    }
 }
 
 fn ease(kind: i64, t: f64) -> f64 {
@@ -326,7 +332,7 @@ impl Layers {
     }
 
     /// Topmost hit-test sublayer under (x, y) in `set`: record index.
-    pub fn hit(&self, set: &str, x: f64, y: f64, geometry: &mut dyn Geometry) -> Result<Option<(String, usize)>> {
+    pub fn hit(&self, set: &str, x: f64, y: f64, input: i64, geometry: &mut dyn Geometry) -> Result<Option<(String, usize)>> {
         let Some(index) = self.set_index(set) else { return Ok(None) };
         let set = &self.sets[index];
         for item in set.items.iter().rev() {
@@ -334,6 +340,9 @@ impl Layers {
                 continue;
             }
             let Kind::Pna { path } = &item.kind else { continue };
+            if item.input != input {
+                continue;
+            }
             let records = geometry.records(path)?;
             //Lower record indices draw above higher ones.
             for (record, sub) in &item.subs {
@@ -417,6 +426,7 @@ impl Layers {
                         effects: BTreeMap::new(),
                         subs: BTreeMap::new(),
                         animations: BTreeMap::new(),
+                        input: 0,
                     });
                     vec![Value::Bool(true)]
                 } else {
@@ -465,7 +475,7 @@ impl Layers {
                 }
                 let target = self.set_mut(&set)?;
                 target.items.retain(|i| i.key != key);
-                target.items.push(Item { key, kind, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new() });
+                target.items.push(Item { key, kind, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new(), input: 0 });
                 vec![Value::Bool(true)]
             }
             "insertPNARefLayer" => {
@@ -480,7 +490,7 @@ impl Layers {
                     _ => path.replace('\\', "/"),
                 };
                 target.items.retain(|i| i.key != key);
-                target.items.push(Item { key, kind: Kind::PnaRef { path, record }, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new() });
+                target.items.push(Item { key, kind: Kind::PnaRef { path, record }, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new(), input: 0 });
                 vec![Value::Bool(true)]
             }
             "insertThumbnailLayer" => {
@@ -489,7 +499,7 @@ impl Layers {
                 let visible = int(a, 3)? != 0;
                 let target = self.set_mut(&set)?;
                 target.items.retain(|i| i.key != key);
-                target.items.push(Item { key, kind: Kind::Thumbnail { path }, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new() });
+                target.items.push(Item { key, kind: Kind::Thumbnail { path }, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new(), input: 0 });
                 vec![Value::Bool(true)]
             }
             "insertLogPreviewLayer" => {
@@ -500,7 +510,7 @@ impl Layers {
                 let visible = int(a, 5)? != 0;
                 let target = self.set_mut(&set)?;
                 target.items.retain(|i| i.key != key);
-                target.items.push(Item { key, kind: Kind::LogPreview { entry, size }, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new() });
+                target.items.push(Item { key, kind: Kind::LogPreview { entry, size }, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new(), input: 0 });
                 vec![Value::Bool(true)]
             }
             "insertPreviewLayer" => {
@@ -510,7 +520,7 @@ impl Layers {
                 let visible = int(a, 4)? != 0;
                 let target = self.set_mut(&set)?;
                 target.items.retain(|i| i.key != key);
-                target.items.push(Item { key, kind: Kind::Preview { size }, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new() });
+                target.items.push(Item { key, kind: Kind::Preview { size }, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new(), input: 0 });
                 vec![Value::Bool(true)]
             }
             "insertTextLayer" => {
@@ -528,7 +538,7 @@ impl Layers {
                 let visible = int(a, 9)? != 0;
                 let target = self.set_mut(&set)?;
                 target.items.retain(|i| i.key != key);
-                target.items.push(Item { key, kind, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new() });
+                target.items.push(Item { key, kind, visible, params: Params::default(), effects: BTreeMap::new(), subs: BTreeMap::new(), animations: BTreeMap::new(), input: 0 });
                 vec![Value::Bool(true)]
             }
             //effectText reveals the text at the message speed, then the host
@@ -643,7 +653,7 @@ impl Layers {
                     Kind::Pna { path } => geometry.image_size(path)?.map(f64::from),
                     Kind::Text { size, .. } => *size,
                     Kind::PnaRef { path, record } => geometry.records(path)?.get(*record).copied().flatten().map_or([0., 0.], |(_, s)| s.map(f64::from)),
-                    Kind::Thumbnail { .. } => crate::vm::THUMB_SIZE,
+                    Kind::Thumbnail { .. } => geometry.thumbnail_size(),
                     Kind::Preview { size } | Kind::LogPreview { size, .. } | Kind::Log { size, .. } => *size,
                 };
                 four(match kind {
@@ -674,6 +684,14 @@ impl Layers {
                 self.sub_mut(&set, &key, int(a, 2)?)?.hit = enable.then_some(threshold);
                 vec![]
             }
+            "setInputID" => {
+                let (set, key) = (s(0)?, s(1)?);
+                let input = int(a, 2)?;
+                if let Ok(item) = self.item_mut(&set, &key) {
+                    item.input = input;
+                }
+                vec![]
+            }
             "clearHitTestAll" => {
                 let (set, key) = (s(0)?, s(1)?);
                 if let Ok(item) = self.item_mut(&set, &key) {
@@ -685,10 +703,12 @@ impl Layers {
             }
             "getCursorPos" => {
                 let set = s(0)?;
-                //(set, x, y, 0): the host's cursor when x/y are placeholders.
+                //(set, x, y, input): the host's cursor when x/y are placeholders.
+                //Layers of another input id are in another hit plane.
                 let (x, y) = (num(a, 1)?, num(a, 2)?);
+                let input = if a.len() > 3 { int(a, 3)? } else { 0 };
                 let (x, y) = if a.len() >= 3 { (x, y) } else { (cursor[0], cursor[1]) };
-                vec![Value::Int(self.hit(&set, x, y, geometry)?.map_or(0, |(_, record)| record as i64 + 1))]
+                vec![Value::Int(self.hit(&set, x, y, input, geometry)?.map_or(0, |(_, record)| record as i64 + 1))]
             }
             "setEffect" | "setSubLayerEffect" => {
                 let sub = method == "setSubLayerEffect";
