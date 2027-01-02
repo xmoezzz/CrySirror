@@ -11,6 +11,7 @@ mod array;
 pub mod catalog;
 mod entity;
 mod native_save;
+pub mod npa_tables;
 pub mod program;
 mod resource;
 pub mod source;

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native4015B0/401650 packet policy and443160 basename byte key. 401BA0
-//! uses E(x)=~D^3(x) for NPA; only a unique algebraic inverse is admissible.
-//! Tables remain caller-owned scoped assets. No proprietary table is embedded.
+//! Native4015B0/401650 packet policy and443160 basename byte key. The packet
+//! substitution D comes with the tables of the program or as its own file.
+//! For a lone effective NPA table, 401BA0 uses E(x)=~D^3(x); only a unique
+//! algebraic inverse is admissible then. No proprietary table is embedded.
 use super::*;
 use crate::archive::ArchiveMaterial;
 
@@ -12,20 +13,10 @@ fn inverse(
     let Some(material) = material else {
         return Ok(None);
     };
-    let source = material
-        .npf_permutation
-        .as_ref()
-        .unwrap_or(&material.permutation);
-    let reader = storage.open_read(&VfsPath::new(Mount::Asset, source)?)?;
-    ensure!(reader.len()? == 256, "N2System NPF permutation length");
-    let bytes = crysirror_resource::read_all(reader.as_ref(), 256)?;
-    let table: [u8; 256] = bytes
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("N2System NPF permutation extent"))?;
-    Ok(Some(if material.npf_permutation.is_some() {
-        table
-    } else {
-        crysirror_resource::npf::unique_complement_cube_root(&table)?
+    let tables = material.tables(storage)?;
+    Ok(Some(match tables.packet {
+        Some(table) => table,
+        None => crysirror_resource::npf::unique_complement_cube_root(&tables.archive)?,
     }))
 }
 fn shift(path: &str) -> Result<u8> {

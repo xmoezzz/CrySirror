@@ -24,11 +24,20 @@ original mounted layout. Archive keys and user assets are not distributed.
 Desktop and console hosts use the same shared scene/render services. No native
 console build or device behavior is established by desktop compilation.
 
-Encoded NPSF files use caller-owned material. `archive_material.npf_permutation`
-can name an explicit 256-byte inverse table in the asset mount. Otherwise this
-profile accepts only a mathematically unique inverse derived from the supplied
-effective NPA permutation. Ambiguous tables require explicit material. Packet
+Encrypted archives need a 256-byte table and a data word. The game's own program
+holds the table as plain data, so `npa_tables.rs` finds both at the start of the
+game and checks them against small archive entries. `archive_material.program`
+names the program; the table and the word never enter a project. The files
+`archive_material.permutation` and `data_key` have priority when both exist.
+
+NPSF packets use the inverse of the table in the program.
+`archive_material.npf_permutation` can name an explicit 256-byte inverse table in
+the asset mount. With permutation files alone, this profile accepts only a
+mathematically unique inverse of the effective NPA permutation. Packet
 substitution and bounded zlib expansion live in `crysirror-resource::npf`.
+
+`font_sources` lists the faces inside `system.npa`. A game without own faces uses
+the project font `default`, which the player or the host selects.
 
 ## Reference identity
 

@@ -1,8 +1,14 @@
 //! Installed N2System NSS/NPA layout. Original archives remain mounted; only
 //! bounded indexes, system.ini and the startup NSS are read during detection.
+//! The tables of the archives come from the game's own program file, or from
+//! material files of the player; the plan only names where they are.
 use super::*;
+use crysirror_n2system::{
+    archive::{self, ArchiveMaterial},
+    npa_tables::{PROGRAM_LIMIT, Samples, Tables},
+};
 use crysirror_core::{service::AssetReader, state::ClientId};
-use crysirror_resource::{DecodeContext, MemoryKeyProvider};
+use crysirror_resource::DecodeContext;
 use std::{
     collections::BTreeMap,
     io::{Read, Seek, SeekFrom},
@@ -113,6 +119,43 @@ fn canvas(source: &crysirror_n2system::source::Source) -> Result<[u32; 2]> {
     }
     votes.into_iter().max_by_key(|(_,count)|*count).map(|(size,_)|size).context("N2System canvas unavailable in startup script; explicit project configuration required")
 }
+fn small(root: &SourcePath, name: &str, limit: u64) -> Result<Vec<u8>> {
+    crysirror_resource::read_all(reader(root, name)?.as_ref(), limit)
+}
+/// Where the tables of the archives are, and the tables. None: the archives
+/// are not encrypted.
+fn material(root: &SourcePath, names: &[String]) -> Result<Option<(ArchiveMaterial, Tables)>> {
+    let mut place = ArchiveMaterial::default();
+    if root.join(&place.permutation).is_file() && root.join(&place.data_key).is_file() {
+        let tables = Tables {
+            archive: archive::permutation(&small(root, &place.permutation, 256)?)?,
+            word: archive::data_word(&small(root, &place.data_key, 4)?)?,
+            packet: None,
+        };
+        return Ok(Some((place, tables)));
+    }
+    let archives = archive::sample_archives(names)
+        .into_iter()
+        .map(|name| reader(root, name))
+        .collect::<Result<Vec<_>>>()?;
+    let Some(samples) = Samples::read(&archives)? else {
+        return Ok(None);
+    };
+    for program in with_ext(names, "exe") {
+        let source = reader(root, program)?;
+        if source.len()? > PROGRAM_LIMIT {
+            continue;
+        }
+        let bytes = crysirror_resource::read_all(source.as_ref(), PROGRAM_LIMIT)?;
+        if let Some(tables) = samples.find(&bytes)? {
+            place.program = Some(program.clone());
+            return Ok(Some((place, tables)));
+        }
+    }
+    bail!(
+        "N2System: the game's own program file (.exe) is missing; its archives can only be read with it. Copy the original program into the game folder"
+    )
+}
 pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<Option<Plan>> {
     let Some(nss) = find(names, "nss.npa") else {
         return Ok(None);
@@ -123,31 +166,15 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     let root = dir.canonicalize()?;
     let format = crysirror_formats_arc::legacy_archive("nitroplus/npa")
         .context("shared NPA format missing")?;
-    let material = crysirror_n2system::archive::ArchiveMaterial {
-        permutation: ".crysirror/private-npa-permutation.bin".into(),
-        data_key: ".crysirror/private-npa-data-key.bin".into(),
-        npf_permutation:None,
-    };
     let mut context = DecodeContext::new(ClientId(1));
-    let keys = Arc::new(MemoryKeyProvider::default());
-    for (alias, path, expected) in [
-        ("n2-permutation", &material.permutation, 256),
-        ("n2-data-key", &material.data_key, 4),
-    ] {
-        let source = reader(&root, path)
-            .with_context(|| format!("N2System caller-owned archive material missing: {path}"))?;
-        ensure!(
-            source.len()? == expected,
-            "N2System archive material length"
-        );
-        keys.insert(
-            ClientId(1),
-            alias,
-            crysirror_resource::read_all(source.as_ref(), expected)?,
-        )?;
+    let material = material(&root, names)?;
+    if let Some((_, tables)) = &material {
+        context.keys = archive::keys(ClientId(1), tables)?;
     }
-    context.keys = keys;
-    context.parameters.insert("nitroplus/npa".into(),json!({"file_name_key_source":"header_product","key_id":"n2-permutation","data_key_id":"n2-data-key"}));
+    context.parameters.insert(
+        "nitroplus/npa".into(),
+        archive::profile()["parameters"]["nitroplus/npa"].clone(),
+    );
     let system_archive = format.open(reader(&root, system)?, &context)?;
     let entry = system_archive
         .entries()
@@ -182,7 +209,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         name,
         size,
         "n2system",
-        json!({"entry":stem,"script_root":"nss","encoding":"shift-jis","canvas":size,"font":"default","platform":100,"archive_material":material}),
+        json!({"entry":stem,"script_root":"nss","encoding":"shift-jis","canvas":size,"font":"default","platform":100,"archive_material":material.map(|(place,_)|place)}),
     );
     let mut fonts = BTreeMap::new();
     for entry in system_archive.entries() {
@@ -198,12 +225,10 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             fonts.insert(format!("n2-font-{}",fonts.len()), path);
         }
     }
-    ensure!(
-        !fonts.is_empty(),
-        "N2System game-supplied fonts unavailable"
-    );
     // These faces live inside system.npa. Project fonts load before archive
     // publication; the dormant adapter registers its scoped faces afterwards.
+    // A game without own faces uses Windows fonts: "default" is then the font
+    // that the player or the host selects.
     project["clients"][0]["config"]["font_sources"] = serde_json::to_value(fonts)?;
     let mut mounts = Vec::new();
     for (bank, target) in [
@@ -227,8 +252,79 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     Ok(Some(Plan {
         engine: "N2System",
         project,
-        profiles: BTreeMap::from([("n2system".into(), crysirror_n2system::archive::profile())]),
+        profiles: BTreeMap::from([("n2system".into(), archive::profile())]),
         mounts,
         evidence: Vec::new(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An encrypted archive of one file. The made-up program table is T(x) =
+    /// x + 1, so that the archive table is x - 1; the data word is zero.
+    fn archive(name: &str, text: &str) -> Vec<u8> {
+        let (plain, _, _) = encoding_rs::SHIFT_JIS.encode(text);
+        // A zlib stream with one stored block.
+        let mut packed = vec![0x78, 0x01, 0x01];
+        packed.extend((plain.len() as u16).to_le_bytes());
+        packed.extend((!(plain.len() as u16)).to_le_bytes());
+        packed.extend(plain.iter());
+        let (a, b) = plain.iter().fold((1u32, 0u32), |(a, b), v| {
+            let a = (a + u32::from(*v)) % 65521;
+            (a, (b + a) % 65521)
+        });
+        packed.extend((b << 16 | a).to_be_bytes());
+        let sum = name.bytes().fold(0u8, |sum, b| sum.wrapping_add(b));
+        let shift = 0u8
+            .wrapping_sub(sum)
+            .wrapping_mul(name.len() as u8)
+            .wrapping_add(1)
+            .wrapping_mul(plain.len() as u8);
+        for (i, b) in packed.iter_mut().take(0x1000 + name.len()).enumerate() {
+            *b = b.wrapping_add(shift).wrapping_add(i as u8).wrapping_add(1);
+        }
+        let mut index = (name.len() as u32).to_le_bytes().to_vec();
+        index.extend(name.bytes().enumerate().map(|(i, b)| {
+            b.wrapping_sub((i as u8).wrapping_mul(0xfc)).wrapping_add(1)
+        }));
+        index.push(2);
+        for field in [0, 0, packed.len(), plain.len()] {
+            index.extend((field as u32).to_le_bytes());
+        }
+        let mut out = b"NPA\x01\0\0\0\x01\0\0\0\x01\0\0\0\x01\x01".to_vec();
+        for field in [1, 0, 1, 0, 0, index.len()] {
+            out.extend((field as u32).to_le_bytes());
+        }
+        out.extend(index);
+        out.extend(packed);
+        out
+    }
+    #[test]
+    fn the_program_gives_the_tables_and_a_game_without_faces_uses_the_default_font() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let write = |name: &str, bytes: &[u8]| std::fs::write(dir.path().join(name), bytes);
+        write("system.npa", &archive("system.ini", "[スクリプト]\nstart=nss/boot.nss\n"))?;
+        let script = "chapter main\n{\n\tCreateColor(\"a\", 100, 0, 0, 1024, 576, \"BLACK\");\n}\n";
+        write("nss.npa", &archive("boot.nss", script))?;
+        write("helper.exe", b"MZ")?;
+        let plan = || {
+            let root = SourcePath::local(dir.path());
+            detect(&root, &listing(&root)?, "game")
+        };
+        let error = format!("{:#}", plan().unwrap_err());
+        assert!(error.contains("own program file (.exe) is missing"), "{error}");
+
+        let mut program = b"MZ".to_vec();
+        program.extend((0..=255u8).map(|i| i.wrapping_add(1)));
+        write("game.exe", &program)?;
+        let project = plan()?.unwrap().project;
+        assert_eq!(project["canvas"], json!([1024, 576]));
+        let config = &project["clients"][0]["config"];
+        assert_eq!(config["archive_material"]["program"], "game.exe");
+        assert_eq!(config["font_sources"], json!({}));
+        assert_eq!(config["font"], "default");
+        Ok(())
+    }
 }
