@@ -1033,9 +1033,8 @@ impl Renderer {
                 continue;
             }
 
-            // Engine-published images must be self-contained PNG (other codecs
-            // can read mutable companion files). Images served by a mounted
-            // container are immutable while mounted; plain files are refused.
+            // Published images use the PNG-only profile. Mounted containers
+            // are immutable while mounted. Plain files are pinned below.
             if !assets.container_backed(ClientId(owner), name) {
                 if name.starts_with("__crysirror/") {
                     let bytes =
@@ -1058,7 +1057,7 @@ impl Renderer {
                     let bytes = assets.read_for(ClientId(owner), name)?;
                     ensure!(
                         self_contained_image(name, &bytes),
-                        "snapshot requires a self-contained image (PNG, JPEG, BMP, g00, GYU): {name}"
+                        "snapshot requires a self-contained image (PNG, JPEG, BMP, WebP, g00, GYU): {name}"
                     );
                     let hash = blake3::hash(&bytes);
                     let pinned = *plain.entry((owner, name.to_owned())).or_insert(hash);
@@ -1486,6 +1485,11 @@ fn self_contained_image(name: &str, bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
         || bytes.starts_with(b"BM")
+        // RIFF also wraps audio and video. Check the WebP form and frame
+        // header without decoding pixels on the renderer thread.
+        || (bytes.starts_with(b"RIFF")
+            && bytes.get(8..12) == Some(b"WEBP")
+            && crysirror_image::encoded_dimensions_hint(bytes).is_some())
         || (ext == "g00" && bytes.first().is_some_and(|v| *v <= 2))
         // ExHibit GYU: header, palette and pixel planes in one file.
         || (ext == "gyu" && bytes.starts_with(b"GYU\x1a"))
@@ -1495,6 +1499,35 @@ fn self_contained_image(name: &str, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod published_snapshot_tests {
     use super::*;
+    #[test]
+    fn snapshot_preflight_pins_webp_and_rejects_other_riff_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut assets = Assets::new(root.path())?;
+        assets.register(ClientId(1), "")?;
+        let frame = crysirror_image::ImageSurface {
+            width: 4,
+            height: 4,
+            rgba: [30, 50, 70, 128].repeat(16),
+        };
+        let bytes = crysirror_image::encode_webp_lossless(&frame)?;
+        let name = "frame.webp";
+        std::fs::write(root.path().join(name), &bytes)?;
+        let layers = [serde_json::from_value(serde_json::json!({
+            "id": 1, "rect": [0, 0, 4, 4], "paint": {"kind": "image", "asset": name}
+        }))?];
+        let mut hashes = Default::default();
+        let pins = Renderer::snapshot_dependencies(&mut hashes, &mut assets, 1, &layers)?
+            .expect("blocking snapshot should resolve the WebP frame");
+        assert_eq!(pins.len(), 1);
+        assert_eq!(hashes[&(1, name.to_owned())], blake3::hash(&bytes));
+        assert_eq!(assets.image_for(ClientId(1), name)?.unwrap().rgba, frame.rgba);
+        assert!(!self_contained_image(name, &bytes[..12]));
+        let mut wave = bytes;
+        wave[8..12].copy_from_slice(b"WAVE");
+        assert!(!self_contained_image(name, &wave));
+        Ok(())
+    }
+
     #[test]
     fn tile_batches_exclude_mixed_inputs_effects_and_oversized_draws() {
         let root = tempfile::tempdir().unwrap();
