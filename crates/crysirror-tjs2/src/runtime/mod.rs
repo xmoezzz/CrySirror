@@ -1566,6 +1566,21 @@ impl<H: TjsHost + 'static> Runtime<H> {
         Ok(())
     }
 
+    pub fn parked_call_count(&self) -> usize {
+        self.parked_calls.len()
+    }
+
+    /// Restore the most recent caller whose native call was resource-pending.
+    /// The next resume runs that call again.
+    pub fn retry_parked_call(&mut self) -> Result<()> {
+        if self.suspended_call.is_some() {
+            return Err(TjsError::runtime("nested callback has not completed"));
+        }
+        let stack = self.parked_calls.pop().ok_or_else(|| TjsError::runtime("no parked native caller"))?;
+        self.suspended_call = Some(stack);
+        Ok(())
+    }
+
     pub fn resume_suspended(&mut self) -> Result<Option<Variant>> {
         let Some(call_stack) = self.suspended_call.take() else {
             return Ok(None);
