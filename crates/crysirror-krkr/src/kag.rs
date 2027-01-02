@@ -295,6 +295,7 @@ fn install_profile(rt: &mut Rt, profile: Profile) {
             }),
             ("getNextTag", |rt, t, _| {
                 rt.host_mut().before_scenario_tag()?;
+                crate::adapter::script_block::take_result(rt, this_of(rt, t, "KAGParser")?)?;
                 operate(rt, t, |p, h| match p.next_tag_with(h)? {
                     Some(t) => {
                         if std::env::var_os("CRYSIRROR_KRKR_TRACE_TAGS").is_some() {
@@ -536,6 +537,14 @@ fn install_profile(rt: &mut Rt, profile: Profile) {
         );
     }
 }
+/// `onScript` of the parser, or the script itself when the parser has none.
+pub(crate) fn run_script_block(rt: &mut Rt, owner: ObjectHandle, storage: &str, script: String, line: i64) -> Result<()> {
+    if !has_member(rt, owner, "onScript") {
+        return run_source(rt, storage, &script, Some(owner)).map(|_| ());
+    }
+    let args = vec![Variant::String(script), Variant::String(storage.into()), Variant::Integer(line)];
+    rt.call_object_method(owner, "onScript", args).map(|_| ())
+}
 struct Bridge<'a> {
     rt: &'a mut Rt,
     owner: ObjectHandle,
@@ -673,23 +682,13 @@ impl KagHost for Bridge<'_> {
         let line = p
             .line_pos_for_offset(e.storage, e.span.start)
             .map_or(0, |(l, _)| l);
-        if self
-            .call(
-                "onScript",
-                vec![
-                    Variant::String(e.script.into()),
-                    Variant::String(e.storage.into()),
-                    Variant::Integer(line as i64),
-                ],
-            )?
-            .is_none()
-        {
-            let old = self.rt.host().can_suspend;
-            self.rt.host_mut().can_suspend = false;
-            let result = run_source(self.rt, e.storage, e.script, Some(self.owner));
-            self.rt.host_mut().can_suspend = old;
-            result.map_err(|e| self.wrap(e))?;
+        if crate::adapter::script_block::request(self.rt, self.owner, e.storage, e.script, line as i64) {
+            return Err(self.wrap(TjsError::resource_pending("script block")));
         }
+        let old = std::mem::replace(&mut self.rt.host_mut().can_suspend, false);
+        let result = run_script_block(self.rt, self.owner, e.storage, e.script.into(), line as i64);
+        self.rt.host_mut().can_suspend = old;
+        result.map_err(|e| self.wrap(e))?;
         Ok(())
     }
     fn on_jump(

@@ -332,6 +332,7 @@ pub struct KrkrHost {
     pub clock_poll_reads: u16,
     pub clock_yield_tick: Option<u64>,
     pub(crate) modal_windows: Vec<crate::adapter::modal_window::Modal>,
+    pub(crate) script_block: Option<crate::adapter::script_block::ScriptBlock>,
     pub(crate) modal_serial: u32,
     pub(crate) pending_menu_events: std::collections::VecDeque<crysirror_scene::ui::UiEvent>,
 }
@@ -522,6 +523,7 @@ impl KrkrHost {
             clock_poll_reads: 0,
             clock_yield_tick: None,
             modal_windows: Vec::new(),
+            script_block: None,
             modal_serial: 0,
             pending_menu_events: Default::default(),
         }
@@ -1303,6 +1305,9 @@ impl TjsHost for KrkrHost {
         out.extend(self.parsers.values().filter_map(|parser| parser.parameter_table_root()));
         out.extend(self.directory_picker.as_ref().map(|p| p.params));
         self.extra.roots(out);
+        if let Some(block) = &self.script_block {
+            block.roots(out);
+        }
         self.wave_data.roots(out);
         self.pads.roots(out);
         self.fftgraph.roots(out);

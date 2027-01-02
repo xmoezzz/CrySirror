@@ -1131,6 +1131,49 @@ fn original_dictionary_save_struct_uses_atomic_save_capability_and_original_utf1
 }
 
 #[test]
+fn script_blocks_suspend_for_a_resource_and_throw_into_the_parser_call() {
+    let (tmp, mut runtime) = fixture(r#"
+        var win = new Window(); win.visible = true; var layer = new Layer(win, null);
+        class Parser extends KAGParser {
+            var order = '';
+            function Parser() { super.KAGParser(); }
+            function onScript(script, storage, line) { order += '<' + line; Scripts.exec(script, storage, line); order += '>'; }
+        }
+        var parser = new Parser(); parser.ignoreCR = true;
+        parser.loadScenario('blocks.ks');
+        var caught = '', tags = '';
+        for (;;) {
+            try {
+                var tag = parser.getNextTag();
+                if (tag === void) break;
+                tags += tag.tagname + ' ';
+            } catch (e) { caught += e.message; }
+        }
+        Debug.message("blocks", parser.order, tags, caught, global.pixel, global.again);
+    "#, &[("blocks.ks", r#"[one]
+[iscript]
+        layer.loadImages("blue"); global.pixel = layer.getMainPixel(1, 1);
+[endscript]
+[two]
+[iscript]
+        throw new Exception("from the block");
+[endscript]
+[three]
+[iscript]
+        layer.loadImages("green"); global.again = layer.getMainPixel(1, 1);
+[endscript]
+"#)]);
+    for (name, color) in [("blue.png", [0u8, 0, 255, 255]), ("green.png", [0, 255, 0, 255])] {
+        image::RgbaImage::from_pixel(4, 4, image::Rgba(color)).save(tmp.path().join("assets/game").join(name)).unwrap();
+    }
+    wait_for_startup_log(
+        &mut runtime,
+        InputFrame::default(),
+        "blocks, <2><6<10>, one two three , from the block, 255, 65280",
+    );
+}
+
+#[test]
 fn parser_callback_can_commit_and_read_native_settings() {
     let (_dir, mut runtime) = fixture(r#"
         var parser = new KAGParser();
@@ -1147,9 +1190,7 @@ fn parser_callback_can_commit_and_read_native_settings() {
 [endscript]
 [done]
 "#)]);
-    runtime.tick(0, InputFrame::default()).unwrap();
-    assert!(runtime.inspect()["sessions"][0]["native"]["log_tail"]
-        .to_string().contains("settings callback committed"));
+    wait_for_startup_log(&mut runtime, InputFrame::default(), "settings callback committed");
 }
 
 #[test]
