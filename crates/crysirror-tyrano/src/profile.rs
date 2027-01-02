@@ -167,21 +167,39 @@ impl Profiles {
     pub fn match_tags(&self, tags: &BTreeSet<String>) -> Option<String> {
         let mut best: Option<(usize, usize, String)> = None;
         for row in &self.rows {
-            let have: BTreeSet<String> = TAGS
-                .lines()
-                .filter(|l| !l.starts_with('#'))
-                .filter_map(|l| {
-                    let c: Vec<&str> = l.split('\t').collect();
-                    (c.len() >= 3 && in_ranges(c[2], row.0)).then(|| c[0].to_string())
-                })
-                .collect();
-            let diff = have.symmetric_difference(tags).count();
+            let diff = tag_difference(row.0, tags);
             if best.as_ref().is_none_or(|b| diff <= b.0) {
                 best = Some((diff, row.0, row.1.clone()));
             }
         }
         best.map(|b| b.2)
     }
+
+    /// Whether the release that `version` names fits `tags` as well as
+    /// `other`. An updated project can keep the `readme.txt` of the engine it
+    /// was started with.
+    pub fn fits_as_well(&self, version: &str, other: &str, tags: &BTreeSet<String>) -> bool {
+        // An empty/unrecognized tag set favors the smallest release (2.60)
+        // even though we have no information about the shipped engine.
+        if !TAGS.lines().filter(|line| !line.starts_with('#')).filter_map(|line| line.split_once('\t')).any(|(name, _)| tags.contains(name)) {
+            return self.select(version).is_ok();
+        }
+        let difference = |v: &str| self.select(v).ok().map(|p| tag_difference(p.index, tags));
+        difference(version).is_some_and(|d| difference(other).is_none_or(|o| d <= o))
+    }
+}
+
+/// How many tags are only in the release `row` or only in `tags`.
+fn tag_difference(row: usize, tags: &BTreeSet<String>) -> usize {
+    let have: BTreeSet<String> = TAGS
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split('\t').collect();
+            (c.len() >= 3 && in_ranges(c[2], row)).then(|| c[0].to_string())
+        })
+        .collect();
+    have.symmetric_difference(tags).count()
 }
 
 #[cfg(test)]
@@ -209,6 +227,28 @@ mod tests {
 #[cfg(test)]
 mod corpus_tests {
     use super::*;
+
+    #[test]
+    fn an_old_readme_does_not_outweigh_the_shipped_tags() {
+        let p = Profiles::builtin();
+        let tags: BTreeSet<String> = p.select("4.61").unwrap().tags.into_keys().collect();
+        assert_eq!(p.match_tags(&tags).as_deref(), Some("4.61"));
+        assert!(!p.fits_as_well("4.50", "4.61", &tags));
+        assert!(p.fits_as_well("4.70", "4.61", &tags));
+        // 4.51 and 4.52 have the same tags: here the readme decides.
+        let tags: BTreeSet<String> = p.select("4.51").unwrap().tags.into_keys().collect();
+        assert_eq!(p.match_tags(&tags).as_deref(), Some("4.52"));
+        assert!(p.fits_as_well("4.51", "4.52", &tags));
+    }
+
+    #[test]
+    fn keep_the_readme_without_recognizable_engine_tags() {
+        let p = Profiles::builtin();
+        for tags in [BTreeSet::new(), BTreeSet::from(["custom_plugin_only".to_string()])] {
+            let matched = p.match_tags(&tags).unwrap();
+            assert!(p.fits_as_well("5.00", &matched, &tags));
+        }
+    }
 
     /// Local corpus only (not distributed): the release of a shipped engine.
     #[test]

@@ -92,8 +92,9 @@ Release-dependent behaviour follows the profile's date:
 Launch detection (`crysirror-launch` `detect/tyrano.rs`):
 `data/scenario/first.ks` with `tyrano/plugins/kag/` at the game directory
 or in `resources/app`, `www`, `package.nw`, `app`, `public`. The release
-comes from the engine's `readme.txt` ("TyranoScript … VerX.YZ"), else from
-the profile whose tag set matches the shipped `kag.tag*.js`. The frame
+comes from the closest match to the shipped `kag.tag*.js` tags. The engine's
+`readme.txt` breaks ties and supplies the version when no engine tags
+are recognized. The frame
 comes from `Config.tjs` and the first scenario from index.html.
 
 Test aids, not engine behaviour: `CRYSIRROR_TYRANO_AUTOPLAY=<ms>` clicks

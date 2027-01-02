@@ -2,9 +2,9 @@
 //! TyranoScript projects: `data/scenario/first.ks` with the engine in
 //! `tyrano/plugins/kag/`, at the game directory or in the packaged
 //! application folder (`resources/app`, `www`, `package.nw`). The release
-//! is the one the engine's own `readme.txt` announces ("TyranoScript …
-//! Ver4.50"), else the profile whose tag set matches the shipped
-//! `kag.tag*.js` (releases sharing a tag set resolve to the newest); the
+//! is the profile whose tag set matches the shipped `kag.tag*.js`; the
+//! engine's own `readme.txt` ("TyranoScript … Ver4.50") chooses between
+//! equal matches and is used when no engine tags are recognizable; the
 //! frame is `Config.tjs` `scWidth`/`scHeight`; the first scenario is
 //! index.html's `#first_scenario_file` value, else first.ks.
 use super::*;
@@ -186,6 +186,7 @@ fn plan(
         .flatten()
         .as_deref()
         .and_then(engine_readme_version)
+        .filter(|v| profiles.fits_as_well(v, &matched, &tags))
         .unwrap_or(matched);
     let cfg = text("data/system/Config.tjs")?
         .map(|v| crysirror_tyrano::parse_config(&v))
@@ -253,6 +254,8 @@ fn nw_packages_keep_the_project_prefix() -> Result<()> {
         zip.start_file(path, options)?;
         zip.write_all(b" ")?;
     }
+    zip.start_file("Game/readme.txt", options)?;
+    zip.write_all(b"TyranoScript Ver5.00")?;
     let payload = zip.finish()?.into_inner();
     for file in ["app.nw", "PACKAGE.NW", "game.exe"] {
         let dir = tempfile::tempdir()?;
@@ -265,6 +268,7 @@ fn nw_packages_keep_the_project_prefix() -> Result<()> {
         let plan = detect(&SourcePath::local(dir.path()), &[file.into()], "test")?
             .context("missing Tyrano plan")?;
         assert_eq!(plan.project["clients"][0]["config"]["root"], "Game");
+        assert_eq!(plan.project["clients"][0]["config"]["version"], "5.00");
         assert!(plan.profiles.is_empty());
         assert_eq!(plan.mounts[0].source, file);
         assert_eq!(plan.mounts[0].options["format"], "tyrano/package");
