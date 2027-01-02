@@ -326,21 +326,25 @@ pub fn blend(src: &Plane, rect: Rect, dst: &mut Plane, at: [i32; 2], transparenc
     if dst.format != PlaneFormat::Bgr24 {
         return;
     }
-    let keep = u32::from(transparency) + 1;
-    let take = 256 - u32::from(transparency);
-    let palette = src.palette.clone();
-    let indexed = src.format == PlaneFormat::Index8;
-    for (s, d) in rows(src, rect, dst, at) {
-        for (i, px) in d.chunks_exact_mut(3).enumerate() {
-            let sp = if indexed {
-                palette[s[i] as usize]
-            } else {
-                [s[i * 3], s[i * 3 + 1], s[i * 3 + 2]]
-            };
-            for c in 0..3 {
-                px[c] = ((keep * u32::from(px[c]) + take * u32::from(sp[c])) >> 8) as u8;
+    let keep = u16::from(transparency) + 1;
+    if src.format == PlaneFormat::Index8 {
+        for (s, d) in rows(src, rect, dst, at) {
+            for (px, i) in d.chunks_exact_mut(3).zip(s) {
+                mix(px, &src.palette[*i as usize], keep);
             }
         }
+    } else {
+        for (s, d) in rows(src, rect, dst, at) {
+            mix(d, s, keep);
+        }
+    }
+}
+/// `(keep * dst + (257 - keep) * src) >> 8` for `keep` up to 256. The sum is
+/// at most 257 * 255, so 16 bits are enough and a vector holds more values.
+#[inline]
+fn mix(dst: &mut [u8], src: &[u8], keep: u16) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d = ((keep * u16::from(*d) + (257 - keep) * u16::from(*s)) >> 8) as u8;
     }
 }
 /// Per-pixel transparency mask blend. `mask` has the source's dimensions;
@@ -359,32 +363,39 @@ pub fn masked_blend(
         return;
     }
     if transparency < 255 && dst.format == PlaneFormat::Bgr24 {
-        let palette = src.palette.clone();
-        let indexed = src.format == PlaneFormat::Index8;
-        let extra = if transparency == 0 { 1 } else { u32::from(transparency) + 1 };
-        for row in 0..h {
-            let mrow = &mask.pixels[(sy + row) as usize * mask.stride()..];
-            let srow = &src.pixels[(sy + row) as usize * src.stride()..];
-            let dstride = dst.stride();
-            let dstart = (at[1] + row) as usize * dstride;
-            let drow = &mut dst.pixels[dstart..dstart + dstride];
-            for col in 0..w {
-                let v = u32::from(mrow[(sx + col) as usize]) + extra;
-                if v >= 255 {
-                    continue;
+        let extra = if transparency == 0 { 1 } else { u16::from(transparency) + 1 };
+        // Native draws nothing from 255 on and copies up to 2. In the formula
+        // of `mix` that is the same as 256 and 0, which needs no branch.
+        let keep = |mask: u8| match u16::from(mask) + extra {
+            255.. => 256,
+            0..=2 => 0,
+            v => v,
+        };
+        let mask_rows = mask.pixels.chunks_exact(mask.stride()).skip(sy as usize);
+        for ((s, d), m) in rows(src, rect, dst, at).zip(mask_rows) {
+            let m = &m[sx as usize..(sx + w) as usize];
+            if src.format == PlaneFormat::Index8 {
+                for ((px, i), m) in d.chunks_exact_mut(3).zip(s).zip(m) {
+                    mix(px, &src.palette[*i as usize], keep(*m));
                 }
-                let x = (sx + col) as usize;
-                let sp = if indexed {
-                    palette[srow[x] as usize]
-                } else {
-                    [srow[x * 3], srow[x * 3 + 1], srow[x * 3 + 2]]
-                };
-                let d = &mut drow[(at[0] + col) as usize * 3..(at[0] + col) as usize * 3 + 3];
-                if v <= 2 {
-                    d.copy_from_slice(&sp);
-                } else {
-                    for c in 0..3 {
-                        d[c] = (((v * u32::from(d[c]) + (257 - v) * u32::from(sp[c])) & 0xffff) >> 8) as u8;
+            } else {
+                // Blocks of 16 pixels: most of a mask is 255 or 0 over whole blocks.
+                for ((d, s), m) in d.chunks_mut(48).zip(s.chunks(48)).zip(m.chunks(16)) {
+                    let low = keep(m.iter().fold(255, |a, b| a.min(*b)));
+                    let high = keep(m.iter().fold(0, |a, b| a.max(*b)));
+                    if low == 256 {
+                        continue;
+                    }
+                    if high == 0 {
+                        d.copy_from_slice(s);
+                        continue;
+                    }
+                    let mut keeps = [0u16; 48];
+                    for (k, m) in keeps.chunks_exact_mut(3).zip(m) {
+                        k.fill(keep(*m));
+                    }
+                    for ((d, s), keep) in d.iter_mut().zip(s).zip(keeps) {
+                        *d = ((keep * u16::from(*d) + (257 - keep) * u16::from(*s)) >> 8) as u8;
                     }
                 }
             }
@@ -540,6 +551,37 @@ pub fn mosaic(plane: &mut Plane, rect: Rect, size: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blends_match_the_native_formula_for_all_values() {
+        let gray = |v: u32| [v as u8; 3];
+        // One column for each mask value, one row for each destination value.
+        let mask = Plane::from_pixels(256, 256, PlaneFormat::Index8, (0..65536).map(|i| i as u8).collect(), vec![[0; 3]; 256]).unwrap();
+        let back: Vec<u8> = (0..65536u32).flat_map(|i| gray(i / 256)).collect();
+        for source in [0u32, 1, 100, 254, 255] {
+            let colour = Plane::from_pixels(256, 256, PlaneFormat::Bgr24, [source as u8; 3 * 65536].to_vec(), vec![]).unwrap();
+            let indexed = Plane::from_pixels(256, 256, PlaneFormat::Index8, vec![7; 65536], vec![gray(source); 256]).unwrap();
+            for src in [&colour, &indexed] {
+                for transparency in [0u32, 1, 2, 127, 253, 254] {
+                    let screen = || Plane::from_pixels(256, 256, PlaneFormat::Bgr24, back.clone(), vec![]).unwrap();
+                    let (mut plain, mut masked) = (screen(), screen());
+                    blend(src, [0, 0, 256, 256], &mut plain, [0, 0], transparency as u8);
+                    masked_blend(src, &mask, [0, 0, 256, 256], &mut masked, None, [0, 0], transparency as u8);
+                    for i in 0..65536usize {
+                        let (m, d) = (i as u32 % 256, i as u32 / 256);
+                        let expected = ((transparency + 1) * d + (256 - transparency) * source) >> 8;
+                        assert_eq!(plain.pixels[i * 3..i * 3 + 3], gray(expected), "blend {source} {transparency} {d}");
+                        let expected = match m + if transparency == 0 { 1 } else { transparency + 1 } {
+                            255.. => d,
+                            0..=2 => source,
+                            v => (v * d + (257 - v) * source) >> 8,
+                        };
+                        assert_eq!(masked.pixels[i * 3..i * 3 + 3], gray(expected), "mask {m} {source} {transparency} {d}");
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn blend_and_mask_rounding() {
         let mut dst = Plane::new(2, 1, PlaneFormat::Bgr24).unwrap();
