@@ -16,7 +16,8 @@ const BANNERS: [&[u8]; 2] = [b"\x92\xc5\x96\xbc\x97\xa2\x8f\x8f v2.", b"Rio Shii
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// The checksum that opcode 03C2 gives: the CRC-32 of the code, of the
-/// wrapper's section and of the first icon, exclusive-ored.
+/// wrapper's section and of the first icon, exclusive-ored. Version 2.46 takes
+/// the code and a table of its data.
 pub fn integrity(bytes: &[u8]) -> Result<u32> {
     let original = PeImage::parse(bytes)?;
     let unpacked = original.unpack()?;
@@ -32,6 +33,12 @@ pub fn integrity(bytes: &[u8]) -> Result<u32> {
         mapped[..n].copy_from_slice(slice(image.bytes, s.raw as usize, n)?);
         Ok(Some(crc32(&mapped)))
     };
+    if let Some(table) = checked_table(&image)? {
+        // Here the length is the SizeOfCode of the header, with the padding.
+        let s = image.sections.first().context("the program has no sections")?;
+        let code = slice(image.bytes, s.raw as usize, s.raw_size as usize)?;
+        return Ok(crc32(code) ^ crc32(table));
+    }
     let code = section(b".text")?.context("the program has no code section")?;
     let wrapper = section(b".riox")?.unwrap_or(0);
     let icon = PeData::parse_with_file_limit(image.bytes, MAX_EXE)
@@ -40,6 +47,25 @@ pub fn integrity(bytes: &[u8]) -> Result<u32> {
         .and_then(|icons| icons.into_iter().find(|i| i.name == PeResourceName::Id(1)))
         .map_or(0, |i| crc32(&i.bytes));
     Ok(code ^ wrapper ^ icon)
+}
+
+/// The table whose checksum replaces the one of the icon. The program stores
+/// the result in the same variable: `push 8000h; push table; …; call crc32;
+/// add esp, 8; mov [sum], eax`, and later `xor edx, [sum]`.
+fn checked_table<'a>(image: &PeImage<'a>) -> Result<Option<&'a [u8]>> {
+    const SIZE: usize = 0x8000;
+    let code = image.sections.first().context("the program has no sections")?;
+    let code = slice(image.bytes, code.raw as usize, code.raw_size as usize)?;
+    for at in matches(code, b"\x68\x00\x80\x00\x00\x68") {
+        let Some(after) = code.get(at + 10..at + 32) else { continue };
+        let Some(store) = matches(after, b"\x83\xc4\x08\xa3").next() else { continue };
+        let Some(sum) = after.get(store + 4..store + 8) else { continue };
+        let used = code.windows(6).any(|w| w[0] == 0x33 && w[1] & 0xc7 == 5 && w[2..] == *sum);
+        if used && let Ok(start) = image.offset(word_at(code, at + 6)?) {
+            return slice(image.bytes, start, SIZE).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// Code page of a program.
@@ -762,6 +788,34 @@ mod tests {
         let decoded = PeImage::parse(&packed)?.unpack()?.unwrap();
         let expected = crc32(&decoded[0x400..0x1400]) ^ crc32(&decoded[0x1c00..0x2400]);
         assert_eq!(integrity(&packed)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn integrity_uses_the_table_that_the_program_checks_instead_of_its_icon() -> Result<()> {
+        let mut bytes = fixture(0x400, 0x400000, b"20261202");
+        put(&mut bytes, 0x86, &2u16.to_le_bytes());
+        let data = bytes.len();
+        bytes.extend((0..0x8000u32).map(|i| (i * 7) as u8));
+        for (index, rva, offset, length) in
+            [(0, 0x5000u32, 0x400, 0x40u32), (1, 0x7000, data as u32, 0x8000)]
+        {
+            for (field, value) in [(8, length), (12, rva), (16, length), (20, offset)] {
+                put(&mut bytes, 0x178 + index * 40 + field, &value.to_le_bytes());
+            }
+        }
+        put(&mut bytes, 0x178, b".text\0\0\0");
+        put(&mut bytes, 0x1a0, b".data\0\0\0");
+        bytes[0x400..0x440].fill(0x90);
+        put(&mut bytes, 0x400, b"\x68\x00\x80\x00\x00\x68\x00\x70\x40\x00\xe8\x10\0\0\0");
+        put(&mut bytes, 0x40f, b"\x83\xc4\x08\xa3\x20\xf0\x47\x00");
+        let code = crc32(&bytes[0x400..0x440]);
+        // Nothing uses the stored value: this is not the checksum of the program.
+        assert_eq!(integrity(&bytes)?, code);
+
+        put(&mut bytes, 0x420, b"\x33\x15\x20\xf0\x47\x00");
+        let code = crc32(&bytes[0x400..0x440]);
+        assert_eq!(integrity(&bytes)?, code ^ crc32(&bytes[data..]));
         Ok(())
     }
 
