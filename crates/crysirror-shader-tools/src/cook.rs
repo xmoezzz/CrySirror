@@ -142,6 +142,7 @@ fn compile(out: &Path, hash: &str, module: &naga::Module, module_info: &naga::va
     let mut text = String::new();
     let reflection = glsl::Writer::new(&mut text, &single, &info, &options, &pipeline, Default::default())?.write()?;
     let text = without_early_return(text);
+    let text = exact_remainders(text);
     let mut textures = Vec::new();
     let mut used_slots = BTreeMap::new();
     for (_, mapping) in reflection.texture_mapping {
@@ -228,6 +229,77 @@ fn small_arrays_to_uniforms(module: &mut naga::Module) {
     }
 }
 
+/// uam turns an integer `a % b` into a float division and an `IMAD`, and it
+/// emits no scoreboard for this `IMAD`. The next instruction can then read the
+/// old register, for example as a texel coordinate: whole warps of 4x8 pixels
+/// get a wrong color. The quotient can also be one too small, because uam
+/// multiplies with a rounded reciprocal. Call a function with a subtraction
+/// and a correction instead. uam makes a correct `AND` from an unsigned power of two.
+fn exact_remainders(mut text: String) -> String {
+    const OPERATOR: &str = " % ";
+    let mut from = 0;
+    let mut used = false;
+    while let Some(at) = text[from..].find(OPERATOR).map(|at| from + at) {
+        let right = at + OPERATOR.len();
+        // naga puts every binary expression in parentheses.
+        let (Some(start), Some(length)) = (
+            unbalanced(text[..at].char_indices().rev(), ')', '('),
+            unbalanced(text[right..].char_indices(), '(', ')'),
+        ) else {
+            from = right;
+            continue;
+        };
+        let end = right + length;
+        if text[right..end].strip_suffix('u').and_then(|n| n.parse::<u32>().ok()).is_some_and(u32::is_power_of_two) {
+            from = right;
+            continue;
+        }
+        let call = format!("integer_remainder({}, {})", &text[start + 1..at], &text[right..end]);
+        text.replace_range(start..=end, &call);
+        from = start;
+        used = true;
+    }
+    let Some(first) = text.find("\nvoid ").filter(|_| used) else { return text };
+    let first = text[..first].find("\nstruct ").unwrap_or(first).min(first);
+    let functions: String = [("int", "uint"), ("ivec2", "uvec2"), ("ivec3", "uvec3"), ("ivec4", "uvec4")]
+        .iter()
+        .map(|(signed, unsigned)| {
+            format!(
+                "{signed} integer_remainder({signed} a, {signed} b) {{\n    \
+                     {signed} direction = {signed}(1) - {signed}(2) * {signed}({less});\n    \
+                     {signed} size = abs(b);\n    \
+                     {signed} rest = (a - (a / b) * b) * direction;\n    \
+                     rest += size * {signed}({negative});\n    \
+                     return (rest - size * {signed}({over})) * direction;\n}}\n\
+                 {unsigned} integer_remainder({unsigned} a, {unsigned} b) {{\n    \
+                     {signed} size = {signed}(b);\n    \
+                     {signed} rest = {signed}(a - (a / b) * b);\n    \
+                     rest += size * {signed}({negative});\n    \
+                     return {unsigned}(rest - size * {signed}({over}));\n}}\n",
+                less = if *signed == "int" { "a < 0".into() } else { format!("lessThan(a, {signed}(0))") },
+                negative = if *signed == "int" { "rest < 0".into() } else { format!("lessThan(rest, {signed}(0))") },
+                over = if *signed == "int" { "rest >= size" } else { "greaterThanEqual(rest, size)" },
+            )
+        })
+        .collect();
+    text.insert_str(first + 1, &functions);
+    text
+}
+
+/// Byte offset of the first `close` without its `open`.
+fn unbalanced(chars: impl Iterator<Item = (usize, char)>, open: char, close: char) -> Option<usize> {
+    let mut depth = 0;
+    for (at, c) in chars {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            if depth == 0 { return Some(at) }
+            depth -= 1;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,5 +355,17 @@ mod tests {
         let mut text = String::new();
         glsl::Writer::new(&mut text, &module, &info, &options, &pipeline, Default::default()).unwrap().write().unwrap();
         assert!(text.contains("uniform") && text.contains("[2048]"), "{text}");
+    }
+
+    #[test]
+    fn remainders_become_a_function() {
+        let text = "#version 460\nvoid main() {\n    ivec2 p = (((pixel % size) + size) % size);\n    uint q = (n % 4u);\n    uint r = (f(n) % 3u);\n}\n";
+        let text = super::exact_remainders(text.into());
+        assert!(text.contains("ivec2 p = integer_remainder((integer_remainder(pixel, size) + size), size);"), "{text}");
+        assert!(text.contains("uint q = (n % 4u);") && text.contains("uint r = integer_remainder(f(n), 3u);"), "{text}");
+        assert_eq!(text.matches("\nuvec2 integer_remainder(").count(), 1);
+        assert!(text.find("integer_remainder(ivec2 a").unwrap() < text.find("void main").unwrap());
+        let plain = "void main() {\n    uint q = (n % 8u);\n}\n";
+        assert_eq!(super::exact_remainders(plain.into()), plain);
     }
 }
