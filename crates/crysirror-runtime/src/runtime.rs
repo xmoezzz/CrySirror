@@ -4099,6 +4099,14 @@ impl Runtime {
         let Some(mut t) = self.host.engine.layers.transition_frame() else {
             return Ok(None);
         };
+        if t.code == crysirror_scene::layer::RASTER_SEQUENCE_TRANSITION_CODE && matches!(t.options[0], 2 | 7) {
+            if self.transition_mask != Some(t.serial) {
+                let (w, h, rgba) = crate::raster_order::generate(&t.options, self.project.canvas)?;
+                self.assets.put_surface(ClientId(t.owner), TRANSITION_MASK_SLOT, w, h, rgba)?;
+                self.transition_mask = Some(t.serial);
+            }
+            t.mask = Some(format!("{}{TRANSITION_MASK_SLOT}", crate::assets::SURFACE_PREFIX));
+        }
         if t.generated_mask {
             if self.transition_mask != Some(t.serial) {
                 let [w, h] = self.project.canvas;

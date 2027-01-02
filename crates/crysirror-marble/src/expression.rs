@@ -42,6 +42,16 @@ fn address(expr: &str) -> Result<(u8, usize, &str)> {
 }
 
 impl Variables {
+    pub(crate) fn events(&self) -> BTreeSet<usize> {
+        self.bits
+            .iter()
+            .filter_map(|&(b, i)| (b == b'E').then_some(i))
+            .collect()
+    }
+    pub(crate) fn merge_events(&mut self, events: &BTreeSet<usize>) {
+        self.bits.extend(events.iter().map(|i| (b'E', *i)));
+    }
+
     pub(crate) fn event(&self, index: u16) -> bool {
         self.bits.contains(&(b'E', usize::from(index)))
     }

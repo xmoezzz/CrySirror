@@ -47,8 +47,9 @@ pub(super) struct Dialogue {
     pub reveal: bool,
     // Some(true) is a pending glyph, Some(false) an explicit inline wait.
     pub timer: Option<bool>,
-    ctrl: bool,
-    auto: u8,
+    pub(super) ctrl: bool,
+    pub auto: u8,
+    pub fast: bool,
     pub auto_until: Option<u64>,
 }
 
@@ -78,7 +79,7 @@ impl Dialogue {
         self.large = large;
     }
     pub fn skipping(&self) -> bool {
-        self.ctrl
+        self.ctrl || self.fast
     }
     pub fn input(&mut self, profile: crate::Profile, down: u64, edges: u64) {
         self.ctrl = (down | edges) & buttons::CTRL != 0;
@@ -130,6 +131,7 @@ impl Player {
     pub(super) fn text_click(&mut self, now: u64) -> VmYield {
         let state = &mut self.state;
         state.click = true;
+        self.ui.checkpoint = true;
         state.dialogue.reveal = false;
         state
             .dialogue
@@ -270,14 +272,15 @@ impl Player {
             // 43d37d / 4400ba. Only Marble65 forces paced glyphs in
             // automatic mode when the ordinary Delay preference is off.
             if glyph
-                && state.dialogue.delay != 0
+                && self.ui.prefs.pace.unwrap_or(state.dialogue.delay) != 0
                 && !state.dialogue.reveal
                 && !state.dialogue.skipping()
-                && (self.text_settings.delay == 0
+                && (self.ui.prefs.pace.is_some()
+                    || self.text_settings.delay == 0
                     || (self.config.profile == crate::Profile::Marble65
                         && state.dialogue.auto != 0))
             {
-                let ticks = state.dialogue.delay;
+                let ticks = self.ui.prefs.pace.unwrap_or(state.dialogue.delay);
                 return Ok(Some(self.suspend_text(input, ticks, h.now_ms(), true)));
             }
         }

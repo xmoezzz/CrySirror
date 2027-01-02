@@ -21,6 +21,8 @@ pub mod queued;
 pub mod ordered_state;
 mod snapshot_opacity;
 mod viewport_clip;
+mod raster;
+pub use raster::RasterPattern;
 use crate::projection;
 use anyhow::{Context, Result, bail, ensure};
 pub use crossfade::{CompositeFrame, RuleWipe, SubtreeCrossfade};
@@ -1678,6 +1680,8 @@ pub struct TransitionSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransitionEffect {
+    /// Retained-scene raster operation with equally spaced discrete steps.
+    RasterSequence { steps: u16, pattern: RasterPattern },
     /// Parallel slats, optionally staggered by position, or interleaved
     /// one-pixel combs. Directions are down, up, right, left.
     BandReveal {
@@ -1913,9 +1917,10 @@ impl Easing {
 /// Transition codes implemented by shared GPU pipelines. Engine-owned effects
 /// use their own range; Siglus page curls (300/301) remain unsupported.
 pub fn transition_code_supported(code: i32) -> bool {
-    matches!(code, 0..=2 | 5..=199 | 200 | 210..=215 | 220 | 221 | 230 | 231 | 240..=243 | 900 | 901 | 910..=916 | ORDERED_DITHER_TRANSITION_CODE | BYTE_RULE_TRANSITION_CODE | PIXEL_STRETCH_TRANSITION_CODE)
+    matches!(code, 0..=2 | 5..=199 | 200 | 210..=215 | 220 | 221 | 230 | 231 | 240..=243 | 900 | 901 | 910..=916 | ORDERED_DITHER_TRANSITION_CODE | BYTE_RULE_TRANSITION_CODE | PIXEL_STRETCH_TRANSITION_CODE | RASTER_SEQUENCE_TRANSITION_CODE)
 }
 pub const PIXEL_STRETCH_TRANSITION_CODE: i32 = 1002;
+pub const RASTER_SEQUENCE_TRANSITION_CODE: i32 = 1003;
 pub const BYTE_RULE_TRANSITION_CODE: i32 = 1001;
 pub const ORDERED_DITHER_TRANSITION_CODE: i32 = 1000;
 /// Types whose mask comes from `wipe_mask::generate` when none is given.
@@ -1927,6 +1932,14 @@ impl TransitionSpec {
     pub fn resolve(&self) -> (i32, [i32; 16], Option<String>) {
         let mut o = [0; 16];
         match &self.effect {
+            TransitionEffect::RasterSequence { pattern, .. } => {
+                o[..4].copy_from_slice(&pattern.parameters());
+                let mask = match pattern {
+                    RasterPattern::Rule { asset, .. } => Some(asset.clone()),
+                    _ => None,
+                };
+                (RASTER_SEQUENCE_TRANSITION_CODE, o, mask)
+            }
             TransitionEffect::BandReveal { direction, width, stagger, sequential, comb } => {
                 o[..5].copy_from_slice(&[i32::from(*direction), i32::from(*width), i32::from(*stagger), i32::from(*comb), i32::from(*sequential)]);
                 (914, o, None)
@@ -2031,6 +2044,10 @@ impl TransitionSpec {
             "invalid transition duration"
         );
         match &self.effect {
+            TransitionEffect::RasterSequence { steps, pattern } => {
+                ensure!((1..=16384).contains(steps) && self.easing == Easing::Linear, "invalid raster clock");
+                pattern.validate()?;
+            }
             TransitionEffect::BandReveal { direction, width, .. } => {
                 ensure!(*direction < 4 && *width > 0, "invalid reveal band");
             }
@@ -2080,7 +2097,7 @@ impl TransitionSpec {
                 mask,
             } => {
                 ensure!(
-                    transition_code_supported(*code) && !matches!(*code, 914..=916 | ORDERED_DITHER_TRANSITION_CODE | BYTE_RULE_TRANSITION_CODE | PIXEL_STRETCH_TRANSITION_CODE),
+                    transition_code_supported(*code) && !matches!(*code, 914..=916 | ORDERED_DITHER_TRANSITION_CODE | BYTE_RULE_TRANSITION_CODE | PIXEL_STRETCH_TRANSITION_CODE | RASTER_SEQUENCE_TRANSITION_CODE),
                     "Siglus wipe type {code} is not supported by the compositor"
                 );
                 ensure!(
@@ -3445,6 +3462,9 @@ impl LayerSystem {
     pub fn transition_frame(&self) -> Option<TransitionFrame> {
         let t = self.transition.as_ref()?;
         let (code, mut options, mask) = t.spec.resolve();
+        if let TransitionEffect::RasterSequence { steps, .. } = &t.spec.effect {
+            options[4] = (t.elapsed_ms * u64::from(*steps) / t.spec.duration_ms) as i32;
+        }
         if let TransitionEffect::ByteRule { numerator, denominator, step_ms, .. } | TransitionEffect::PixelStretch { numerator, denominator, step_ms, .. } = &t.spec.effect {
             let steps = t.elapsed_ms / u64::from(*step_ms);
             options[0] = (steps * u64::from(*numerator) / u64::from(*denominator)).min(16384) as i32;

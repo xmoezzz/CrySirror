@@ -29,6 +29,7 @@ impl ClientStorage for Assets {
             "ENDROLL.S"=>b"10\nhero,0\n*\ncredits\n*".to_vec(),
             "ROLL.S"=>b"@RESET\n@WIN 10,20,610,200\nCredits\n@PUT 0\n@WAIT 5\n@ERA 0".to_vec(),
             "VIEW.S"=>b":VIEW_1\n{\nSET:1\n}\n{\n1:hero,other\n}".to_vec(),
+            "Dialog.S"=>b"@mark 41\n!E042=1\nOne\x81\xa5\nTwo\x81\xa5\nThree\x81\xa5\n@end".to_vec(),
             "Slots.S"=>b"@calc V002=7\n@save\n+\n@calc V002=9\n@load\n@exitgame".to_vec(),
             "Sub.S"=>b"@load\n:entry\n@calc V002=V002+1\n@sleep 91\n@end".to_vec(),
             "bgm/M01"|"voice/altX"|"voice/plain"=>b"OggS".to_vec(),
@@ -42,6 +43,7 @@ impl ClientStorage for Assets {
             "Main.S".into(),
             "Sub.S".into(),
             "Slots.S".into(),
+            "Dialog.S".into(),
             "MAP.S".into(),
             "SYS_FLASHBAK.S".into(),
             "ROLL.S".into(),
@@ -49,8 +51,14 @@ impl ClientStorage for Assets {
             "VIEW.S".into(),
         ])
     }
-    fn remove(&self, _: &VfsPath) -> CoreResult<()> {
-        Err(Error::ReadOnly)
+    fn remove(&self, path: &VfsPath) -> CoreResult<()> {
+        assert_eq!(path.mount(), Mount::Save);
+        self.0
+            .lock()
+            .unwrap()
+            .remove(path.relative())
+            .ok_or(Error::NotFound)?;
+        Ok(())
     }
     fn exists(&self, path: &VfsPath) -> bool {
         (path.mount() == Mount::Asset
@@ -91,6 +99,7 @@ struct Host {
     input_open: bool,
     media: Option<MediaInfo>,
     voice: Option<String>,
+    voice_gain: f32,
     music: Option<String>,
     time: u64,
     frame: serde_json::Value,
@@ -115,6 +124,23 @@ impl FileSystem for Host {
     }
 }
 impl HostServices for Host {
+    fn publish_image_resource(
+        &mut self,
+        id: ClientId,
+        n: u32,
+        image: Arc<dyn crysirror_core::image_processing::ImageResource>,
+    ) -> CoreResult<crysirror_core::service::UploadedImage> {
+        assert_eq!(image.client(), id);
+        Ok(crysirror_core::service::UploadedImage {
+            path: VfsPath::new(Mount::Asset, &format!("objects/{n}"))?,
+            size: image.size(),
+            opaque: image.opaque(),
+        })
+    }
+    fn release_image_resource(&mut self, _: ClientId, name: &str) -> CoreResult<()> {
+        assert!(name.starts_with("objects/"));
+        Ok(())
+    }
     fn image_metadata(
         &mut self,
         _: ClientId,
@@ -124,7 +150,10 @@ impl HostServices for Host {
     fn begin_audio(&mut self, id: ClientId, request: AudioRequest) -> CoreResult<u64> {
         assert_eq!(id, ClientId(3));
         let AudioRequest::PlayAsset {
-            source, channel, ..
+            source,
+            channel,
+            parameters,
+            ..
         } = request
         else {
             return Err(Error::Unsupported("expected voice request"));
@@ -132,7 +161,10 @@ impl HostServices for Host {
         let asset = Some(source.path.relative().to_owned());
         match channel {
             0 => self.music = asset,
-            1 => self.voice = asset,
+            1 => {
+                self.voice = asset;
+                self.voice_gain = parameters.gain;
+            }
             _ => return Err(Error::Unsupported("unexpected test channel")),
         };
         Ok(7 + u64::from(channel))
@@ -593,13 +625,22 @@ fn native_call_restore_render_and_wait() {
     assert!(resumed.state.already_read);
     assert_eq!(resumed.state.title, "returning");
     assert!(resumed.state.calls.is_empty());
-    assert_eq!(h.layer(10)["rect"], json!([25, 30, 32, 64]));
+    assert_eq!(h.layer(10)["rect"], json!([25, 30, 32, 32]));
     assert_eq!(h.layer(201)["paint"]["text"], "Hello");
     let input = InputFrame {
         buttons_pressed: buttons::ENTER,
         ..Default::default()
     };
-    assert_eq!(resumed.step(&mut h, input, 20).unwrap(), VmYield::Halted);
+    let status = resumed.step(&mut h, input, 20).unwrap();
+    assert!(resumed.state.halted);
+    // The return consumed Enter. A pending progress write may defer Halted.
+    if status == VmYield::BudgetExhausted {
+        assert!(resumed.records.writer.is_some());
+        assert_eq!(run(&mut resumed, &mut h), VmYield::Halted);
+    } else {
+        assert_eq!(status, VmYield::Halted);
+    }
+    assert!(resumed.records.writer.is_none());
 }
 #[test]
 fn unsupported_forms_and_bank_reset() {
@@ -672,7 +713,8 @@ fn overlay_and_sparse_gallery_only_retire_committed_layers() {
     );
     assert!(vm.live_layers.is_empty());
     assert_eq!(run(&mut vm, &mut h), VmYield::WaitForInput);
-    assert_eq!(vm.live_layers.len(), 22);
+    // Ten rows, cancel, panel, heading, page number and four buttons.
+    assert_eq!(vm.live_layers.len(), 2 * 11 + 3 + 4 * 2);
     assert_eq!(button(&mut vm, &mut h, buttons::ESCAPE), VmYield::Halted);
     assert!(vm.live_layers.is_empty());
 }
@@ -941,10 +983,10 @@ fn graphics_effect_and_named_sprite_patch() {
     let mut vm = player();
     let mut host = Host::default();
     vm.script = Some(Script::parse(b"!S016=5\n*gra S000,17\n@spr #actor,1\n+").unwrap());
-    assert_eq!(run(&mut vm, &mut host), VmYield::WaitUntil(150));
+    assert_eq!(run(&mut vm, &mut host), VmYield::WaitUntil(1000));
     assert_eq!(host.layer(1)["paint"]["color"], json!([0, 0, 0, 255]));
-    host.time = 150;
-    assert_eq!(run(&mut vm, &mut host), VmYield::WaitUntil(300));
+    host.time = 1000;
+    assert_eq!(run(&mut vm, &mut host), VmYield::WaitUntil(1240));
     assert_eq!(host.layer(2)["paint"]["asset"], "gra/wide");
     assert_eq!(host.layer(6)["paint"]["asset"], "gra/hero");
     assert_eq!(host.layer(6)["rect"], json!([134, 20, 32, 64]));
@@ -998,13 +1040,13 @@ fn graphic_transition_operands_apply_after_asset_preparation() {
         Script::parse(b"!S016=2\n@bg S000 1\n@ovr hero,7,2,3\n@ovr OFF,4\n@scroll wide,3,10,2\n+")
             .unwrap(),
     );
-    for now in [0, 60, 120, 180] {
+    for (now, duration) in [(0, 240), (240, 900), (1140, 1800), (2940, 320)] {
         h.time = now;
-        assert_eq!(run(&mut vm, &mut h), VmYield::WaitUntil(now + 60));
-        if now == 60 {
+        assert_eq!(run(&mut vm, &mut h), VmYield::WaitUntil(now + duration));
+        if now == 240 {
             assert_eq!(h.layer(190)["rect"], json!([2, 3, 32, 64]));
         }
-        if now == 120 {
+        if now == 1140 {
             assert!(h.scene.get(ClientId(3), 190).is_none());
         }
     }
@@ -1012,7 +1054,7 @@ fn graphic_transition_operands_apply_after_asset_preparation() {
 }
 
 struct PaletteAssets;
-struct PaletteJob(bool);
+struct PaletteJob(bool, u32);
 impl crysirror_core::image_processing::ImageProcess for PaletteJob {
     fn poll(&mut self) -> CoreResult<crysirror_core::image_processing::ImageProcessState> {
         use crysirror_core::image_processing::{ImageProcessState, RgbaImage};
@@ -1020,11 +1062,11 @@ impl crysirror_core::image_processing::ImageProcess for PaletteJob {
             self.0 = true;
             return Ok(ImageProcessState::Pending);
         }
-        let mut rgba = vec![0; 32 * 64 * 4];
+        let mut rgba = vec![0; 32 * self.1 as usize * 4];
         rgba[4..8].copy_from_slice(&[0xab, 0xfa, 0x13, 255]);
         Ok(ImageProcessState::Ready(Arc::new(RgbaImage::new(
             ClientId(3),
-            [32, 64],
+            [32, self.1],
             rgba.into(),
         )?)))
     }
@@ -1038,11 +1080,21 @@ impl crysirror_core::service::ImageMetadata for PaletteAssets {
         input: crysirror_core::image_processing::ImageInput,
         effects: Arc<[u8]>,
     ) -> CoreResult<crysirror_core::image_processing::ImageJob> {
+        if matches!(
+            input,
+            crysirror_core::image_processing::ImageInput::Raster { .. }
+        ) {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&effects).unwrap()[0]["kind"],
+                "copy_channel"
+            );
+            return Ok(Box::new(PaletteJob(false, 32)));
+        }
         assert!(
             matches!(input,crysirror_core::image_processing::ImageInput::Asset{path,..} if path=="gra/hero")
         );
         assert_eq!(&effects[..], b"[]");
-        Ok(Box::new(PaletteJob(false)))
+        Ok(Box::new(PaletteJob(false, 64)))
     }
 }
 #[test]
@@ -1104,7 +1156,7 @@ fn named_protagonist_reentry_compares_against_config_defaults() {
     };
     assert_eq!(run(&mut vm, &mut h), VmYield::WaitForInput);
     h.committed = "C".into();
-    click(&mut vm, &mut h, 190, 280);
+    click(&mut vm, &mut h, 432, 280);
     click(&mut vm, &mut h, 502, 370);
     assert_eq!(vm.state.strings[1], "BC");
     assert_eq!(run(&mut vm, &mut h), VmYield::WaitForInput);
@@ -1411,5 +1463,279 @@ fn authored_gallery_rejects_bad_types_geometry_and_script_targets() {
     ] {
         let data = Script::parse(text.replace(from, to).as_bytes()).unwrap();
         assert!(viewer::Viewer::parse(&data, "VIEW_1").is_err(), "{to}");
+    }
+}
+
+fn at_dialogue(h: &mut Host) -> Player {
+    let mut vm = player();
+    vm.state.cursor.path = "Dialog.S".into();
+    assert_eq!(run(&mut vm, h), VmYield::WaitForInput);
+    assert_eq!(vm.state.text, "One");
+    vm
+}
+fn click_at(vm: &mut Player, h: &mut Host, x: i32, y: i32) {
+    vm.step(
+        h,
+        InputFrame {
+            pointer_x: x,
+            pointer_y: y,
+            buttons_pressed: buttons::MOUSE_LEFT,
+            ..Default::default()
+        },
+        100,
+    )
+    .unwrap();
+}
+#[test]
+fn dialogue_ui_consumes_input_and_history_branches() {
+    let mut h = Host::default();
+    let mut vm = at_dialogue(&mut h);
+    button(&mut vm, &mut h, buttons::MOUSE_RIGHT);
+    assert!(matches!(vm.ui.panel, Some(interface::Panel::Menu(0))));
+    click_at(&mut vm, &mut h, 300, 186);
+    assert!(vm.ui.hidden);
+    assert!(h.scene.get(vm.id, 201).is_none());
+    click_at(&mut vm, &mut h, 300, 186);
+    assert_eq!(vm.state.text, "One");
+    button(&mut vm, &mut h, buttons::KEY_Z);
+    assert_eq!(vm.state.text, "Two");
+    button(&mut vm, &mut h, buttons::WHEEL_UP);
+    assert!(matches!(vm.ui.panel, Some(interface::Panel::History(1))));
+    button(&mut vm, &mut h, buttons::UP);
+    click_at(&mut vm, &mut h, 452, 510);
+    assert_eq!(vm.state.text, "One");
+    button(&mut vm, &mut h, buttons::RIGHT);
+    assert_eq!(vm.state.text, "Two");
+    button(&mut vm, &mut h, buttons::LEFT);
+    button(&mut vm, &mut h, buttons::ENTER);
+    assert_eq!(run(&mut vm, &mut h), VmYield::WaitForInput);
+    assert_eq!(vm.state.text, "Two");
+    assert_eq!(vm.ui.history.len(), 2);
+}
+#[test]
+fn save_dialog_edits_and_confirms_without_advancing() {
+    let mut h = Host::default();
+    let mut vm = at_dialogue(&mut h);
+    button(&mut vm, &mut h, buttons::KEY_S);
+    run(&mut vm, &mut h);
+    click_at(&mut vm, &mut h, 240, 130);
+    assert_eq!(vm.state.selected, 1);
+    assert!(vm.state.menu.is_some());
+    click_at(&mut vm, &mut h, 530, 540);
+    run(&mut vm, &mut h);
+    let path = menu::slot(1).unwrap();
+    assert!(h.files.exists(&path));
+    assert_eq!(vm.state.text, "One");
+    button(&mut vm, &mut h, buttons::KEY_S);
+    run(&mut vm, &mut h);
+    button(&mut vm, &mut h, buttons::DOWN);
+    button(&mut vm, &mut h, buttons::ENTER);
+    assert!(vm.records.overwrite);
+    button(&mut vm, &mut h, buttons::ESCAPE);
+    assert!(!vm.records.overwrite);
+    button(&mut vm, &mut h, buttons::TAB);
+    assert!(h.input_open);
+    h.committed = "セーブ".into();
+    button(&mut vm, &mut h, buttons::ENTER);
+    run(&mut vm, &mut h);
+    assert!(!h.input_open);
+    assert_eq!(vm.records.info[1].as_ref().unwrap().comment, "セーブ");
+    button(&mut vm, &mut h, buttons::DELETE);
+    button(&mut vm, &mut h, buttons::ESCAPE);
+    assert!(h.files.exists(&path));
+    button(&mut vm, &mut h, buttons::DELETE);
+    button(&mut vm, &mut h, buttons::ENTER);
+    run(&mut vm, &mut h);
+    assert!(!h.files.exists(&path));
+    button(&mut vm, &mut h, buttons::ESCAPE);
+    assert_eq!(run(&mut vm, &mut h), VmYield::WaitForInput);
+    assert_eq!(vm.state.text, "One");
+}
+#[test]
+fn quick_load_preserves_global_progress_and_preferences() {
+    let mut h = Host::default();
+    let mut vm = at_dialogue(&mut h);
+    assert!(!vm.state.already_read);
+    button(&mut vm, &mut h, buttons::KEY_Q);
+    run(&mut vm, &mut h);
+    assert!(h.files.exists(&menu::slot(records::QUICK).unwrap()));
+    button(&mut vm, &mut h, buttons::ENTER);
+    assert_eq!(vm.state.text, "Two");
+    vm.state.marks.insert(49);
+    vm.ui.prefs.font = 24;
+    vm.records.changed = true;
+    button(&mut vm, &mut h, buttons::MOUSE_RIGHT);
+    click_at(&mut vm, &mut h, 300, 272);
+    run(&mut vm, &mut h);
+    assert_eq!(vm.state.text, "One");
+    assert!(vm.state.marks.contains(&49));
+    assert_eq!(vm.ui.history.len(), 1);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while vm.records.writer.is_some() || vm.records.changed {
+        assert!(std::time::Instant::now() < end);
+        vm.sync_progress(&mut h).unwrap();
+        std::thread::yield_now();
+    }
+    let next = at_dialogue(&mut h);
+    assert_eq!(next.text_settings.normal, 24);
+    assert!(next.state.already_read);
+    assert!(next.state.marks.contains(&49));
+    assert!(next.state.vars.event(42));
+}
+#[test]
+fn graphic_codes_and_skip_policy_are_profile_specific() {
+    assert_eq!(transition(Profile::Marble65, "-1").unwrap(), Some(1));
+    assert_eq!(transition(Profile::Marble65, "4").unwrap(), None);
+    assert_eq!(transition(Profile::Marble65, "23").unwrap(), None);
+    assert_eq!(transition(Profile::Marble64, "4").unwrap(), Some(4));
+    assert_eq!(transition(Profile::Marble64, "25").unwrap(), None);
+    for (profile, code, dir) in [(Profile::Marble64, 7, 0), (Profile::Marble65, 10, 2)] {
+        let mut h = Host::default();
+        let mut vm = player();
+        vm.config.profile = profile;
+        vm.state.background = Some([0; 4]);
+        vm.transition = Some(code);
+        vm.dirty = true;
+        vm.present(&mut h).unwrap();
+        let fx = &h.frame["layers"].as_array().unwrap().last().unwrap()["transition"]["effect"];
+        assert_eq!(fx["pattern"]["kind"], "comb");
+        assert_eq!(fx["pattern"]["columns"], dir == 2);
+        vm.state.dialogue.fast = true;
+        vm.transition = Some(code);
+        vm.dirty = true;
+        vm.present(&mut h).unwrap();
+        assert!(
+            h.frame["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["op"] != "transition")
+        );
+    }
+}
+#[test]
+fn last_page_keeps_quick_separate_from_the_last_manual_slot() {
+    let mut h = Host::default();
+    let mut vm = at_dialogue(&mut h);
+    button(&mut vm, &mut h, buttons::KEY_Q);
+    run(&mut vm, &mut h);
+    let quick = menu::slot(98).unwrap();
+    assert!(h.files.exists(&quick));
+    button(&mut vm, &mut h, buttons::ENTER);
+    assert_eq!(vm.state.text, "Two");
+    button(&mut vm, &mut h, buttons::KEY_S);
+    run(&mut vm, &mut h);
+    button(&mut vm, &mut h, buttons::PAGE_UP);
+    run(&mut vm, &mut h);
+    assert_eq!(h.layer(315)["paint"]["text"], "Save 98   (empty)");
+    assert_eq!(h.layer(317)["paint"]["text"], "Cancel");
+    click_at(&mut vm, &mut h, 100, 345);
+    button(&mut vm, &mut h, buttons::ENTER);
+    run(&mut vm, &mut h);
+    assert!(h.files.exists(&menu::slot(97).unwrap()));
+    button(&mut vm, &mut h, buttons::KEY_L);
+    run(&mut vm, &mut h);
+    click_at(&mut vm, &mut h, 528, 498);
+    run(&mut vm, &mut h);
+    assert_eq!(h.layer(317)["paint"]["text"], "Quick");
+    click_at(&mut vm, &mut h, 100, 386);
+    button(&mut vm, &mut h, buttons::ENTER);
+    run(&mut vm, &mut h);
+    assert_eq!(vm.state.text, "One");
+}
+#[test]
+fn system_options_apply_and_exit_requires_confirmation() {
+    let mut h = Host::default();
+    let mut vm = at_dialogue(&mut h);
+    button(&mut vm, &mut h, buttons::MOUSE_RIGHT);
+    click_at(&mut vm, &mut h, 300, 430);
+    click_at(&mut vm, &mut h, 655, 396);
+    assert!(vm.ui.prefs.swap);
+    click_at(&mut vm, &mut h, 355, 110);
+    click_at(&mut vm, &mut h, 173, 195);
+    assert_eq!(vm.ui.prefs.gain(1, ""), 0.);
+    click_at(&mut vm, &mut h, 173, 195);
+    click_at(&mut vm, &mut h, 440, 315);
+    assert_eq!(vm.ui.prefs.gain(1, ""), 0.95);
+    button(&mut vm, &mut h, buttons::ESCAPE);
+    button(&mut vm, &mut h, buttons::CTRL);
+    assert!(vm.state.dialogue.auto > 0);
+    button(&mut vm, &mut h, buttons::MOUSE_RIGHT);
+    click_at(&mut vm, &mut h, 300, 513);
+    assert!(matches!(vm.ui.panel, Some(interface::Panel::Quit)));
+    button(&mut vm, &mut h, buttons::ESCAPE);
+    assert_eq!(vm.state.text, "One");
+    button(&mut vm, &mut h, buttons::MOUSE_RIGHT);
+    click_at(&mut vm, &mut h, 300, 513);
+    button(&mut vm, &mut h, buttons::ENTER);
+    assert_eq!(run(&mut vm, &mut h), VmYield::Halted);
+}
+#[test]
+fn stop_unread_cancels_held_skip_at_the_next_new_mark() {
+    let mut h = Host::default();
+    let mut vm = player();
+    vm.ui.prefs.stop_unread = true;
+    vm.state.already_read = true;
+    vm.script = Some(Script::parse(b"@mark 91\nStop\x81\xa5\n@end").unwrap());
+    button(&mut vm, &mut h, buttons::CTRL);
+    assert!(!vm.state.dialogue.skipping());
+    assert_eq!(vm.state.text, "Stop");
+    assert_eq!(
+        button(&mut vm, &mut h, buttons::CTRL),
+        VmYield::WaitForInput
+    );
+}
+
+#[test]
+fn object_buffer_base_is_staged_until_show_and_wait_uses_milliseconds() {
+    for profile in [Profile::Marble64, Profile::Marble65] {
+        let mut vm = player();
+        vm.config.profile = profile;
+        let mut h = Host::default();
+        vm.script=Some(Script::parse(b"@obj_b_make wide\n@obj_b_reset\n@obj_load 1,hero\n@obj_b_set 1,37,143\n+\n@obj_b_show\n@obj_del 1\n@obj_b_end\n+\n@obj_load 1,hero\n@obj_set 1,10,20,37\n@obj_era 1,10,20,9\n+").unwrap());
+        assert_eq!(run(&mut vm, &mut h), VmYield::WaitForInput);
+        assert!(vm.state.image.is_none());
+        let data = vm.snapshot().unwrap();
+        assert!(
+            serde_json::from_slice::<(Config, State)>(&data)
+                .unwrap()
+                .1
+                .objects
+                .valid()
+        );
+        button(&mut vm, &mut h, buttons::ENTER);
+        assert_eq!(run(&mut vm, &mut h), VmYield::WaitForInput);
+        assert_eq!(
+            vm.state.image.as_deref(),
+            (profile == Profile::Marble65).then_some("gra/wide")
+        );
+        assert_eq!(vm.state.objects.visible.len(), 1);
+        h.time = 100;
+        button(&mut vm, &mut h, buttons::ENTER);
+        assert_eq!(run(&mut vm, &mut h), VmYield::WaitUntil(137));
+        h.time = 137;
+        assert_eq!(run(&mut vm, &mut h), VmYield::WaitUntil(146));
+        assert_eq!(vm.state.objects.visible.len(), 1);
+    }
+}
+
+#[test]
+fn actor_volume_works_on_either_side_of_the_name_row() {
+    for (profile, src) in [
+        (Profile::Marble64, ">Actor\n@cv plain\nLine▼"),
+        (Profile::Marble65, "@cv plain\n>Actor\nLine▼"),
+    ] {
+        let mut vm = player();
+        vm.config.profile = profile;
+        vm.ui.prefs.speakers.insert("Actor".into(), 40);
+        vm.script = Some(Script::parse(&encoding_rs::SHIFT_JIS.encode(src).0).unwrap());
+        let mut h = Host::default();
+        assert_eq!(run(&mut vm, &mut h), VmYield::WaitForInput);
+        assert_eq!(vm.state.speaker, "Actor");
+        assert_eq!(h.voice_gain, 0.4);
+        h.voice = None;
+        button(&mut vm, &mut h, buttons::KEY_V);
+        assert_eq!(h.voice.as_deref(), Some("voice/plain"));
+        assert_eq!(h.voice_gain, 0.4);
     }
 }

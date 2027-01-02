@@ -8,14 +8,18 @@ impl Player {
         let s = &self.state;
         let normal = self.text_settings.normal;
         let size = if s.dialogue.large { 30 } else { normal };
-        let text = if s.speaker.is_empty() {
+        let text = if s.speaker.is_empty() || (self.skin.active() && s.vars.system[150] == 0) {
             s.text.clone()
         } else {
             format!("{}\n{}", s.speaker, s.text)
         };
         let prefix = text.len() - s.text.len();
         let changes = &s.dialogue.sizes;
-        if changes.len() <= 1 && (prefix == 0 || !s.dialogue.large) {
+        if !self.ui.prefs.bold
+            && !self.skin.active()
+            && changes.len() <= 1
+            && (prefix == 0 || !s.dialogue.large)
+        {
             return Ok(
                 json!({"kind":"text","font":"default","color":[255,255,255,255],"size":size,"text":text}),
             );
@@ -36,12 +40,17 @@ impl Player {
             }
             let px = if pos >= prefix && large { 30 } else { normal };
             let newline = character == '\n';
+            let cell = if self.skin.active() && s.vars.system[150] == 0 {
+                (2 * self.skin.pitch[0]).max(i32::from(px))
+            } else {
+                i32::from(px)
+            };
             let advance = if newline {
                 0
             } else if crysirror_text::unit_flow::half_cell(character) {
-                i32::from(px.div_ceil(2))
+                (cell + 1) / 2
             } else {
-                i32::from(px)
+                cell
             };
             let glyphs = if newline {
                 Vec::new()
@@ -61,7 +70,11 @@ impl Player {
                 break_after: newline,
             });
         }
-        let pitch = i32::from(normal.max(30));
+        let pitch = if self.skin.active() {
+            self.skin.pitch[1].max(i32::from(size))
+        } else {
+            i32::from(normal.max(30))
+        };
         let layout = layout_cell_groups(
             &groups,
             &CellLayoutOptions {
@@ -84,7 +97,7 @@ impl Player {
             .zip(sizes)
             .map(|(g, px)| {
                 let [x, y] = g.position;
-                json!({"character":g.character,"size":px,"baseline":[x,y+pitch]})
+                json!({"character":g.character,"size":px,"baseline":[x,y+pitch-3],"style":{"bold":self.ui.prefs.bold,"shadow":{"offset":[1,1],"color":[0,0,0,176]}}})
             })
             .collect();
         Ok(json!({"kind":"glyph_run","font":"default","size":size,"glyphs":glyphs}))
@@ -153,8 +166,10 @@ impl Player {
             let [w, h] = obj.image.size;
             put(
                 i as u32 + 10,
-                [obj.x, obj.y, w, h],
-                Some(json!({"kind":"image","asset":obj.image.name,"tint":[255,255,255,255]})),
+                [obj.x, obj.y, w, h / 2],
+                Some(
+                    json!({"kind":"image","asset":self.skin.object(&obj.image.name)?,"tint":[255,255,255,255]}),
+                ),
             );
         }
         let overlay = s.overlay.as_ref().filter(|_| s.vars.system[35] != 0);
@@ -170,25 +185,65 @@ impl Player {
                 Some(json!({"kind":"image","asset":image.name,"tint":[255,255,255,alpha]})),
             );
         }
-        let visible = !s.hidden && !s.text.is_empty();
+        let visible = !s.hidden && !self.ui.hidden && !s.text.is_empty();
         let fullscreen = s.vars.system[150] != 0;
-        put(
-            200,
-            if fullscreen {
-                [0, 0, 800, 600]
-            } else {
-                [24, 414, 752, 162]
-            },
-            visible.then(|| json!({"kind":"solid","color":[0,0,0,192]})),
-        );
         if visible {
             let rect = if fullscreen {
+                [0, 0, 800, 600]
+            } else if self.skin.active() {
+                self.skin.rect
+            } else {
+                [24, 414, 752, 162]
+            };
+            let mut background = if fullscreen { None } else { self.skin.window() };
+            if let Some(paint) = &mut background {
+                paint["tint"] = json!(self.ui.prefs.tint);
+            }
+            put(
+                200,
+                rect,
+                Some(background.unwrap_or_else(|| json!({"kind":"solid","color":[0,0,0,192]}))),
+            );
+            let body = if fullscreen {
                 [42, 36, 716, 528]
+            } else if self.skin.active() {
+                let [x, y, w, height] = rect;
+                let [dx, dy] = self.skin.origin;
+                let old = self.config.profile == crate::Profile::Marble64;
+                if !s.speaker.is_empty() {
+                    let r = if old {
+                        [x + 90, y + 16, 192, 36]
+                    } else {
+                        [x + 22, y + 5, w - 96, 32]
+                    };
+                    put(
+                        202,
+                        r,
+                        Some(
+                            json!({"kind":"text","font":"default","size":self.text_settings.normal,"text":s.speaker,"color":if old{[86,46,28,255]}else{[255,255,255,255]}}),
+                        ),
+                    );
+                }
+                let top = dy
+                    + if old {
+                        28
+                    } else if !s.speaker.is_empty() {
+                        self.skin.pitch[1]
+                    } else {
+                        0
+                    };
+                [
+                    x + dx,
+                    y + top,
+                    (w - dx - if old { 100 } else { 28 }).max(1),
+                    (height - top - 4).max(1),
+                ]
             } else {
                 [42, 432, 716, 130]
             };
-            put(201, rect, Some(self.dialogue_paint([rect[2], rect[3]])?));
+            put(201, body, Some(self.dialogue_paint([body[2], body[3]])?));
         }
+        self.draw_interface(&mut put);
         if let Some(menu) = &s.menu {
             menu.draw(s.selected, &mut put);
         }
@@ -197,10 +252,13 @@ impl Player {
             roll.draw(&mut put);
         }
         if let Some(modal) = &self.modal {
-            modal.draw(&mut put);
+            modal.draw(&mut put, self.config.profile);
         }
         if let Some(modal::Modal::Viewer(v)) = &self.modal {
             v.draw(s, &mut ops)
+        }
+        if !self.ui.hidden {
+            self.skin.draw(self, &mut ops);
         }
         for op in &mut ops {
             let layer = &mut op["layer"];
@@ -251,20 +309,22 @@ impl Player {
             ops.push(json!({"op":"transition","transition":{"effect":{"kind":"crossfade"},"duration_ms":ms}}));
         }
         let mut delay = None;
+        if self.ui.prefs.fast_graphics || self.ui.prefs.suppress && s.dialogue.skipping() {
+            self.transition = None;
+        }
         if let Some(code) = self.transition
             && self.loading.is_none()
         {
-            let effect = match (code, &s.wipe) {
-                (5, Some(mask)) => json!({"kind":"mask","asset":mask.name,"fade":4}),
-                _ => json!({"kind":"crossfade"}),
-            };
-            let ticks = if s.vars.system[16] > 0 {
-                s.vars.system[16].min(120)
-            } else {
-                6
-            };
-            let ms = ticks as u64 * 30;
-            ops.push(json!({"op":"transition","transition":{"effect":effect,"duration_ms":ms}}));
+            let (effect, ms) = wipes::effect(
+                self.config.profile,
+                code,
+                &s.vars.system,
+                s.wipe.as_ref().map(|mask| mask.name.as_str()),
+            )?;
+            // Fast Marble65 rates can truncate a per-field delay to zero.
+            if ms != 0 {
+                ops.push(json!({"op":"transition","transition":{"effect":effect,"duration_ms":ms}}));
+            }
             delay = Some(ms);
         }
         if !ops.is_empty() {

@@ -312,6 +312,7 @@ pub fn generate() -> api_doc::ApiDocs {
         "crates/crysirror-scene/src/components.rs",
         "crates/crysirror-scene/src/world.rs",
         "crates/crysirror-scene/src/layer.rs",
+        "crates/crysirror-scene/src/layer/raster.rs",
         "crates/crysirror-scene/src/layer/render_target.rs",
         "crates/crysirror-scene/src/layer/pose_copies.rs",
         "crates/crysirror-scene/src/canvas_lens.rs",
@@ -1454,6 +1455,7 @@ pub fn generate() -> api_doc::ApiDocs {
         d("LayerMask", "`LayerFilter.mask`", None),
         d("Distortion", "`LayerFilter.distortion`", None),
         d("TransitionSpec", "`Layers.transition` (ADR 0022)", None),
+        d("RasterPattern", "`TransitionEffect.raster_sequence.pattern`", None),
         d("TransitionEffect", "`TransitionSpec.effect`", None),
         d("Easing", "`TransitionSpec.easing`", None),
         d(

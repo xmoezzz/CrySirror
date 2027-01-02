@@ -13,6 +13,7 @@ pub mod model;
 pub mod monotonic_time;
 pub mod physics;
 mod pose_crossings;
+mod raster_order;
 pub mod runtime;
 pub mod script;
 pub mod structured_text;

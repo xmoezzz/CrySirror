@@ -4,9 +4,7 @@
 //! Keep portrait movement in S080..S099 and use the shared raster worker
 //! for the two planes of a manpu or efxanim sheet.
 use super::*;
-use crysirror_core::image_processing::{
-    ImageCompositeLayer, ImageCompositeMath, ImageInput, ImageJob, ImageProcessState,
-};
+use crysirror_core::image_processing::{ImageJob, ImageProcessState};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Move {
@@ -152,33 +150,8 @@ impl Masks {
     ) -> Result<()> {
         let [width, height] = sheet.size;
         ensure!(width % 2 == 0, "Marble opacity sheet width");
-        let half = width / 2;
-        let plane = |x| {
-            Box::new(ImageInput::Composite {
-                base: Box::new(ImageInput::Solid {
-                    size: [half as u32, height as u32],
-                    color: [0; 4],
-                }),
-                layers: vec![ImageCompositeLayer {
-                    input: Box::new(ImageInput::Asset {
-                        path: sheet.name.clone(),
-                        size: sheet.size.map(|v| v as u32),
-                        fingerprint: None,
-                    }),
-                    source: [x, 0, half, height],
-                    destination: [0, 0],
-                    clip: None,
-                    opacity: 255,
-                    math: ImageCompositeMath::Copy,
-                }],
-            })
-        };
-        let op = ImageInput::Raster {
-            destination: plane(0),
-            source: plane(half),
-        };
         self.transient = transient;
-        self.job=Some(h.image_metadata(id)?.begin_process(op,br#"[{"kind":"copy_channel","source_channel":0,"destination_channels":8,"invert":false}]"#.as_slice().into())?);
+        self.job = Some(skin::planes(h, id, &sheet.name, width / 2, height, true)?);
         Ok(())
     }
 }

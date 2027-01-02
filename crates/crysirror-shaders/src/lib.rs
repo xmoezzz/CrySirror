@@ -46,7 +46,7 @@ pub fn program_surface_sun()->String {
 pub fn modules()->Vec<Module> {
  let mut result=Vec::new();
  result.push(assembled("quad_v2",&["quad_v2.wgsl"]));
- for name in ["quad","mesh","present","puppet","wipe","ordered_dither","composite","vfx_render","raytrace","ray_lite","gi_project","vsm_mark","lod_select","vfx_compute","vfx_cull","vfx_sort","rt_geometry","rt_denoise"] {result.push(assembled(name,&[&format!("{name}.wgsl")]));}
+ for name in ["quad","mesh","present","puppet","wipe","ordered_dither","raster_sequence","composite","vfx_render","raytrace","ray_lite","gi_project","vsm_mark","lod_select","vfx_compute","vfx_cull","vfx_sort","rt_geometry","rt_denoise"] {result.push(assembled(name,&[&format!("{name}.wgsl")]));}
  for name in ["ssao","taa","ssr","brdf","prefilter","tonemap","smaa","dof","bloom","copy_hdr","exposure","probe"] {result.push(assembled(name,&["fullscreen.wgsl",&format!("{name}.wgsl")]));}
  for name in ["lines","vfx_composite","vfx_heat_displacement","vfx_heat_source"] {
   result.push(assembled(name,&[&format!("{name}.wgsl")]));

@@ -3,17 +3,21 @@ mod anim;
 mod catalogue;
 mod dialogue;
 mod gallery;
+mod interface;
 mod map;
 mod menu;
 mod modal;
 mod motion;
+mod records;
 mod roll;
 mod scene;
 mod sidecar;
+mod skin;
 mod sound;
 mod special;
 mod timeline;
 mod viewer;
+mod wipes;
 use super::{
     Config,
     expression::Variables,
@@ -141,6 +145,14 @@ struct State {
     hidden: bool,
     multiline: bool,
     music: i32,
+    #[serde(default)]
+    details: records::Details,
+    #[serde(default)]
+    last_voice: Option<String>,
+    #[serde(default)]
+    voice_speaker: String,
+    #[serde(default)]
+    line_voice: Option<String>,
 }
 
 pub(super) struct Player {
@@ -148,7 +160,11 @@ pub(super) struct Player {
     config: Config,
     text_settings: dialogue::Settings,
     pool: TaskPool,
-    pending: Option<Task<(Script, Option<i32>, Option<Script>)>>,
+    progress_pool: TaskPool,
+    pending: Option<Task<(Script, Option<i32>, Option<Script>, Option<records::Global>)>>,
+    ui: interface::Interface,
+    skin: skin::Skin,
+    records: records::Records,
     loading: Option<Task<Prepared>>,
     live_layers: BTreeSet<u32>,
     masks: motion::Masks,
@@ -178,24 +194,28 @@ pub(super) fn component(s: &str) -> Result<&str> {
     );
     Ok(s)
 }
-// 00422530 passes the trailing decimal field to 0042540c.
-// Its jump table has 26 slots. Values beyond the table take the
-// immediate epilogue. The common renderer owns all interpolation.
-fn transition(raw: &str) -> Result<Option<u8>> {
+// The dispatch indices differ. 00425702 uses 0 for a cut, while
+// 00426236 uses 4 and coerces negative operands to effect 1.
+fn transition(profile: crate::Profile, raw: &str) -> Result<Option<u8>> {
+    use crate::Profile::*;
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(None);
     }
     let code = raw.parse::<i32>()?;
-    Ok((1..=24).contains(&code).then_some(code as u8))
+    Ok(match (profile, code) {
+        (Marble64, 1..=24) | (Marble65, 1..=3 | 5..=22) => Some(code as u8),
+        (Marble65, n) if n < 0 => Some(1),
+        _ => None,
+    })
 }
 // 00422530 and 00422f80 accept a space or comma before the effect.
-fn graphic_args(raw: &str) -> Result<(&str, Option<u8>)> {
+fn graphic_args(profile: crate::Profile, raw: &str) -> Result<(&str, Option<u8>)> {
     let (name, tail) = raw.split_once([',', ' ']).unwrap_or((raw, ""));
     ensure!(!name.contains(['[', ']']), "invalid Marble image name");
     Ok((
         component(name)?,
-        transition(tail.trim_start_matches([',', ' ']))?,
+        transition(profile, tail.trim_start_matches([',', ' ']))?,
     ))
 }
 fn color(raw: &str) -> Result<[u8; 4]> {
@@ -229,6 +249,15 @@ fn read_clears(fs: &dyn crysirror_core::service::ClientStorage) -> Result<i32> {
     Ok(i32::from_le_bytes(buf))
 }
 impl State {
+    fn caption(&self, caption: &str) -> Result<String> {
+        if let Some(slot) = caption.strip_prefix('＄') {
+            let ch = slot.chars().next().context("missing speaker slot")?;
+            ensure!(('０'..='９').contains(&ch), "invalid speaker slot");
+            Ok(self.strings[(ch as u32 - '０' as u32) as usize].clone())
+        } else {
+            Ok(caption.to_owned())
+        }
+    }
     fn clears(&mut self, count: i32) -> Result<()> {
         self.progress_loaded = true;
         self.vars.system[100] = count;
@@ -256,7 +285,11 @@ impl Player {
             config,
             text_settings: Default::default(),
             pool: TaskPool::serial("marble")?,
+            progress_pool: TaskPool::serial("marble-progress")?,
             pending: None,
+            ui: Default::default(),
+            skin: Default::default(),
+            records: Default::default(),
             loading: None,
             live_layers: BTreeSet::new(),
             masks: Default::default(),
@@ -285,10 +318,11 @@ impl Player {
             let fs = h.storage(self.id)?;
             let file = component(&self.state.cursor.path)?.to_owned();
             let first = !self.state.progress_loaded;
+            let config_needed = !self.ui.initialized;
             self.pending = Some(self.pool.spawn(move |cancel| {
                 cancel.check()?;
                 let files = fs.list(Mount::Asset, "")?;
-                let defaults = if first
+                let defaults = if config_needed
                     && let Some(config) = files.iter().find(|n| n.eq_ignore_ascii_case("_CONFIG.S"))
                 {
                     let file = fs.open_asset(&VfsPath::new(Mount::Asset, config)?)?;
@@ -310,13 +344,25 @@ impl Player {
                         cancel.check()
                     })?;
                 let count = first.then(|| read_clears(fs.as_ref())).transpose()?;
-                Ok((Script::parse(&bytes)?, count, defaults))
+                let global = if config_needed {
+                    records::Global::read(fs.as_ref())?
+                } else {
+                    None
+                };
+                Ok((Script::parse(&bytes)?, count, defaults, global))
             })?);
         }
-        let Some((script, count, defaults)) = self.pending.as_mut().unwrap().poll_owner()? else {
+        let Some((script, count, defaults, global)) =
+            self.pending.as_mut().unwrap().poll_owner()?
+        else {
             return Ok(());
         };
+        self.ui.initialized = true;
         if let Some(defaults) = defaults {
+            self.skin
+                .start(&defaults, h, self.id, self.config.profile)?;
+            self.ui.configure(&defaults, &mut self.text_settings);
+
             for row in defaults.lines {
                 let Some((key, value)) = row.split_once(':') else {
                     continue;
@@ -330,9 +376,15 @@ impl Player {
                     encoding_rs::SHIFT_JIS.encode(value).0.len() < 64,
                     "Marble name exceeds slot size"
                 );
+                if count.is_none() {
+                    continue;
+                }
                 self.state.default_names[index] = value.to_owned();
                 self.state.strings[index] = value.to_owned();
             }
+        }
+        if let Some(global) = global {
+            self.install_progress(global);
         }
         if let Some(count) = count {
             self.state.clears(count)?;
@@ -345,6 +397,7 @@ impl Player {
             "script cursor out of bounds"
         );
         self.state.unlock()?;
+        self.records.changed = true;
         self.script = Some(script);
         self.pending = None;
         Ok(())
@@ -356,18 +409,43 @@ impl Player {
         name: &str,
         looping: bool,
     ) -> Result<()> {
+        if channel == 1 {
+            // A CV row may precede the name row (Marble65) or follow it
+            // (Marble64). Inspect without consuming the next instruction.
+            self.state.voice_speaker = if self.config.profile == crate::Profile::Marble65
+                && let Some(name) = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.lines.get(self.state.cursor.line))
+                    .and_then(|line| line.strip_prefix('>'))
+            {
+                self.state.caption(name)?
+            } else {
+                self.state.speaker.clone()
+            };
+            self.state.last_voice = Some(name.into());
+            self.state.line_voice = Some(name.into());
+        }
         let (dir, bus) = match channel {
             0 => ("bgm", PcmBus::Music),
             1 => ("voice", PcmBus::Voice),
             _ => ("se", PcmBus::Sfx),
         };
         let path = VfsPath::new(Mount::Asset, &format!("{dir}/{}", component(name)?))?;
+        let start_frame = if channel == 0 {
+            self.ui.resume_frame.take()
+        } else {
+            None
+        };
         self.queue_sound(
             h,
             channel,
             path,
             AudioParameters {
                 bus,
+                gain: self.ui.prefs.gain(channel, &self.state.voice_speaker),
+                start_frame,
+                clamp_range: true,
                 looping,
                 ..Default::default()
             },
@@ -435,6 +513,7 @@ impl Player {
             }
             Some(b'!') => {
                 s.vars.assign(&line[1..])?;
+                self.records.changed = true;
                 return Ok(None);
             }
             Some(b'@' | b'*') => (),
@@ -447,14 +526,7 @@ impl Player {
                         s.text.clear();
                         s.dialogue.clear_page();
                     }
-                    let caption = &line[1..];
-                    s.speaker = if let Some(slot) = caption.strip_prefix('＄') {
-                        let ch = slot.chars().next().context("missing speaker slot")?;
-                        ensure!(('０'..='９').contains(&ch), "invalid speaker slot");
-                        s.strings[(ch as u32 - '０' as u32) as usize].clone()
-                    } else {
-                        caption.to_owned()
-                    };
+                    s.speaker = s.caption(&line[1..])?;
                     s.hidden = false;
                     self.dirty = true;
                 }
@@ -465,7 +537,7 @@ impl Player {
         let (op, arg) = script::opcode(self.config.profile, line)?;
         match op {
             0 | 19 => {
-                let (arg, fx) = graphic_args(arg)?;
+                let (arg, fx) = graphic_args(self.config.profile, arg)?;
                 self.transition = fx;
                 s.portraits.clear();
                 s.scroll = None;
@@ -478,7 +550,7 @@ impl Player {
                     s.seen.len() < 4000 || s.seen.contains(&arg.to_ascii_uppercase()),
                     "too many Marble gallery stems"
                 );
-                s.seen.insert(arg.to_ascii_uppercase());
+                self.records.changed |= s.seen.insert(arg.to_ascii_uppercase());
                 if arg.len() == 4 && arg.starts_with(['s', 'S']) {
                     s.image = None;
                     s.background = Some(color(arg)?);
@@ -518,7 +590,7 @@ impl Player {
                 } else {
                     (arg.as_str(), None)
                 };
-                self.transition = transition(effect)?;
+                self.transition = transition(self.config.profile, effect)?;
                 s.motion.portrait_change(&mut self.masks);
                 if let Some(slot) = slot {
                     s.portraits.resize(2, None);
@@ -564,13 +636,16 @@ impl Player {
                     .last()
                     .filter(|n| n.as_bytes().first().is_some_and(u8::is_ascii_digit))
                 {
-                    self.transition = transition(last)?;
+                    self.transition = transition(self.config.profile, last)?;
                     fields.pop();
                 }
                 self.portrait_load(h, &fields)?;
                 return Ok(Some(VmYield::BudgetExhausted));
             }
-            11 => s.vars.assign(arg)?,
+            11 => {
+                s.vars.assign(arg)?;
+                self.records.changed = true;
+            }
             12 => {
                 let (condition, action) = arg.split_once(')').context("missing if terminator")?;
                 if s.vars.condition(condition.trim_start_matches('('))? {
@@ -695,10 +770,15 @@ impl Player {
                 let n = arg.parse::<i32>()?;
                 if (0..=80000).contains(&n) {
                     s.already_read = !s.marks.insert(n as u32);
+                    self.records.changed |= !s.already_read;
+                    if !s.already_read && self.ui.prefs.stop_unread {
+                        s.dialogue.fast = false;
+                        s.dialogue.ctrl = false;
+                    }
                 }
             }
             26 => {
-                let (arg, fx) = graphic_args(arg)?;
+                let (arg, fx) = graphic_args(self.config.profile, arg)?;
                 self.transition = fx;
                 if arg.starts_with(['S', 's']) {
                     s.background = Some(color(arg)?);
@@ -708,7 +788,7 @@ impl Player {
                         s.seen.len() < 4000 || s.seen.contains(&arg.to_ascii_uppercase()),
                         "too many Marble gallery stems"
                     );
-                    s.seen.insert(arg.to_ascii_uppercase());
+                    self.records.changed |= s.seen.insert(arg.to_ascii_uppercase());
                     s.image = Some(format!("gra/{}", component(arg)?));
                 }
                 s.portraits.clear();
@@ -775,7 +855,8 @@ impl Player {
                     }
                 }
                 if op == 44 {
-                    self.transition = transition(fields.next().unwrap_or("0"))?;
+                    self.transition =
+                        transition(self.config.profile, fields.next().unwrap_or("0"))?;
                     for id in [21, 22] {
                         if let Some(raw) = fields.next() {
                             s.vars.system[id] = raw.parse()?;
@@ -874,7 +955,7 @@ impl Player {
             }
             41 => {
                 let mut shake = Shake::parse(arg)?;
-                if shake.amplitude > 0 {
+                if shake.amplitude > 0 && !(self.ui.prefs.suppress && s.dialogue.skipping()) {
                     shake.sample(&mut s.vars);
                     s.deadline = h.now_ms().saturating_add(u64::from(shake.ms));
                     s.shake = Some(shake);
@@ -911,9 +992,27 @@ impl Player {
                 s.multiline = arg.parse::<i32>()? != 0;
                 self.dirty = true;
             }
-            53 => match s.objects.command(&mut s.vars, arg)? {
+            53 => match s.objects.command(&mut s.vars, arg, self.config.profile)? {
                 Change::Unchanged => (),
-                Change::Draw => self.dirty = true,
+                Change::Draw(ms) => {
+                    self.dirty = true;
+                    if ms != 0 {
+                        s.deadline = h.now_ms().saturating_add(u64::from(ms));
+                        return Ok(Some(VmYield::WaitUntil(s.deadline)));
+                    }
+                }
+                Change::Show(base) => {
+                    if let Some(stem) = base {
+                        s.image = Some(format!("gra/{stem}"));
+                        s.portraits.clear();
+                        s.scroll = None;
+                        s.parts.clear();
+                        s.motion.reset();
+                        self.masks.reset();
+                    }
+                    self.dirty = true;
+                    return Ok(Some(VmYield::BudgetExhausted));
+                }
                 Change::Load(slot, name) => {
                     let fs = h.storage(self.id)?;
                     self.loading = Some(self.pool.spawn(move |cancel| {
@@ -935,7 +1034,10 @@ impl Player {
                     .context("missing scroll delay")?
                     .parse::<u32>()?;
                 // 00429620 / 004298a0 dispatch the transition before scrolling.
-                self.transition = transition(fields.next().context("missing scroll transition")?)?;
+                self.transition = transition(
+                    self.config.profile,
+                    fields.next().context("missing scroll transition")?,
+                )?;
                 ensure!(
                     dir <= 3 && ms > 0 && fields.next().is_none(),
                     "invalid Marble scroll parameters"
@@ -996,8 +1098,21 @@ impl Player {
             self.sound = None;
             self.audio.begin(h, request)?;
         }
+        if self.state.progress_loaded && !self.ui.initialized && self.script.is_none() {
+            self.load(h)?;
+            return Ok(VmYield::BudgetExhausted);
+        }
+        if !self.skin.poll(h, self.id)? {
+            return Ok(VmYield::BudgetExhausted);
+        }
         if let Some(status) = self.bg_tick(h.now_ms()) {
             return Ok(status);
+        }
+        if self.ui.prefs.suppress
+            && self.state.dialogue.skipping()
+            && self.state.effects.take().is_some()
+        {
+            self.dirty = true;
         }
         if let Some(effect) = &mut self.state.effects {
             self.dirty = true;
@@ -1006,8 +1121,54 @@ impl Player {
             }
             self.state.effects = None;
         }
+        let mut input = input;
+        if self.ui.prefs.swap {
+            let swap = |bits: u64| {
+                let clear = bits & !(buttons::CTRL | buttons::SHIFT);
+                clear
+                    | if bits & buttons::CTRL != 0 {
+                        buttons::SHIFT
+                    } else {
+                        0
+                    }
+                    | if bits & buttons::SHIFT != 0 {
+                        buttons::CTRL
+                    } else {
+                        0
+                    }
+            };
+            input.buttons_down = swap(input.buttons_down);
+            input.buttons_pressed = swap(input.buttons_pressed);
+        }
+        if self.records.editing.is_none() && !matches!(self.modal, Some(modal::Modal::Names { .. }))
+        {
+            if let Ok(obs) = h.input_sources(self.id)
+                && obs.client == self.id
+                && obs.sources.extended_keys & crysirror_core::service::extended_keys::KEY_X != 0
+            {
+                input.buttons_down |= buttons::MOUSE_RIGHT;
+            }
+            if input.buttons_pressed & buttons::KEY_Z != 0 {
+                input.buttons_pressed |= buttons::ENTER;
+            }
+            if input.buttons_down & buttons::KEY_Z != 0 {
+                input.buttons_down |= buttons::ENTER;
+            }
+        }
         if self.modal.is_some() {
             return self.modal_tick(h, input);
+        }
+        if self.records.refresh {
+            self.records.refresh = false;
+            if let Some(Menu::Slots { save, page, .. }) = self.state.menu {
+                self.ui.slot_focus =
+                    Some(page * 10 + self.state.selected.min(records::rows(save, page) - 1));
+                self.open_slots(h, save)?;
+                return Ok(VmYield::BudgetExhausted);
+            }
+        }
+        if self.poll_date(h)? {
+            return Ok(VmYield::BudgetExhausted);
         }
         if let Some(job) = &mut self.slots {
             let Some(result) = job.poll_owner()? else {
@@ -1015,7 +1176,11 @@ impl Player {
             };
             self.slots = None;
             match result {
-                Receipt::Saved => (),
+                Receipt::Saved => {
+                    if self.skin.active() {
+                        self.notice("セーブしました", h.now_ms())
+                    }
+                }
                 Receipt::Script(action, script) => {
                     self.apply_companion(action, script, h.now_ms())?
                 }
@@ -1029,6 +1194,7 @@ impl Player {
                 }
                 Receipt::Gallery { mut names, unlock } => {
                     if unlock {
+                        self.records.changed = true;
                         self.state
                             .seen
                             .extend(names.into_iter().map(|s| s.to_ascii_uppercase()));
@@ -1047,18 +1213,29 @@ impl Player {
                     }
                 }
                 Receipt::Cleared(count) => self.state.clears(count)?,
-                Receipt::Open(menu) => {
-                    self.state.selected = 0;
-                    self.state.menu = Some(menu);
+                Receipt::Slots(save, page, info) => {
+                    self.records.info = *info;
+                    self.state.selected = self.ui.slot_focus.take().unwrap_or(0) % 10;
+                    self.state.menu = Some(Menu::Slots {
+                        save,
+                        page,
+                        occupied: std::array::from_fn(|i| self.records.info[i].is_some()),
+                    });
                     self.dirty = true;
                 }
+                Receipt::Refresh(save, i) => {
+                    self.ui.slot_focus = Some(i);
+                    self.open_slots(h, save)?;
+                    return Ok(VmYield::BudgetExhausted);
+                }
+                Receipt::Empty => {
+                    self.notice("クイックセーブがありません", h.now_ms());
+                }
                 Receipt::Loaded(data) => {
-                    self.restore(&data)?;
-                    self.audio.shutdown(h)?;
-                    self.state.down = input.buttons_down;
-                    if self.state.music > 0 {
-                        self.play(h, 0, &format!("M{:02}", self.state.music), true)?;
-                    }
+                    self.resume_point(h, &data, input.buttons_down)?;
+                    self.ui.history.clear();
+                    self.ui.current = 0;
+                    self.ui.checkpoint = self.state.click;
                     return Ok(VmYield::BudgetExhausted);
                 }
             }
@@ -1155,7 +1332,8 @@ impl Player {
             return Ok(y);
         }
         let s = &mut self.state;
-        let edges = input.buttons_pressed | (input.buttons_down & !s.down);
+        let mut edges = input.buttons_pressed | (input.buttons_down & !s.down);
+
         s.down = input.buttons_down;
         if self.roll.is_some() {
             return self.roll_tick(h, edges);
@@ -1172,12 +1350,27 @@ impl Player {
             }
             s.voice_wait = false;
         }
+        if self.slot_controls(h, input, &mut edges)? {
+            return Ok(if self.slots.is_some() {
+                VmYield::BudgetExhausted
+            } else {
+                VmYield::WaitForInput
+            });
+        }
+        if let Some(y) = self.interface_tick(h, input, edges)? {
+            return Ok(y);
+        }
+        let s = &mut self.state;
         let advance = edges & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) != 0;
         if s.menu.is_none() {
             s.dialogue
                 .input(self.config.profile, input.buttons_down, edges);
+            if self.ui.prefs.stop_unread && !s.already_read {
+                s.dialogue.fast = false;
+                s.dialogue.ctrl = false;
+            }
         }
-        if s.click {
+        if s.click && s.menu.is_none() {
             s.dialogue
                 .arm_auto(self.config.profile, &s.text, h.now_ms());
             if !advance && !s.dialogue.skipping() {
@@ -1192,6 +1385,10 @@ impl Player {
                     return Ok(VmYield::WaitForInput);
                 }
             }
+            if advance && !self.ui.prefs.keep_voice && s.line_voice.is_some() {
+                self.audio.stop(h, 1, 0.)?
+            }
+            s.line_voice = None;
             s.click = false;
             s.dialogue.auto_until = None;
             if s.dialogue.retain {
@@ -1203,7 +1400,9 @@ impl Player {
             }
             self.dirty = true;
         }
-        if let Some(glyph) = s.dialogue.timer {
+        if let Some(glyph) = s.dialogue.timer
+            && s.menu.is_none()
+        {
             if glyph && advance {
                 s.dialogue.reveal = true;
             }
@@ -1215,7 +1414,8 @@ impl Player {
             }
         }
         if let Some(scroll) = &mut s.scroll {
-            let skip = edges & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) != 0;
+            let skip = self.ui.prefs.suppress && s.dialogue.skipping()
+                || edges & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) != 0;
             self.dirty |= scroll.advance(h.now_ms(), &mut s.deadline, skip);
         }
         if h.now_ms() < s.deadline {
@@ -1241,8 +1441,12 @@ impl Player {
                 return Ok(VmYield::WaitUntil(s.deadline));
             }
         }
+        let slot_panel = matches!(s.menu, Some(Menu::Slots { .. }));
         if let Some(result) = self.select(h, input, edges)? {
             return Ok(result);
+        }
+        if self.state.click || slot_panel && self.state.dialogue.timer.is_some() {
+            return Ok(VmYield::BudgetExhausted);
         }
         if self.script.is_none() {
             self.load(h)?;
@@ -1289,17 +1493,21 @@ impl VmAdapter for Player {
         1
     }
     fn preparation_pending(&self) -> bool {
-        !self.state.halted
-            && ((self.script.is_none()
-                && self.modal.is_none()
-                && !self.state.click
-                && self.state.menu.is_none())
-                || self.masks.pending()
-                || self.palette.pending()
-                || self.anim.loading()
-                || self.sound.is_some()
-                || self.loading.is_some()
-                || self.slots.is_some())
+        self.skin.deferred.is_some()
+            || !self.state.halted
+                && ((self.state.progress_loaded && !self.ui.initialized && self.script.is_none())
+                    || (self.script.is_none()
+                        && self.modal.is_none()
+                        && !self.state.click
+                        && self.state.menu.is_none())
+                    || self.masks.pending()
+                    || self.skin.pending()
+                    || self.palette.pending()
+                    || self.anim.loading()
+                    || self.sound.is_some()
+                    || self.loading.is_some()
+                    || self.records.date.is_some()
+                    || self.slots.is_some())
     }
     fn step(
         &mut self,
@@ -1307,12 +1515,27 @@ impl VmAdapter for Player {
         input: InputFrame,
         budget: u32,
     ) -> crysirror_core::Result<VmYield> {
-        let result = self.tick(h, input, budget).and_then(|y| {
+        let status = match self.skin.deferred.take() {
+            Some(status) => Ok(status),
+            None => self.tick(h, input, budget),
+        };
+        let result = status.and_then(|y| {
+            if self.dirty && !self.skin.prepare_objects(h, self.id, &self.state)? {
+                self.skin.deferred = Some(y);
+                return Ok(VmYield::BudgetExhausted);
+            }
+            self.remember(h);
+            self.sync_progress(h)?;
             self.present(h)?;
             self.masks.release(h, self.id)?;
-            Ok(self.wake_background(h.now_ms(), y))
+            self.skin.release_objects(h, self.id, &self.state)?;
+            let y = self.wake_background(h.now_ms(), y);
+            Ok(self.wake_ui(y))
         });
         if result.is_err() || matches!(result, Ok(VmYield::Halted)) {
+            if let Some((handle, _)) = self.records.editing.take() {
+                h.release_text_input_session(self.id, handle)?;
+            }
             self.close_modal(h)
                 .map_err(|err| Error::Io(err.to_string()))?;
             self.audio.shutdown(h)?;
@@ -1320,7 +1543,9 @@ impl VmAdapter for Player {
         result.map_err(|e| Error::Io(format!("Marble {e:#}")))
     }
     fn snapshot(&self) -> crysirror_core::Result<Vec<u8>> {
-        if self.modal.is_some()
+        if self.skin.deferred.is_some()
+            || self.modal.is_some()
+            || self.records.editing.is_some()
             || self.anim.active()
             || self.roll.is_some()
             || self.replay.is_some()
@@ -1330,6 +1555,7 @@ impl VmAdapter for Player {
         if self.sound.is_some()
             || self.loading.is_some()
             || self.masks.pending()
+            || self.records.date.is_some()
             || self.slots.is_some()
         {
             return Err(Error::Unsupported("Marble storage transaction in flight"));
@@ -1342,7 +1568,9 @@ impl VmAdapter for Player {
         Ok(data)
     }
     fn restore(&mut self, bytes: &[u8]) -> crysirror_core::Result<()> {
-        if self.modal.is_some()
+        if self.skin.deferred.is_some()
+            || self.modal.is_some()
+            || self.records.editing.is_some()
             || self.anim.active()
             || self.roll.is_some()
             || self.replay.is_some()
@@ -1362,11 +1590,20 @@ impl VmAdapter for Player {
                 .as_ref()
                 .is_some_and(|m| !m.valid(state.selected))
             || state.speaker.len() > 6144
+            || state.voice_speaker.len() > 6144
             || state
                 .strings
                 .iter()
                 .chain(&state.default_names)
                 .any(|v| v.len() >= 192)
+            || state
+                .last_voice
+                .iter()
+                .chain(&state.line_voice)
+                .any(|n| component(n).is_err())
+            || state.details.comment.chars().count() > 15
+            || state.details.title.len() > 192
+            || state.details.date.len() > 48
             || !state.vars.valid()
             || !state.objects.valid()
             || !state.motion.valid()
@@ -1412,7 +1649,7 @@ impl VmAdapter for Player {
         {
             return Err(Error::Io("incompatible Marble snapshot".into()));
         }
-        if self.slots.is_some() {
+        if self.records.date.is_some() || self.slots.is_some() {
             return Err(Error::Unsupported("Marble slot transaction in flight"));
         }
         if let Some(task) = self.pending.take() {
@@ -1428,7 +1665,19 @@ impl VmAdapter for Player {
         self.palette = Default::default();
         self.pointer_missed = false;
         self.hover = [-1; 2];
+        self.ui.panel = None;
+        self.ui.hidden = false;
+        self.ui.hover = None;
+        self.ui.current = 0;
+        self.ui.history.clear();
+        self.ui.checkpoint = state.click;
+        self.records.delete = false;
+        self.records.overwrite = false;
+        self.records.refresh = matches!(state.menu, Some(Menu::Slots { .. }));
         self.state = state;
+        if let Some(g) = &self.records.global {
+            g.merge(&mut self.state);
+        }
         self.dirty = true;
         Ok(())
     }

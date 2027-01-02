@@ -81,11 +81,15 @@ pub(super) enum Menu {
     Slots {
         save: bool,
         occupied: [bool; 10],
+        #[serde(default)]
+        page: usize,
     },
 }
 pub(super) enum Receipt {
     Script(sidecar::Action, Script),
-    Open(Menu),
+    Slots(bool, usize, Box<[Option<records::Details>; 10]>),
+    Refresh(bool, usize),
+    Empty,
     Saved,
     Viewer(Box<viewer::Viewer>),
     Gallery { names: Vec<String>, unlock: bool },
@@ -93,7 +97,7 @@ pub(super) enum Receipt {
     Loaded(Vec<u8>),
 }
 
-fn slot(i: usize) -> Result<VfsPath> {
+pub(super) fn slot(i: usize) -> Result<VfsPath> {
     Ok(VfsPath::new(
         Mount::Save,
         &format!("marble-slot-{:02}.json", i + 1),
@@ -107,10 +111,13 @@ impl Menu {
             Self::Catalogue(c) => c.len(),
             Self::Board(board) => board.points.len(),
             Self::Map { entries, .. } => entries.len(),
-            Self::Slots { occupied, .. } => occupied.len() + 1,
+            Self::Slots { page, save, .. } => records::rows(*save, *page) + 1,
         }
     }
     pub(super) fn valid(&self, selected: usize) -> bool {
+        if let Self::Slots { page, .. } = self {
+            return *page < 10 && selected < self.len();
+        }
         if let Self::Catalogue(c) = self {
             return c.valid() && selected < c.len();
         }
@@ -137,11 +144,16 @@ impl Menu {
             Self::Catalogue(c) => c.caption(i),
             Self::Board(_) => String::new(),
             Self::Map { entries, .. } => entries[i].caption.clone(),
-            Self::Slots { occupied, .. } if i == occupied.len() => "Cancel".into(),
-            Self::Slots { save, occupied } => format!(
+            Self::Slots { .. } if i + 1 == self.len() => "Cancel".into(),
+            Self::Slots { page, .. } if page * 10 + i == records::QUICK => "Quick".into(),
+            Self::Slots {
+                save,
+                occupied,
+                page,
+            } => format!(
                 "{} {:02}{}",
                 if *save { "Save" } else { "Load" },
-                i + 1,
+                page * 10 + i + 1,
                 if occupied[i] { "" } else { "   (empty)" }
             ),
         }
@@ -152,6 +164,9 @@ impl Menu {
         }
         if let Self::Board(board) = self {
             return board.points[i].rect;
+        }
+        if matches!(self, Self::Slots { .. }) {
+            return [58, 82 + i as i32 * 36, 684, 34];
         }
         let height = (560 / self.len() as i32).min(42);
         [
@@ -285,18 +300,6 @@ impl State {
     }
 }
 impl Player {
-    pub(super) fn open_slots(&mut self, h: &mut dyn HostServices, save: bool) -> Result<()> {
-        let fs = h.storage(self.id)?;
-        self.slots = Some(self.pool.spawn(move |cancel| {
-            let mut occupied = [false; 10];
-            for (i, busy) in occupied.iter_mut().enumerate() {
-                cancel.check()?;
-                *busy = fs.exists(&slot(i)?);
-            }
-            Ok(Receipt::Open(Menu::Slots { save, occupied }))
-        })?);
-        Ok(())
-    }
     pub(super) fn select(
         &mut self,
         h: &mut dyn HostServices,
@@ -358,7 +361,8 @@ impl Player {
                 (x..x + w).contains(&input.pointer_x) && (y..y + h).contains(&input.pointer_y)
             }) {
                 s.selected = index;
-                confirmed = edges & buttons::MOUSE_LEFT != 0;
+                confirmed = edges & buttons::MOUSE_LEFT != 0
+                    && (!matches!(menu, Menu::Slots { .. }) || index == n - 1);
                 self.pointer_missed = false;
             } else {
                 self.pointer_missed = matches!(menu, Menu::Map { .. });
@@ -395,31 +399,15 @@ impl Player {
                 s.vars.system[10] = 0;
                 s.menu = None;
             }
-            Menu::Slots { save, occupied } if index < occupied.len() => {
+            Menu::Slots { save, page, .. } if index < n - 1 => {
+                let slot = page * 10 + index;
                 let save = *save;
-                if !save && !occupied[index] {
+                if !save && self.records.info[index].is_none() {
                     return Ok(Some(VmYield::WaitForInput));
                 }
                 s.menu = None;
                 s.selected = 0;
-                let path = slot(index)?;
-                let fs = h.storage(self.id)?;
-                let snapshot = if save { Some(self.snapshot()?) } else { None };
-                self.slots = Some(self.pool.spawn(move |cancel| {
-                    cancel.check()?;
-                    if let Some(bytes) = snapshot {
-                        ensure!(bytes.len() <= 2 << 20, "Marble slot exceeds limit");
-                        fs.write_atomic(&path, &bytes)?;
-                        Ok(Receipt::Saved)
-                    } else {
-                        let f = fs.open_read(&path)?;
-                        let data =
-                            crysirror_resource::io::read_all_checked(f.as_ref(), 2 << 20, &|| {
-                                cancel.check()
-                            })?;
-                        Ok(Receipt::Loaded(data))
-                    }
-                })?);
+                self.slot_action(h, slot, save)?;
                 return Ok(Some(VmYield::BudgetExhausted));
             }
             Menu::Slots { .. } => s.menu = None,

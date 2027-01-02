@@ -28,7 +28,8 @@ The launcher mounts nonempty `mg_gra.mbl`, `mg_anim.mbl`, `mg_anim2.mbl`,
 and `mf2`. The shared
 `ivory/mbl` reader exposes native stems. One worker serializes
 script reads (4 MiB), PRS header reads (16 bytes per image), save slot
-transactions (2 MiB) and atomic updates of the completion counter. A call frame retains
+transactions (2 MiB) and atomic updates of the completion counter. An
+independent serial worker writes shared progress and preferences. A call frame retains
 only a logical file and continuation. On return the owner reopens the
 caller's script. The 32 object slots retain client-relative names and
 dimensions. The shared renderer owns their images.
@@ -59,10 +60,31 @@ Initial seeding from the original process environment is unverified.
 assignment, dialogue and input waits, timed waits, read marks, text modes,
 simple background and picture changes, channel commands, string slots and
 session state. Snapshots preserve the scenario cursor, return stack, registers,
-marks, unconsumed dialogue and logical layers. They do not import original
-save files or seek audio to the restored cursor. The text window uses host styling. Original line
-effects, text reveal cadence, command-specific fades and split-channel sound
-policies are incomplete.
+marks, unconsumed dialogue and logical layers. Original Windows saves
+use a separate format and cannot be imported. Slots and history record the music
+position when the host supplies it. Voice and sound effects are transient.
+
+## Message window and input
+
+[Window art](src/player/skin.rs) uses the title's `_CONFIG.S` geometry,
+`SYS_TW`, `SYS_CLICKW` and optional button sheets. Shared image jobs combine
+the color and opacity planes. Marble64 embeds the idle controls in the frame
+and overlays the selected state. Marble65 has separate quick save, quick
+load, skip, history, auto and hide controls. The auto bar changes the delay.
+Without window art the host uses a plain panel.
+
+[Dialogue controls](src/player/interface.rs) take priority over advance.
+Right-click or X opens the menu by default. Either can be assigned to hide
+the window, skip, auto advance or display the install's optional `panic.bmp`.
+The settings panel controls reading and skip behavior, text presentation,
+channel levels and per-speaker volume.
+Backspace opens history, W hides the window, V repeats voice, S and L open
+slots and Q quick-saves. Z acts as Enter during dialogue. The settings
+panel can exchange Ctrl and Shift. Select a sound channel label to mute it.
+Left and Right revisit previous and later pages.
+Advancing from a previous page replaces the later history. History retains
+up to 96 restorable pages with a 12 MiB snapshot budget. It is session-local
+and resets on slot load or return to title.
 
 [Dialogue](src/player/dialogue.rs) has ten inline prefixes in both profiles.
 While a command waits, the remaining text stays separate from the scenario
@@ -95,13 +117,16 @@ can use a different name. `select` retains up to 32 matching choices
 and resumes just after the selected header. Captions may use a string slot.
 Use Up and Down, then Enter or Space, or click a row.
 
-`load` and `save` open ten CrySirror snapshot slots under the client's save
-mount. Escape and right-click cancel. The load form ignores confirmation on empty slots and
-restarts the saved music track from the beginning. `gameclr` increments a
-separate completion counter and publishes the value in S100 with E999 set.
-This mirrors the register effects of the original registry update, without
-writing to the Windows registry. Other global changes remain session-local
-unless captured in a snapshot.
+[Save and load](src/player/records.rs) use slots 01–98 and quick slot 99
+on the client save mount. Page Up, Page Down, the wheel and the page
+buttons navigate the list. The quick slot appears on the last load page.
+Select a row and confirm with OK or Enter. Escape and right-click cancel.
+Empty rows cannot load. Ordinary saves
+ask before overwriting. The panel supports comments, deletion and host local
+timestamps. Shared read marks, visited scenarios, gallery unlocks, E bits
+and settings live in `marble-system.json`. Loading an older slot merges the
+current unlocks. `gameclr` increments a separate completion counter and
+publishes the value in S100 with E999 set.
 
 `spr` uses one to four positions from S080–S099. A dash retains an existing
 portrait and an empty name leaves a gap. `clrb` can erase the left or right
@@ -111,18 +136,38 @@ a grayscale mask when available. Missing B entries leave the slot unchanged.
 The same native lookup policy applies to a missing `go` label, which leaves
 the next line as the continuation. Both misses produce host log messages.
 
+[Objects](src/objects.rs) use the upper half of each sheet for color and the
+lower half for coverage. The renderer shares an image across repeated
+instances. `obj_set`, `obj_fix` and `obj_era` accept a final minimum duration
+in milliseconds. On Marble65, `obj_b_make` accepts a background stem for
+the buffer. `obj_b_reset` rebuilds the backing list and `obj_b_show`
+publishes it. Deleting an object slot leaves displayed instances intact.
+
 `partsload` opens one or two sheets and sets S015 to
 indicate whether a second sheet is present. `ptset` crops the first sheet
 using exclusive source corners and an integer destination, with a maximum
 of 48 simultaneous cutouts. These use the image's decoded alpha. Native
-color-key transparency and transition timing can differ.
+color-key transparency can differ.
 `shake` translates the scene in the host canvas. Modes 0, 1 and 2 apply
 vertical, horizontal and random eight-way displacement respectively. The
 native window itself stays in place. `direct` draws a sheet at the given
 position for a minimum elapsed time. `ovr` uses S021–S023 and S035 for
 offset, blend and enable state. `wipeset` stages a distinct image reference
-on Marble65. Transition 5 uses this mask when set. Other timed transitions
-use a host crossfade with timing derived from S016. `scroll` takes a
+on Marble65. Effect 5 uses its RGB channels as a two-phase rule and requires
+a staged image.
+
+Marble64 effects 1–24 and Marble65 effects 1–3 and 5–22 use distinct
+dispatch tables. The shared renderer steps the retained scenes through
+blinds, alternating lines, an iris, shuffled tiles, diagonal squares,
+split scanlines, colour sweeps, four-field mixes, sliding, mosaic,
+zoom, drift and a rotating star. Explicit blend effects advance in byte
+increments. S016 selects the Marble65 speed table and the number of levels
+in effect 17 on both builds. The VM waits for the same clock as the effect.
+Marble64 effect 15 has no native timer and uses a nominal 16 ms per pass.
+Random orders are stable for the life of a transition, independent of the
+scenario RNG. Polygon edges and frame pacing can differ from Windows GDI.
+
+`scroll` takes a
 sheet name, direction, milliseconds per pixel and an initial transition code.
 Directions 0–3 move the viewport up, right, down and left. Confirmation
 skips to the final offset.
@@ -134,8 +179,9 @@ before releasing the surface. Input arms after 19 main timer ticks and
 automatic completion after 20. The hidden panel retains its surface for
 another 50 ms before release. Decoder support depends on the file format.
 `setname` edits string slots 0 and 1 using committed text and sets S006 by
-comparison with `DEFAULT_NAME` and `DEFAULT_NAME2` in `_CONFIG.S`. The mouse
-can choose either field, restore defaults, cancel or accept. When S006 is set,
+comparison with `DEFAULT_NAME` and `DEFAULT_NAME2` in `_CONFIG.S`. The in-canvas form accepts
+up to eight CP932 bytes per edited field. Use the mouse to select either
+field, restore defaults or accept. Escape or right-click cancels. When S006 is set,
 voice playback first tries the stem suffixed with X, then the original stem.
 
 [The viewer](src/player/viewer.rs) reads `VIEW_0` to determine which tabs

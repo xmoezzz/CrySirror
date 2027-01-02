@@ -30101,8 +30101,129 @@
       "used_by": "`Layers.transition` (ADR 0022)"
     },
     {
+      "doc": "Discrete operations on two retained, byte-encoded scenes. Distances are logical canvas pixels. The first step is visible at elapsed time zero. Variants are tagged by `\"kind\"`.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "Copy one more scanline in each band, optionally delaying successive bands.",
+          "name": "blinds",
+          "rust_type": "columns: bool, width: u16, stagger: bool"
+        },
+        {
+          "default": null,
+          "doc": "Reveal a disc at the canvas centre.",
+          "name": "iris",
+          "rust_type": "start: u16, stride: u16"
+        },
+        {
+          "default": null,
+          "doc": "Permute a square grid, blending each tile over a sliding window of steps.",
+          "name": "shuffled_tiles",
+          "rust_type": "divisions: u8, window: u8"
+        },
+        {
+          "default": null,
+          "doc": "Incoming byte weight, in units of 1/256.",
+          "name": "blend",
+          "rust_type": "start: u8, stride: u8"
+        },
+        {
+          "default": null,
+          "doc": "Interleave even and odd scanlines from opposite edges.",
+          "name": "comb",
+          "rust_type": "columns: bool, pairs: u16"
+        },
+        {
+          "default": null,
+          "doc": "Grow centred squares, one diagonal of tiles per step.",
+          "name": "squares",
+          "rust_type": "half: u16, delay: u16"
+        },
+        {
+          "default": null,
+          "doc": "Move a 256-level horizontal ramp across the frame.",
+          "name": "sweep",
+          "rust_type": "stride: u16"
+        },
+        {
+          "default": null,
+          "doc": "Randomly split each row and permute the resulting segments. Split positions start at `split_start` plus a random row number. Use the last `order_tail` shuffled segment IDs as the first row splits.",
+          "name": "split_rows",
+          "rust_type": "batch: u16, split_start: u16, order_tail: u16"
+        },
+        {
+          "default": null,
+          "doc": "Move each byte towards the incoming byte by a bounded amount per visit.",
+          "name": "channel_sweep",
+          "rust_type": "stride: u16, increment: u8"
+        },
+        {
+          "default": null,
+          "doc": "Advance a staggered blind along x+y.",
+          "name": "diagonal",
+          "rust_type": "width: u16, batch: u16"
+        },
+        {
+          "default": null,
+          "doc": "Update one of four interleaved pixel fields per step.",
+          "name": "fields",
+          "rust_type": "levels: u16"
+        },
+        {
+          "default": null,
+          "doc": "Slide the incoming halves in from opposite edges.",
+          "name": "split_slide",
+          "rust_type": "stride: u16"
+        },
+        {
+          "default": null,
+          "doc": "Push both scenes to the right.",
+          "name": "push",
+          "rust_type": "stride: u16"
+        },
+        {
+          "default": null,
+          "doc": "Quantize the outgoing scene, then resolve the incoming scene.",
+          "name": "mosaic",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Enlarge the outgoing scene about its centre as its weight falls.",
+          "name": "zoom_blend",
+          "rust_type": "stride: u8"
+        },
+        {
+          "default": null,
+          "doc": "Translate both scenes through black-filled margins while blending.",
+          "name": "drift_blend",
+          "rust_type": "stride: u8, offset: i16"
+        },
+        {
+          "default": null,
+          "doc": "Rotate a growing five-point aperture, increasing its inner radius separately.",
+          "name": "star",
+          "rust_type": "stride: u16, growth: u16"
+        },
+        {
+          "default": null,
+          "doc": "Offset each rule byte from negative to positive with saturation.",
+          "name": "rule",
+          "rust_type": "asset: String, stride: u8"
+        }
+      ],
+      "name": "RasterPattern",
+      "used_by": "`TransitionEffect.raster_sequence.pattern`"
+    },
+    {
       "doc": "Variants are tagged by `\"kind\"`.",
       "fields": [
+        {
+          "default": null,
+          "doc": "Retained-scene raster operation with equally spaced discrete steps.",
+          "name": "raster_sequence",
+          "rust_type": "steps: u16, pattern: RasterPattern"
+        },
         {
           "default": null,
           "doc": "Parallel slats, optionally staggered by position, or interleaved one-pixel combs. Directions are down, up, right, left.",
@@ -33174,7 +33295,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "83355b9d9edddf70",
+  "fingerprint": "de6aa91844021cbb",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

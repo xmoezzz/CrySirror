@@ -136,11 +136,14 @@ pub(super) struct Objects {
     slots: BTreeMap<u8, Image>,
     pub visible: Vec<Instance>,
     buffered: Option<Vec<Instance>>,
+    #[serde(default)]
+    buffer_base: Option<String>,
 }
 pub(super) enum Change {
     Unchanged,
     Load(u8, String),
-    Draw,
+    Draw(u32),
+    Show(Option<String>),
 }
 impl Objects {
     pub fn loaded(&mut self, id: u8, image: Image) {
@@ -152,7 +155,10 @@ impl Objects {
         }
     }
     pub fn valid(&self) -> bool {
-        self.slots.keys().all(|slot| *slot < 32)
+        self.buffer_base
+            .as_ref()
+            .is_none_or(|stem| self.buffered.is_some() && component(stem).is_ok())
+            && self.slots.keys().all(|slot| *slot < 32)
             && self
                 .slots
                 .values()
@@ -166,7 +172,12 @@ impl Objects {
             && self.visible.len() <= 128
             && self.buffered.as_ref().is_none_or(|v| v.len() <= 128)
     }
-    pub fn command(&mut self, vars: &mut Variables, arg: &str) -> Result<Change> {
+    pub fn command(
+        &mut self,
+        vars: &mut Variables,
+        arg: &str,
+        profile: crate::Profile,
+    ) -> Result<Change> {
         let (cmd, prefix) = NAMES
             .iter()
             .enumerate()
@@ -178,23 +189,36 @@ impl Objects {
         let mut fields = arg[prefix.len()..].trim().split(',').map(str::trim);
         match cmd {
             4 => {
-                self.buffered.get_or_insert_with(Vec::new);
+                // 0042d5f2 reads an optional background into the reset
+                // source. 0042cd11 in Marble64 only allocates the buffer.
+                if self.buffered.is_none() {
+                    let base = arg[prefix.len()..].trim();
+                    if profile == crate::Profile::Marble65 && !base.is_empty() {
+                        self.buffer_base = Some(component(base)?.to_owned());
+                    }
+                    self.buffered = Some(Vec::new());
+                }
                 return Ok(Change::Unchanged);
             }
             5 => {
                 self.buffered = None;
+                self.buffer_base = None;
                 return Ok(Change::Unchanged);
             }
             6 => {
                 if let Some(buf) = &mut self.buffered {
-                    buf.clone_from(&self.visible)
+                    if self.buffer_base.is_some() {
+                        buf.clear()
+                    } else {
+                        buf.clone_from(&self.visible)
+                    }
                 }
                 return Ok(Change::Unchanged);
             }
             8 => {
                 if let Some(buf) = &self.buffered {
                     self.visible.clone_from(buf);
-                    return Ok(Change::Draw);
+                    return Ok(Change::Show(self.buffer_base.clone()));
                 }
                 return Ok(Change::Unchanged);
             }
@@ -214,12 +238,18 @@ impl Objects {
         }
         let x = vars.eval(fields.next().context("missing object x")?)?;
         let y = vars.eval(fields.next().context("missing object y")?)?;
-        if let Some(param) = fields.next() {
+        // SET, FIX and ERA pass a fourth expression to the elapsed-time
+        // wait (0042d373 -> 00425dc8, 0042ca9f -> 00425388).
+        let delay = if let Some(param) = fields.next() {
+            let ms = u32::try_from(vars.eval(param)?).context("negative Marble object delay")?;
             ensure!(
-                vars.eval(param)? == 0 && fields.next().is_none(),
-                "unsupported object transition"
+                (cmd != 7 || ms == 0) && fields.next().is_none(),
+                "unexpected Marble object operand"
             );
-        }
+            ms
+        } else {
+            0
+        };
         let Some(image) = self.slots.get(&id) else {
             return Ok(Change::Unchanged);
         };
@@ -231,7 +261,7 @@ impl Objects {
             if let Some(at) = at {
                 self.visible.remove(at);
             }
-            return Ok(Change::Draw);
+            return Ok(Change::Draw(delay));
         }
         let list = match cmd {
             7 => {
@@ -253,7 +283,7 @@ impl Objects {
         Ok(if cmd == 7 {
             Change::Unchanged
         } else {
-            Change::Draw
+            Change::Draw(delay)
         })
     }
 }
@@ -261,7 +291,10 @@ impl Objects {
 fn native_object_selectors() {
     let mut obj = Objects::default();
     let mut v = Variables::default();
-    let Change::Load(id, name) = obj.command(&mut v, "load 7,A").unwrap() else {
+    let Change::Load(id, name) = obj
+        .command(&mut v, "load 7,A", crate::Profile::Marble64)
+        .unwrap()
+    else {
         panic!("load")
     };
     assert_eq!(id, 7);
@@ -283,14 +316,22 @@ fn native_object_selectors() {
         "b_set 7,10,20",
         "del 7",
     ] {
-        obj.command(&mut v, c).unwrap();
+        obj.command(&mut v, c, crate::Profile::Marble64).unwrap();
     }
     assert_eq!(obj.visible.len(), 1);
-    obj.command(&mut v, "b_show").unwrap();
-    obj.command(&mut v, "b_end").unwrap();
+    obj.command(&mut v, "b_show", crate::Profile::Marble64)
+        .unwrap();
+    obj.command(&mut v, "b_end", crate::Profile::Marble64)
+        .unwrap();
     assert_eq!(obj.visible.len(), 2);
     assert_eq!(obj.visible[1].x, 10);
     assert!(obj.slots.is_empty());
-    assert!(obj.command(&mut v, "load 32,B").is_err());
-    assert!(obj.command(&mut v, "load 1,../B").is_err());
+    assert!(
+        obj.command(&mut v, "load 32,B", crate::Profile::Marble64)
+            .is_err()
+    );
+    assert!(
+        obj.command(&mut v, "load 1,../B", crate::Profile::Marble64)
+            .is_err()
+    );
 }

@@ -51,7 +51,7 @@ impl Player {
                 TextInputSessionSpec {
                     capture: true,
                     max_committed_bytes: 256,
-                    cursor_area: Some([180, 260, 440, 40]),
+                    cursor_area: Some([161, 278, 206, 38]),
                     ..Default::default()
                 },
             ) {
@@ -146,18 +146,20 @@ impl Player {
                 index,
                 fields,
             } => {
+                let previous = *index;
                 let click = edges & buttons::MOUSE_LEFT != 0;
                 let x = input.pointer_x;
                 let y = input.pointer_y;
-                if click && (160..640).contains(&x) && (210..330).contains(&y) {
-                    *index = ((y - 210) / 60) as usize;
+                if click && (271..323).contains(&y) {
+                    if (154..382).contains(&x) {
+                        *index = 0;
+                    }
+                    if (399..639).contains(&x) {
+                        *index = 1;
+                    }
                 }
-                let action = (click
-                    && (352..392).contains(&y)
-                    && (160..640).contains(&x)
-                    && (x - 160) % 160 < 150)
-                    .then(|| (x - 160) / 160);
-                let cancel = cancel || action == Some(1);
+                let defaults = click && interface::inside(input, [156, 344, 161, 42]);
+                let ok = click && interface::inside(input, [478, 344, 161, 42]);
                 let committed = handle
                     .map(|id| h.take_text_input_committed(self.id, id))
                     .transpose()?
@@ -169,17 +171,17 @@ impl Player {
                 for c in committed.chars().filter(|c| !c.is_control()) {
                     edited.push(c);
                     let (bytes, _, invalid) = encoding_rs::SHIFT_JIS.encode(edited);
-                    if invalid || bytes.len() >= 64 {
+                    if invalid || bytes.len() > 8 {
                         edited.pop();
                     }
                 }
                 self.dirty = true;
                 if !cancel {
-                    if action == Some(0) {
+                    if defaults {
                         fields.clone_from(&s.default_names);
                         return Ok(VmYield::WaitForInput);
                     }
-                    if action == Some(2) || (edges & buttons::ENTER != 0 && *index == 1) {
+                    if ok || (edges & buttons::ENTER != 0 && *index == 1) {
                         // 0043eadd / 0044180b compare both slots against
                         // DEFAULT_NAME and DEFAULT_NAME2, even on reentry.
                         s.vars.system[6] = i32::from(s.default_names != *fields);
@@ -189,6 +191,20 @@ impl Player {
                             != 0
                         {
                             *index ^= 1;
+                        }
+                        if previous != *index
+                            && let Some(handle) = *handle
+                        {
+                            let spec = TextInputSessionSpec {
+                                capture: true,
+                                max_committed_bytes: 256,
+                                cursor_area: Some([161 + 250 * (*index as i32), 278, 206, 38]),
+                                ..Default::default()
+                            };
+                            match h.configure_text_input_session(self.id, handle, spec) {
+                                Ok(()) | Err(Error::Unsupported(_)) => {}
+                                Err(e) => return Err(e.into()),
+                            }
                         }
                         return Ok(VmYield::WaitForInput);
                     }
@@ -221,7 +237,11 @@ impl Player {
     }
 }
 impl Modal {
-    pub(super) fn draw(&self, put: &mut impl FnMut(u32, [i32; 4], Option<serde_json::Value>)) {
+    pub(super) fn draw(
+        &self,
+        put: &mut impl FnMut(u32, [i32; 4], Option<serde_json::Value>),
+        profile: crate::Profile,
+    ) {
         if let Self::Movie {
             path,
             visible: true,
@@ -268,47 +288,41 @@ impl Modal {
         let Self::Names { index, fields, .. } = self else {
             return;
         };
-        put(
-            PANEL,
-            [140, 188, 520, 220],
-            Some(json!({"kind":"solid","color":[14,24,38,245]})),
+        // TForm2 has two edit controls. Only the older form asks for a surname.
+        use interface::{button, label, panel};
+        panel(put, PANEL, [128, 158, 544, 250], [240, 240, 240, 255]);
+        panel(put, PANEL + 1, [128, 158, 544, 40], [201, 224, 245, 255]);
+        label(put, PANEL + 2, [146, 164, 500, 30], "名前の変更", 20);
+        label(
+            put,
+            PANEL + 3,
+            [155, 211, 510, 30],
+            "主人公の名前を入力してください。 （全角４文字以内）",
+            18,
         );
+        let names = if profile == crate::Profile::Marble64 {
+            ["姓", "名"]
+        } else {
+            ["名前", "ニックネーム"]
+        };
         for (i, name) in fields.iter().enumerate() {
-            let color = if *index == i {
-                [132, 202, 255, 255]
-            } else {
-                [255; 4]
-            };
-            let label = if i == 0 { "Family name" } else { "Given name" };
-            put(
-                PANEL + 1 + i as u32,
-                [160, 210 + i as i32 * 60, 480, 56],
-                Some(
-                    json!({"kind":"text","font":"default","size":22,"color":color,"text":format!("{label}   {name}")}),
-                ),
-            );
-        }
-        for (i, label) in ["Defaults", "Cancel (Esc)", "OK (Enter)"]
-            .iter()
-            .enumerate()
-        {
-            let x = 160 + i as i32 * 160;
-            let id = PANEL + 3 + i as u32 * 2;
-            let color = if i == 2 {
-                [27, 84, 166, 255]
-            } else {
-                [52, 66, 88, 255]
-            };
-            put(
-                id,
-                [x, 352, 150, 40],
-                Some(json!({"kind":"solid","color":color})),
-            );
-            put(
+            let id = PANEL + 4 + i as u32 * 4;
+            let x = 156 + i as i32 * 250;
+            label(put, id, [x, 243, 220, 27], names[i], 18);
+            panel(
+                put,
                 id + 1,
-                [x + 14, 360, 136, 30],
-                Some(json!({"kind":"text","font":"default","size":18,"text":label})),
+                [x, 273, 231, 47],
+                if *index == i {
+                    [33, 115, 193, 255]
+                } else {
+                    [166, 171, 176, 255]
+                },
             );
+            panel(put, id + 2, [x + 2, 275, 227, 43], [255; 4]);
+            label(put, id + 3, [x + 10, 281, 210, 36], name, 22);
         }
+        button(put, PANEL + 12, [156, 344, 161, 42], "デフォルト", false);
+        button(put, PANEL + 14, [478, 344, 161, 42], "ＯＫ", true);
     }
 }

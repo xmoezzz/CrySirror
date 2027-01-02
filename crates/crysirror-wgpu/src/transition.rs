@@ -34,6 +34,7 @@ pub(super) struct TransitionPipelines {
     wipe_layout: wgpu::BindGroupLayout,
     wipe_pipeline: wgpu::RenderPipeline,
     ordered_dither_pipeline: wgpu::RenderPipeline,
+    raster_pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     black: wgpu::TextureView,
     white: wgpu::TextureView,
@@ -201,22 +202,22 @@ impl TransitionPipelines {
             multisample: Default::default(),
             multiview_mask: None,
         });
-        let dither_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("engine ordered dither"),
-            source: wgpu::ShaderSource::Wgsl(crysirror_shaders::wgsl::ORDERED_DITHER.into()),
-        });
-        let ordered_dither_pipeline =
+        let retained = |label: &'static str, source: &'static str| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
-                label: Some("engine ordered dither"),
+                label: Some(label),
                 layout: Some(&wipe_pl),
                 vertex: wgpu::VertexState {
-                    module: &dither_shader,
+                    module: &shader,
                     entry_point: Some("vs_main"),
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &dither_shader,
+                    module: &shader,
                     entry_point: Some("fs_main"),
                     compilation_options: Default::default(),
                     targets: &[Some(raw_format.into())],
@@ -225,7 +226,10 @@ impl TransitionPipelines {
                 depth_stencil: None,
                 multisample: Default::default(),
                 multiview_mask: None,
-            });
+            })
+        };
+        let ordered_dither_pipeline = retained("engine ordered dither", crysirror_shaders::wgsl::ORDERED_DITHER);
+        let raster_pipeline = retained("raster sequence", crysirror_shaders::wgsl::RASTER_SEQUENCE);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("wipe sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -242,6 +246,7 @@ impl TransitionPipelines {
             wipe_layout,
             wipe_pipeline,
             ordered_dither_pipeline,
+            raster_pipeline,
             sampler,
             black: pixel(device, queue, [0, 0, 0, 255]),
             white: pixel(device, queue, [255; 4]),
@@ -445,6 +450,8 @@ impl Transitions {
                 pass.set_pipeline(
                     if t.code == crysirror_scene::layer::ORDERED_DITHER_TRANSITION_CODE {
                         &self.pipelines.ordered_dither_pipeline
+                    } else if t.code == crysirror_scene::layer::RASTER_SEQUENCE_TRANSITION_CODE {
+                        &self.pipelines.raster_pipeline
                     } else {
                         &self.pipelines.wipe_pipeline
                     },
@@ -536,7 +543,13 @@ mod tests {
 
     #[test]
     fn ordered_dither_shader_validates_without_a_gpu() {
-        let source = crysirror_shaders::wgsl::ORDERED_DITHER;
+        validate_shader(crysirror_shaders::wgsl::ORDERED_DITHER);
+    }
+    #[test]
+    fn raster_sequence_shader_validates_without_a_gpu() {
+        validate_shader(crysirror_shaders::wgsl::RASTER_SEQUENCE);
+    }
+    fn validate_shader(source: &str) {
         let module = naga::front::wgsl::parse_str(source).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),

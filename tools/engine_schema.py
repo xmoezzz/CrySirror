@@ -429,12 +429,54 @@ def validate_action_targets(entities,commands):
     for e in state.values():
         require(e.get('particles') is None or e.get('vfx') is None, 'choose either legacy particles or modular vfx')
 
+def raster_pattern(pattern):
+    """Discrete retained-scene kernels. Values are measured in canvas pixels or byte levels."""
+    interval = (1, 16384)
+    byte = (1, 255)
+    word = (0, 65535)
+    shapes = {
+        'blinds': dict(columns=bool, width=interval, stagger=bool),
+        'iris': dict(start=word, stride=interval),
+        'shuffled_tiles': dict(divisions=byte, window=byte),
+        'blend': dict(start=(0, 255), stride=byte),
+        'comb': dict(columns=bool, pairs=interval),
+        'squares': dict(half=interval, delay=word),
+        'sweep': dict(stride=interval),
+        'split_rows': dict(batch=interval, split_start=word, order_tail=word),
+        'channel_sweep': dict(stride=interval, increment=byte),
+        'diagonal': dict(width=interval, batch=(1, 65535)),
+        'fields': dict(levels=interval),
+        'split_slide': dict(stride=interval),
+        'push': dict(stride=interval),
+        'mosaic': {},
+        'zoom_blend': dict(stride=byte),
+        'drift_blend': dict(stride=byte, offset=(-32768, 32767)),
+        'star': dict(stride=interval, growth=word),
+        'rule': dict(asset=str, stride=byte),
+    }
+    require(isinstance(pattern, dict) and isinstance(pattern.get('kind'), str)
+            and pattern['kind'] in shapes, 'raster pattern')
+    fields = shapes[pattern['kind']]
+    obj(pattern, {'kind'} | set(fields))
+    for name, limits in fields.items():
+        if limits is bool:
+            flags(pattern, [name])
+        elif limits is str:
+            logical_path(pattern[name])
+        else:
+            require(integer(pattern[name], *limits), f'raster pattern {name}')
+
+
 def transition(t):
     """Shared transition spec. Native raw Siglus codes remain adapter policy."""
     obj(t,{'duration_ms','effect'},{'easing'})
     require(integer(t['duration_ms'],1,600000) and t.get('easing','linear') in ('linear','ease_in','ease_out','smooth'),'transition timing')
     e=t['effect']; require(isinstance(e,dict),'transition effect'); kind=e.get('kind')
-    if kind=='ordered_dither':
+    if kind=='raster_sequence':
+        obj(e, {'kind','pattern','steps'})
+        require(t.get('easing','linear')=='linear' and integer(e['steps'],1,16384),'raster clock')
+        raster_pattern(e['pattern'])
+    elif kind=='ordered_dither':
         obj(e,{'kind','cell','steps'},{'diagonal'});flags(e,['diagonal'])
         require(vector(e['cell'],2,lambda x:integer(x,1,8192)) and integer(e['steps'],1,65536),'ordered dither limits')
     elif kind=='crossfade':obj(e,{'kind'})
