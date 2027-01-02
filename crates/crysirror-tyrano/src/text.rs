@@ -778,6 +778,7 @@ impl Vm {
             "link" => {
                 if let Some(span) = self.set_current_span() {
                     self.stat.display_link = true;
+                    self.register_key_focus(span, &pm);
                     self.dom.node_mut(span).action = Some(crate::dom::Action::Tag { tag: "link".into(), pm: pm.clone() });
                 }
                 self.next();

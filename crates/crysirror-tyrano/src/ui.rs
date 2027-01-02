@@ -22,6 +22,8 @@ pub struct Keyframe {
 
 #[derive(Debug, Default)]
 pub struct Ui {
+    /// An even number of fullscreen requests in one frame cancels out.
+    pub(crate) toggle_fullscreen: bool,
     pub keyframes: BTreeMap<String, Keyframe>,
     pub current_keyframe: Option<String>,
     pub kanims: BTreeMap<u32, (Id, String, Pm, u32)>,
@@ -83,6 +85,7 @@ impl Vm {
         if !g(&pm, "enterimg").is_empty() {
             self.dom.node_mut(b).hover = Some(Self::image_path(g(&pm, "folder"), g(&pm, "enterimg")));
         }
+        self.register_key_focus(b, &pm);
         self.dom.add_class(b, "event-setting-element");
         self.dom.node_mut(b).action = Some(Action::Tag { tag: "button".into(), pm: pm.clone() });
         self.dom.append(target, b);
@@ -169,6 +172,7 @@ impl Vm {
             y => self.dom.style(b).top = crate::dom::parse_float(y).map(|v| v as f32),
         }
         self.set_name(b, g(&pm, "name"));
+        self.register_key_focus(b, &pm);
         self.dom.add_class(b, "event-setting-element");
         self.dom.node_mut(b).action = Some(Action::Tag { tag: "glink".into(), pm: pm.clone() });
         // 5.x+ `glink_config auto_place`: placed at `[s]`.
@@ -221,7 +225,12 @@ impl Vm {
     fn cancel_free_buttons(&mut self) {
         let free = self.stage.free;
         for b in self.dom.find_class(free, "event-setting-element") {
-            self.dom.remove_class(b, "event-setting-element");
+            for class in ["event-setting-element", "tyrano-focusable", "focus"] {
+                self.dom.remove_class(b, class);
+            }
+            for key in ["data-event-target", "data-event-storage", "data-event-tag", "data-event-pm", "tabindex"] {
+                self.dom.node_mut(b).attrs.remove(key);
+            }
             let n = self.dom.node_mut(b);
             n.action = None;
             n.hover = None;
@@ -413,24 +422,24 @@ impl Vm {
             self.ui.focus = hit.and_then(|h| std::iter::once(h).chain(self.dom.ancestors(h)).find(|c| crysirror_html::style::tag_of(self.dom.node(*c)) == "input"));
             match hit {
                 Some(h) if h == self.stage.event => self.click_event_layer(),
-                Some(h) => {
-                    // jQuery handlers on the element or its ancestors run
-                    // first (bubbling); a stopped event ends there.
-                    let mut stopped = false;
-                    let chain: Vec<Id> = std::iter::once(h).chain(self.dom.ancestors(h)).collect();
-                    if chain.iter().any(|c| self.dom.node(*c).attrs.contains_key("js-click")) {
-                        stopped = self.js_event(h, "click", x, y);
-                    }
-                    if !stopped
-                        && self.dom.alive(h)
-                        && let Some(a) = self.dom.node(h).action.clone()
-                        && a != Action::System("js".into())
-                    {
-                        self.activate(h, a)?;
-                    }
-                }
+                Some(h) => self.click_element(h, x, y)?,
                 None => {}
             }
+        }
+        Ok(())
+    }
+
+    /// Keyboard confirmation and pointer clicks share bubbling and cancellation.
+    pub(crate) fn click_element(&mut self, id: Id, x: f32, y: f32) -> Result<()> {
+        let listens = std::iter::once(id).chain(self.dom.ancestors(id))
+            .any(|c| self.dom.node(c).attrs.contains_key("js-click"));
+        if listens && self.js_event(id, "click", x, y) {
+            return Ok(());
+        }
+        if let Some(action) = self.dom.get(id).and_then(|n| n.action.clone())
+            && action != Action::System("js".into())
+        {
+            self.activate(id, action)?;
         }
         Ok(())
     }
@@ -875,7 +884,6 @@ impl Vm {
 
     /// Dispatch a DOM event to the page's jQuery handlers.
     fn js_event(&mut self, id: Id, ev: &str, x: f32, y: f32) -> bool {
-        self.sync_stat();
         let r = self.lend(|js| js.fire(id, ev, x, y));
         let _ = self.requests();
         match r {

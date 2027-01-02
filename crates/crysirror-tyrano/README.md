@@ -63,7 +63,11 @@ Release-dependent behaviour follows the profile's date:
   alertify. The page decides.
 * Keys: `__tyrano_key_config` (`data/system/KeyConfig.js`) by keyCode (4.x)
   or `KeyboardEvent.key` (4.50+ name form). Without it, the 2.x–3.x
-  built-ins apply.
+  built-ins apply. Keyboard focus follows `tabindex` for ordered navigation
+  and uses rendered element positions for directional navigation. Confirmation
+  dispatches the same click handlers as pointer input.
+* `kag.menu.screenFull()`, `[screen_full]` and the fullscreen role toggle the
+  current host window mode. A host without a window reports the limitation.
 
 ## Modules
 
@@ -74,7 +78,7 @@ Release-dependent behaviour follows the profile's date:
 | [`text.rs`](src/text.rs) | Message flow, character reveal, fonts, `[delay]`/`[nowait]`, `[message_config]`, ruby, `[ptext]`, `[link]`, `[graph]`, glyphs, backlog |
 | [`chara.rs`](src/chara.rs), [`parts.rs`](src/parts.rs) | `kag.tag_ext` characters: config, new/face/show/hide/mod/move, automatic positions, `chara_ptext` voices, `[chara_layer]` parts and frame animations |
 | [`ui.rs`](src/ui.rs) | Buttons, glinks (`glink_config`, auto placement), `[clickable]`, pointer and jQuery events, `[anim]`/`[wa]`, `[keyframe]`/`[kanim]` (held at its end), `[xanim]`/`[stop_xanim]` |
-| [`keys.rs`](src/keys.rs) | `kag.key_mouse`: key configuration actions (`next`/`ok`, `cancel`, `hidemessage`, `holdskip`, `skip`, `auto`, `save`, `load`, `menu`, `title`, `backlog`, `qsave`/`qload`, `sleepgame`), right/middle button and wheel |
+| [`keys.rs`](src/keys.rs) | `kag.key_mouse`: key configuration actions (`next`/`ok`, `cancel`, `hidemessage`, `holdskip`, `skip`, `auto`, `save`, `load`, `menu`, `title`, `backlog`, `qsave`/`qload`, `sleepgame`, `focus_*`, `fullscreen`), right/middle button and wheel |
 | [`modal.rs`](src/modal.rs) | `[dialog]` (alert/confirm/input), `[close ask=true]`, back-to-title questions, page `$.alert`/`$.confirm`/`$.prompt`: the page's remodal box or alertify markup |
 | [`fuki.rs`](src/fuki.rs) | `[fuki_start]`/`[fuki_stop]`/`[fuki_chara]`: bubble size from its text, placement by the speaker, tails as `::after`/`::before` border triangles |
 | [`audio.rs`](src/audio.rs), [`popopo.rs`](src/popopo.rs) | BGM/SE slots, fades, volumes, waits; `[popopo]` blips (Web Audio oscillator shapes and gain automation over shared `crysirror-audio` generators, or SE files) |
@@ -82,7 +86,7 @@ Release-dependent behaviour follows the profile's date:
 | [`fx.rs`](src/fx.rs) | `[layermode]`, `[filter]`, `[camera]`, `[mask]`, marks, log control, `[edit]`/`[commit]`, `[mtext]`, voices, `[web]`/`[close]`, unavailable-device tags |
 | [`movie.rs`](src/movie.rs) | `[movie]`, `[bgmovie]`, `[layermode_movie]` over the media service |
 | [`anim.rs`](src/anim.rs) | Tweens (jQuery and Penner easings), CSS animations, timers, counters |
-| [`js.rs`](src/js.rs), [`jq.rs`](src/jq.rs) | Boa prelude (`TYRANO`/`TG`, `kag.ftag`, script tags in JS), the jQuery subset over the lent document, timers, `localStorage`, `$.lang` |
+| [`js.rs`](src/js.rs), [`jq.rs`](src/jq.rs) | Boa prelude (`TYRANO`/`TG`, `kag.ftag`, script tags in JS), the jQuery subset over the lent document, game-local AJAX callbacks, event metadata, timers, `localStorage`, `$.lang` |
 | [`three.rs`](src/three.rs) | `kag.tag_three.js` and `ThreeModel`: the scene graph (objects, groups, clones, Euler transforms, `visible`, material opacity), `[3d_init]`, models (glTF/GLB files, OBJ/MTL, three.js JSON with Raptex events and the placeholder block), primitives, sprites, images, show/hide/delete, `[3d_anim]`, `[3d_scene]`, `[3d_camera]`, `[3d_motion]`, saves (`three_save` replayed by `_tag`) |
 | [`three_world.rs`](src/three_world.rs) | `updateFrame` (mixers, tweens, fades) and the World commands: entities, lights, camera, environment; picking geometry |
 | [`three_input.rs`](src/three_input.rs) | `initEvent` per release, `[3d_fps_control]`, `[3d_gyro]` (mouse on a PC), the inspectors (`[3d_debug_camera]`, `[3d_debug]` orbit, `[3d_debug_bk]`), lights, `[3d_bg360]`, text planes, positional sounds, video textures |

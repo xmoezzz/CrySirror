@@ -68,6 +68,7 @@ struct Tick {
 
 #[derive(Default)]
 struct Output {
+    toggle_fullscreen: bool,
     layers: Option<Vec<J>>,
     audio: Vec<crate::audio::Command>,
     movies: Vec<crate::movie::Command>,
@@ -91,7 +92,7 @@ impl VmFactory for Factory {
         let config: Config = serde_json::from_value(spec.config.clone())?;
         anyhow::ensure!(config.canvas.iter().all(|s| (64..=8192).contains(s)), "TyranoScript canvas size");
         Profiles::builtin().select(&config.version)?;
-        Ok(Box::new(Adapter { client, config, session: None, preparing: None, halted: false, awaiting: false, layers: ShownLayers::default(), log: VecDeque::new(), audio_tickets: BTreeMap::new(), playing: BTreeSet::new(), movies: BTreeSet::new(), surfaces: Vec::new(), text_session: None, models: BTreeMap::new() }))
+        Ok(Box::new(Adapter::new(client, config)))
     }
 }
 
@@ -270,7 +271,16 @@ fn run_script(config: Config, files: Files, images: Arc<dyn crysirror_core::serv
                 vm.sf_dirty = false;
                 saves.push((SF_FILE.into(), serde_json::to_vec(&vm.sf_json())?));
             }
-            let output = Output { layers: Some(layers), audio: std::mem::take(&mut vm.audio.out), movies: std::mem::take(&mut vm.movies.out), saves, log: std::mem::take(&mut vm.log), text_area: vm.text_area(), three };
+            let output = Output {
+                toggle_fullscreen: std::mem::take(&mut vm.ui.toggle_fullscreen),
+                layers: Some(layers),
+                audio: std::mem::take(&mut vm.audio.out),
+                movies: std::mem::take(&mut vm.movies.out),
+                saves,
+                log: std::mem::take(&mut vm.log),
+                text_area: vm.text_area(),
+                three,
+            };
             if let Some(e) = vm.halted.take() {
                 let _ = out.send(FromScript::Exit(output, Err(e)));
                 return Ok(());
@@ -284,6 +294,25 @@ fn run_script(config: Config, files: Files, images: Arc<dyn crysirror_core::serv
 }
 
 impl Adapter {
+    fn new(client: ClientId, config: Config) -> Self {
+        Adapter {
+            client,
+            config,
+            session: None,
+            preparing: None,
+            halted: false,
+            awaiting: false,
+            layers: ShownLayers::default(),
+            log: VecDeque::new(),
+            audio_tickets: BTreeMap::new(),
+            playing: BTreeSet::new(),
+            movies: BTreeSet::new(),
+            surfaces: Vec::new(),
+            text_session: None,
+            models: BTreeMap::new(),
+        }
+    }
+
     fn note(&mut self, msg: String) {
         if std::env::var_os("CRYSIRROR_TYRANO_TRACE").is_some() {
             eprintln!("tyrano: {msg}");
@@ -382,8 +411,15 @@ impl Adapter {
             }
             self.layers.changes(frame)
         });
-        if !layers.is_empty() || !world.is_empty() {
-            host.submit_engine(self.client, 1, json!({"layers": layers, "world": world}).to_string().as_bytes())?;
+        let mut ui = Vec::new();
+        if out.toggle_fullscreen {
+            match host.window_fullscreen(self.client)? {
+                Some(enabled) => ui.push(crysirror_scene::ui::UiCommand::SetFullscreen { enabled: !enabled }),
+                None => self.note("fullscreen unavailable on this host".into()),
+            }
+        }
+        if !layers.is_empty() || !world.is_empty() || !ui.is_empty() {
+            host.submit_engine(self.client, 1, json!({"layers": layers, "world": world, "ui": ui}).to_string().as_bytes())?;
         }
         for id in releases {
             if let Some(p) = self.models.remove(&id) {
@@ -584,5 +620,74 @@ impl VmAdapter for Adapter {
 impl Drop for Adapter {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::service::FileSystem;
+    use crysirror_scene::{ServiceBatch, ui::UiCommand};
+
+    #[derive(Default)]
+    struct Window {
+        fullscreen: Option<bool>,
+        requested: Vec<bool>,
+    }
+
+    impl FileSystem for Window {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> Result<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> Result<()> {
+            Err(Error::Unsupported("test storage"))
+        }
+    }
+
+    impl HostServices for Window {
+        fn submit(&mut self, _: ClientId, _: &[crysirror_core::state::Command]) -> Result<()> {
+            unreachable!()
+        }
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn window_fullscreen(&self, client: ClientId) -> Result<Option<bool>> {
+            assert_eq!(client, ClientId(7));
+            Ok(self.fullscreen)
+        }
+        fn submit_engine(&mut self, client: ClientId, schema: u32, data: &[u8]) -> Result<()> {
+            assert_eq!((client, schema), (ClientId(7), 1));
+            let batch: ServiceBatch = serde_json::from_slice(data).unwrap();
+            let [UiCommand::SetFullscreen { enabled }] = batch.ui.as_slice() else {
+                panic!("expected one fullscreen request")
+            };
+            self.requested.push(*enabled);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fullscreen_uses_current_host_mode_even_without_new_layers() {
+        let config = Config {
+            version: "6.00".into(),
+            root: String::new(),
+            canvas: [800, 600],
+            first: first(),
+        };
+        let mut adapter = Adapter::new(ClientId(7), config);
+        let mut host = Window::default();
+        for mode in [None, Some(false), Some(true)] {
+            host.fullscreen = mode;
+            adapter
+                .apply(
+                    &mut host,
+                    Output {
+                        toggle_fullscreen: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(host.requested, [true, false]);
     }
 }

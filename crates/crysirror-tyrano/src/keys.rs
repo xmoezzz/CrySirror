@@ -12,8 +12,8 @@
 //! the message window.
 //!
 //! The host's buttons are mapped to their browser `keyCode`/`key`.
-//! Gestures, gamepads, the virtual mouse and keyboard focus movement
-//! have no input here; actions using them are reported once.
+//! Keyboard focus follows the plugin tab order. Unsupported actions are reported once.
+use crate::dom::Id;
 use crate::vm::{Pm, Vm};
 use anyhow::Result;
 use crysirror_core::service::buttons as b;
@@ -212,9 +212,92 @@ impl Vm {
         !self.modal_open() && !self.menu.open && !(self.dom.node(free).style.display && !self.dom.node(free).children.is_empty()) && (self.event_layer_shown() || self.stat.is_strong_stop)
     }
 
+    // Built-in button, glink and link tags started carrying keyfocus in 5.15.
+    pub(crate) fn register_key_focus(&mut self, id: Id, pm: &Pm) {
+        let Some(value) = pm.get("keyfocus") else { return };
+        if value == "false" || self.cfg("useKeyFocus") == "false" {
+            return;
+        }
+        self.dom.add_class(id, "tyrano-focusable");
+        let index = value.parse::<i32>().unwrap_or_default();
+        self.dom.node_mut(id).attrs.insert("tabindex".into(), index.to_string());
+    }
+
+    fn focus_targets(&self) -> Vec<Id> {
+        if self.modal_open() {
+            return Vec::new();
+        }
+        let root = if self.menu.open { self.stage.menu } else { self.dom.root };
+        let mut ids = self.dom.find_class(root, "tyrano-focusable");
+        ids.retain(|&id| {
+            let node = self.dom.node(id);
+            node.attrs.contains_key("tabindex") && node.style.pointer_events && self.dom.shown(id)
+        });
+        ids.sort_by_key(|&id| self.dom.node(id).attrs["tabindex"].parse::<i32>().unwrap_or(0));
+        ids
+    }
+
+    fn focus_center(&self, id: Id) -> [f32; 2] {
+        let bounds = self.hits.borrow();
+        if let Some(hit) = bounds.iter().rev().find(|h| h.node == id) {
+            let [x, y, w, h] = hit.rect;
+            return [x + w * 0.5, y + h * 0.5];
+        }
+        let style = &self.dom.node(id).style;
+        [style.left.unwrap_or_default(), style.top.unwrap_or_default()]
+    }
+
+    fn move_key_focus(&mut self, name: &str, pm: &Pm) -> Result<()> {
+        let ids = self.focus_targets();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let current = ids.iter().position(|&id| self.dom.node(id).has_class("focus"));
+        let target = match (name, current) {
+            ("focus_index", _) => pm
+                .get("index")
+                .map_or(Some(1), |s| s.parse::<usize>().ok())
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| ids.get(i).copied()),
+            (_, None) => ids.first().copied(),
+            ("focus_prev", Some(i)) => Some(ids[(i + ids.len() - 1) % ids.len()]),
+            ("focus_next", Some(i)) => Some(ids[(i + 1) % ids.len()]),
+            (_, Some(i)) => {
+                let [x, y] = self.focus_center(ids[i]);
+                let choices = ids.iter().filter_map(|&id| {
+                    let [u, v] = self.focus_center(id);
+                    let (ahead, across) = match name {
+                        "focus_left" => (x - u, v - y),
+                        "focus_right" => (u - x, v - y),
+                        "focus_up" => (y - v, u - x),
+                        _ => (v - y, u - x),
+                    };
+                    (ahead > 0.).then(|| (id, ahead + across * across / ahead))
+                });
+                choices.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(id, _)| id)
+            }
+        };
+        if let Some(id) = target {
+            self.lend(|js| js.focus_element(Some(id))).map_err(anyhow::Error::msg)?;
+            self.requests()?;
+        }
+        Ok(())
+    }
+
     fn key_role(&mut self, name: &str, pm: &Pm, bit: u64) -> Result<()> {
         match name {
+            "focus_index" | "focus_next" | "focus_prev" | "focus_left" | "focus_right" | "focus_up" | "focus_down" => {
+                self.move_key_focus(name, pm)?;
+            }
             "next" | "ok" => {
+                if name == "ok"
+                    && let Some(id) = self.focus_targets().into_iter().find(|&id| self.dom.node(id).has_class("focus"))
+                {
+                    let [x, y] = self.focus_center(id);
+                    self.stat.is_skip = false;
+                    self.stat.is_auto = false;
+                    return self.click_element(id, x, y);
+                }
                 if self.modal_open() {
                     return self.modal_click("modal:ok");
                 }

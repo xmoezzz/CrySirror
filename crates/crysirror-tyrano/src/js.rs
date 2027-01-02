@@ -346,6 +346,11 @@ impl Js {
         self.call("__dom_fire", &[JsValue::from(id as f64), JsValue::from(JsString::from(ev)), JsValue::from(x as f64), JsValue::from(y as f64)]).map(|v| v.to_boolean())
     }
 
+    pub(crate) fn focus_element(&mut self, id: Option<usize>) -> std::result::Result<(), String> {
+        let target = id.map_or_else(JsValue::null, |i| JsValue::from(i as f64));
+        self.call("__tyrano_focus", &[target]).map(|_| ())
+    }
+
     pub fn has_handler(&mut self, id: usize, ev: &str) -> bool {
         self.call("__dom_has", &[JsValue::from(id as f64), JsValue::from(JsString::from(ev))]).is_ok_and(|v| v.to_boolean())
     }

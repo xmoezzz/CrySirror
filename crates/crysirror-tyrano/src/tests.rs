@@ -514,3 +514,125 @@ fn a_plug_in_sets_the_texts_of_the_confirm_box() {
     run(&mut v, 100);
     assert!(!v.dom.descendants(v.dom.root).into_iter().any(|n| v.dom.text(n) == "Delete"));
 }
+
+#[test]
+fn ordinary_scripts_and_expressions_see_the_current_locate() {
+    let script = r#"[locate x=30 y=40]
+[iscript]
+f.first = TYRANO.kag.stat.locate.x + ":" + TYRANO.kag.stat.locate.y;
+TYRANO.kag.stat.font.extra = "plugin";
+[endscript]
+[locate x=99]
+[eval exp="f.second = TYRANO.kag.stat.locate.x + ':' + TYRANO.kag.stat.font.extra"]
+[s]
+"#;
+    let mut vm = vm("6.00", &[("data/scenario/first.ks", script)]);
+    run(&mut vm, 100);
+    assert_eq!(vm.errors, 0);
+    assert_eq!(vm.emb_string("f.first"), "30:40");
+    assert_eq!(vm.emb_string("f.second"), "99:plugin");
+}
+
+#[test]
+fn runtime_event_metadata_can_be_serialized_and_removed() {
+    let script = r#"[iscript]
+var j = $("<div></div>"), events = TYRANO.kag.event;
+events.addEventElement({j_target:j, tag:"glink", storage:"file.ks", target:"*choice", pm:{text:"Next", target:"*choice"}});
+f.tag = j.attr("data-event-tag") + ":" + j.attr("data-event-storage") + ":" + j.attr("data-event-target");
+f.pm = JSON.parse(j.attr("data-event-pm")).text;
+f.serialized = j.outerHTML();
+events.removeEventAttr(j);
+f.removed = !j.hasClass("event-setting-element") && j.attr("data-event-pm") === undefined;
+[endscript]
+[s]
+"#;
+    let mut vm = vm("6.00", &[("data/scenario/first.ks", script)]);
+    run(&mut vm, 100);
+    assert_eq!(vm.errors, 0);
+    assert_eq!(vm.emb_string("f.tag"), "glink:file.ks:*choice");
+    assert_eq!(vm.emb_string("f.pm"), "Next");
+    assert!(vm.emb_string("f.serialized").contains("data-event-pm="));
+    assert_eq!(vm.emb_string("f.removed"), "true");
+}
+
+#[test]
+fn script_buttons_follow_tab_order_and_confirm_only_the_focused_choice() {
+    use crysirror_core::service::buttons as b;
+    let script = r#"[iscript]
+window.__tyrano_key_config = {key:{Tab:"focus_next",Enter:"ok",ArrowLeft:"focus_left",ArrowRight:"focus_right"}};
+var k = TYRANO.kag, layer = k.layer.getFreeLayer();
+k.config.useKeyFocus = "true";
+f.log = "";
+function choice(name, pos, index) {
+    var j = $("<div></div>").addClass(name).css({position:"absolute",left:pos+"px",top:"20px",width:"60px",height:"30px"});
+    layer.append(j);
+    k.makeFocusable(j, index);
+    j.on("focusin",function(){f.log += "+"+name;}).on("focusout",function(){f.log += "-"+name;});
+    j.click(function(){ f.log += "!"+name; k.makeUnfocusable(j); });
+    return j;
+}
+choice("second",120,"2");
+choice("first",10,"1");
+choice("off",200,"false");
+choice("hidden",300,"0").hide();
+layer.show();
+[endscript]
+[s]
+"#;
+    let mut vm = vm("6.00", &[("data/scenario/first.ks", script)]);
+    run(&mut vm, 100);
+    vm.draw();
+    for key in [b::TAB, b::RIGHT, b::ENTER, b::ENTER, b::TAB] {
+        vm.buttons(0, key).unwrap();
+    }
+    assert_eq!(vm.errors, 0);
+    assert_eq!(vm.emb_string("f.log"), "+first-first+second!second-second+first");
+    assert_eq!(vm.emb_string("$('.second').attr('tabindex')"), "undefined");
+    assert_eq!(vm.emb_string("$('.off').hasClass('tyrano-focusable')"), "false");
+}
+
+#[test]
+fn fullscreen_script_tag_and_menu_share_one_toggle() {
+    let mut vm = vm(
+        "6.00",
+        &[(
+            "data/scenario/first.ks",
+            "[iscript]\nTYRANO.kag.menu.screenFull();\n[endscript]\n[s]\n",
+        )],
+    );
+    run(&mut vm, 100);
+    assert!(vm.ui.toggle_fullscreen);
+    vm.role("fullscreen", &Default::default()).unwrap();
+    assert!(!vm.ui.toggle_fullscreen);
+    let mut tagged = self::vm("6.00", &[("data/scenario/first.ks", "[screen_full]\n[s]\n")]);
+    run(&mut tagged, 100);
+    assert!(tagged.ui.toggle_fullscreen);
+    assert_eq!(tagged.errors, 0);
+}
+
+#[test]
+fn keyboard_focus_can_activate_a_native_glink() {
+    use crysirror_core::service::buttons as b;
+    let script = r#"[iscript]
+window.__tyrano_key_config = {key:{Tab:"focus_next",Enter:"ok"}};
+TYRANO.kag.config.useKeyFocus = "true";
+[endscript]
+[glink text="Skip" keyfocus="false" target="*skip"]
+[glink text="Choose" keyfocus="1" target="*chosen"]
+[s]
+*skip
+[eval exp="f.which=0"]
+[s]
+*chosen
+[eval exp="f.which=1"]
+[s]
+"#;
+    let mut vm = vm("6.00", &[("data/scenario/first.ks", script)]);
+    run(&mut vm, 100);
+    vm.draw();
+    vm.buttons(0, b::TAB).unwrap();
+    vm.buttons(0, b::ENTER).unwrap();
+    run(&mut vm, 200);
+    assert_eq!(vm.errors, 0);
+    assert_eq!(vm.emb_string("f.which"), "1");
+}

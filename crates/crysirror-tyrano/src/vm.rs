@@ -304,11 +304,7 @@ impl Vm {
         let dom = std::mem::take(&mut self.dom);
         crate::jq::lend(dom, self.files.clone());
         let index = self.index;
-        self.js.stat_set("current_layer", json!(self.stat.current_layer));
-        self.js.stat_set("current_page", json!(self.stat.current_page));
-        self.js.stat_set("is_strong_stop", json!(self.stat.is_strong_stop));
-        self.js.stat_set("is_skip", json!(self.stat.is_skip));
-        self.js.stat_set("is_auto", json!(self.stat.is_auto));
+        self.sync_stat();
         let _ = self.js.set_json("TYRANO.kag.ftag.current_order_index", &json!(index));
         let r = f(&mut self.js);
         self.dom = crate::jq::reclaim();
@@ -341,9 +337,8 @@ impl Vm {
         self.lend(|js| js.eval_global(src, path))
     }
 
-    /// The scenario's tags as `ftag.array_tag` (`{name, pm, line}`).
     /// Show scripts the state of the engine (`kag.stat`) before they run.
-    pub(crate) fn sync_stat(&mut self) {
+    fn sync_stat(&mut self) {
         let stat = &self.stat;
         let state = json!({
             "is_strong_stop": stat.is_strong_stop, "is_stop": stat.is_stop, "is_skip": stat.is_skip, "is_auto": stat.is_auto,
@@ -352,12 +347,16 @@ impl Vm {
             "locate": {"x": stat.locate.0, "y": stat.locate.1},
         });
         let font = json!({"face": self.text.font.face});
-        if self.shown_stat != (state.clone(), font.clone()) {
-            let _ = self.js.merge_stat(&state, &font);
+        if self.shown_stat.0 != state || self.shown_stat.1 != font {
+            if let Err(error) = self.js.merge_stat(&state, &font) {
+                self.error(format!("sync kag.stat: {error}"));
+                return;
+            }
             self.shown_stat = (state, font);
         }
     }
 
+    /// The scenario's tags as `ftag.array_tag` (`{name, pm, line}`).
     fn sync_array_tag(&mut self) {
         let tags: Vec<J> = self
             .scenario
@@ -639,7 +638,6 @@ impl Vm {
         if self.js_tags.contains(&name) {
             let pm = self.convert_entity(raw);
             self.sync_array_tag();
-            self.sync_stat();
             if let Err(e) = self.lend(|js| js.run_tag(&name, &pm)) {
                 self.error(format!("[{name}] (script tag): {e}"));
                 self.next();
@@ -1024,6 +1022,7 @@ impl Vm {
                     self.hide_message_layers();
                 }
             }
+            "fullscreen" => self.ui.toggle_fullscreen ^= true,
             "back_title" => self.restart = true,
             "push_log" => self.push_log(d["text"].as_str().unwrap_or(""), d["join"].as_bool() == Some(true)),
             "stop_flag" => {
@@ -1318,7 +1317,11 @@ impl Vm {
                 self.next();
             }
             "preload" | "unload" | "wait_preload" => self.next(),
-            "closeconfirm_on" | "closeconfirm_off" | "cursor" | "screen_full" | "apply_local_patch" | "check_web_patch" | "set_resizecall" | "loading_log" | "dialog_config" | "dialog_config_ok" | "dialog_config_ng" | "dialog_config_filter" | "mode_effect" | "lang_set" | "body" | "sysview" => {
+            "screen_full" => {
+                self.ui.toggle_fullscreen ^= true;
+                self.next();
+            }
+            "closeconfirm_on" | "closeconfirm_off" | "cursor" | "apply_local_patch" | "check_web_patch" | "set_resizecall" | "loading_log" | "dialog_config" | "dialog_config_ok" | "dialog_config_ng" | "dialog_config_filter" | "mode_effect" | "lang_set" | "body" | "sysview" => {
                 self.host_only(name, &pm);
                 self.next();
             }

@@ -606,7 +606,7 @@ impl Vm {
                 p.insert("next".into(), "false".into());
                 self.sleepgame(&p)?;
             }
-            "fullscreen" => self.note("fullscreen: the host owns the window"),
+            "fullscreen" => self.ui.toggle_fullscreen ^= true,
             r => self.error(format!("button role {r} is not implemented")),
         }
         Ok(())

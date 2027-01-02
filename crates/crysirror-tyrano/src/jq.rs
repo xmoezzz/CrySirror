@@ -580,6 +580,8 @@ const JQUERY: &str = r##"
         var e = cache[id];
         if (!e) {
             e = { __id: id, nodeType: 1 };
+            e.focus = function () { $(this).focus(); };
+            e.blur = function () { $(this).blur(); };
             e.getAttribute = function (k) { return __dom_get(id, "attr", k); };
             e.setAttribute = function (k, v) { __dom_set(id, "attr", k, v); };
             Object.defineProperty(e, "offsetHeight", { get: function () { return parseFloat(__dom_get(id, "css", "height")) || 0; } });
@@ -700,7 +702,31 @@ const JQUERY: &str = r##"
     fn.offset = function () { return { left: parseFloat(this.css("left")) || 0, top: parseFloat(this.css("top")) || 0 }; };
     fn.position = fn.offset;
     fn.scrollTop = function (v) { if (v === undefined) return parseFloat(this.attr("data-scroll-top")) || 0; return this.attr("data-scroll-top", v); };
-    fn.focus = function () { return this; }; fn.blur = function () { return this; }; fn.focusable = function () { return this; };
+    // The focus class lives in the same document used by keyboard navigation.
+    global.__tyrano_focus = function (id) {
+        $(".tyrano-focusable").each(function () {
+            if (this.__id !== id && $(this).hasClass("focus")) $(this).blur();
+        });
+        if (id == null) return;
+        var j = $(el(id));
+        if (j.hasClass("tyrano-focusable") && !j.hasClass("focus")) {
+            j.addClass("focus").trigger("focus").trigger("focusin");
+            if (TYRANO.kag.config.keyFocusWithHoverStyle === "true") j.trigger("mouseenter");
+        }
+    };
+    fn.focus = function () {
+        if (this.length) global.__tyrano_focus(this[0].__id);
+        return this;
+    };
+    fn.blur = function () {
+        return this.each(function () {
+            var j = $(this);
+            if (!j.hasClass("focus")) return;
+            j.removeClass("focus").trigger("blur").trigger("focusout");
+            if (TYRANO.kag.config.keyFocusWithHoverStyle === "true") j.trigger("mouseleave");
+        });
+    };
+    fn.focusable = function (index) { TYRANO.kag.makeFocusable(this, index); return this; };
     fn.on = function (ev, a, b) {
         var f = typeof a === "function" ? a : b; if (!f) return this;
         var names = String(ev).split(/\s+/);
@@ -909,11 +935,30 @@ TYRANO.kag.weaklyStop = function () { __tyrano_request("stop_flag", { weak: true
 TYRANO.kag.cancelWeakStop = function () { __tyrano_request("stop_flag", { weak: true, on: false }); };
 TYRANO.kag.stronglyStop = function () { __tyrano_request("stop_flag", { weak: false, on: true }); };
 TYRANO.kag.cancelStrongStop = function () { __tyrano_request("stop_flag", { weak: false, on: false }); };
-TYRANO.kag.event = { addEventElement: function () {} };
+TYRANO.kag.event = {
+    addEventElement: function (o) {
+        var j = o.j_target.addClass("event-setting-element");
+        j.attr("data-event-tag", o.tag);
+        j.attr("data-event-target", o.target);
+        j.attr("data-event-storage", o.storage);
+        j.attr("data-event-pm", JSON.stringify(o.pm));
+    },
+    removeEventAttr: function (j) {
+        j.removeClass("event-setting-element").removeAttr("data-event-tag")
+            .removeAttr("data-event-target").removeAttr("data-event-storage").removeAttr("data-event-pm");
+    }
+};
 TYRANO.kag.setElmCursor = function (j, cursor) { j.css("cursor", cursor); };
-TYRANO.kag.makeFocusable = TYRANO.kag.makeUnfocusable = function () {};
+TYRANO.kag.makeFocusable = function (j, index) {
+    if (TYRANO.kag.config.useKeyFocus === "false" || index === "false") return;
+    j.attr("tabindex", parseInt(index, 10) || 0).addClass("tyrano-focusable");
+};
+TYRANO.kag.makeUnfocusable = function (j) {
+    if (TYRANO.kag.config.useKeyFocus === "false") return;
+    j.blur().removeAttr("tabindex").removeClass("tyrano-focusable");
+};
 TYRANO.kag.backTitle = function () { __tyrano_request("back_title", {}); };
-TYRANO.kag.menu.screenFull = function () {};
+TYRANO.kag.menu.screenFull = function () { __tyrano_request("fullscreen", {}); };
 TYRANO.kag.layer.showEventLayer = function () { __tyrano_request("event_layer", { on: true }); };
 TYRANO.kag.layer.hideEventLayer = function () { __tyrano_request("event_layer", { on: false }); };
 TYRANO.kag.layer.showMessageLayers = function () { __tyrano_request("message_layers", { on: true }); };
