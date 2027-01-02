@@ -253,7 +253,7 @@ mod macos {
             return;
         };
         let link = REPOSITORY.trim_start_matches("https://");
-        let text = format!("{game}\nEngine: {engine}\n\nBy xmoe\n{link}");
+        let text = format!("{game}\nEngine: {engine}\n\nBy xmoe and Contributors\n{link}");
         let units = |s: &str| s.encode_utf16().count();
         let all = NSRange::new(0, units(&text));
         let tail = NSRange::new(all.length - units(link), units(link));
