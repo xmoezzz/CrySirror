@@ -5,7 +5,25 @@ use crate::machine::comment_ops::CommentRequest;
 use crysirror_text::reveal::pixel_curtain::PixelCurtain;
 const ROOT: u32 = 0x3d00_0000;
 const BASE: u32 = ROOT + 0x1000;
-const BUILD_SHA: &str = "178ee9a5e34356b11942213e2e32a34afe4933c90d563bf5a3d6402250f54ab7";
+/// The programs whose speaker names are known: SHA-256, and the address of each
+/// name in the order of the rows in the chat log.
+const BUILDS: [(&str, [u64; 11]); 2] = [
+    (
+        "178ee9a5e34356b11942213e2e32a34afe4933c90d563bf5a3d6402250f54ab7",
+        [
+            0x492c20, 0x492c18, 0x492c10, 0x492c08, 0x492c00, 0x492bf8, 0x492bf0, 0x492be8,
+            0x48b92c, 0x492be0, 0x492bd8,
+        ],
+    ),
+    // A trial of 2018.
+    (
+        "3644133cfe341e31233ebd460050cb1fd73005c7ef228f0831eeb269bfcfc9a2",
+        [
+            0x48c4d4, 0x48c4cc, 0x48c4a4, 0x48c4c4, 0x48c4bc, 0x48c4b4, 0x48c4ac, 0x48f668,
+            0x48c49c, 0x48c494, 0x48c48c,
+        ],
+    ),
+];
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Row {
     text: String,
@@ -189,14 +207,11 @@ pub(super) fn load_comment_metadata(storage: &dyn ClientStorage) -> Result<Vec<S
             .iter()
             .map(|v| format!("{v:02x}"))
             .collect::<String>();
-        if digest != BUILD_SHA {
+        let Some((_, addresses)) = BUILDS.iter().find(|(build, _)| digest == *build) else {
             continue;
-        }
+        };
         let mut table = vec![];
-        for address in [
-            0x492c20, 0x492c18, 0x492c10, 0x492c08, 0x492c00, 0x492bf8, 0x492bf0, 0x492be8,
-            0x48b92c, 0x492be0, 0x492bd8,
-        ] {
+        for &address in addresses {
             let raw = pe.va_slice(address, 8)?;
             let end = raw
                 .iter()
