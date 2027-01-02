@@ -1397,98 +1397,52 @@ pub(super) fn bitperm_encode(input: &[u8], seed: u32) -> Vec<u8> {
         .collect()
 }
 
-// A bounded MSVC clear-bootstrap layout. All addresses and seed words are
-// read from the module. Section names and game identities are not selectors.
-#[derive(Clone, Debug)]
+/// The clear start code of a module that decodes its own generator section.
+/// All values are read from that code. Section names and game identities are
+/// not selectors.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BitpermBootstrap {
     seed: u32,
+    /// Permutation of each state (`state & 3`).
     order: [u8; 4],
+    /// The state moves on after the byte, not before it.
+    post: bool,
+    /// Arithmetic shift of the state.
+    signed: bool,
 }
-const SIGNED_POST_UPDATE: &[u8] = &[
-    0x8d, 0x0c, 0xff, 0xc1, 0xe1, 0x04, 0x2b, 0xcf, 0x8d, 0x0c, 0x89, 0x8d, 0x0c, 0xc9, 0xd1, 0xe1,
-    0x2b, 0xcf, 0x81, 0xc1, 0x01, 0x1b, 0, 0, 0xc1, 0xff, 3, 0x33, 0xf9,
-];
+/// Compilers wrote the same loop with other registers and instructions, so
+/// only its parts are read: the jump table with one block per permutation, the
+/// shift of the state and the register that receives the start value.
 fn clear_bitperm_bootstraps(b: &[u8], pe: &PeImage) -> Vec<BitpermBootstrap> {
+    const ADD: [u8; 4] = [0x01, 0x1b, 0, 0];
+    const REACH: usize = 0x90;
     let mut out = Vec::new();
     for (start, end) in pe.exec_ranges(b.len()) {
-        for update in start..end.saturating_sub(SIGNED_POST_UPDATE.len() + 5) {
-            let tail = update + SIGNED_POST_UPDATE.len();
-            if b.get(update..tail) != Some(SIGNED_POST_UPDATE)
-                || b.get(tail..tail + 4) != Some(&[0x40, 0x3b, 0xc5, 0x72])
-            {
-                continue;
-            }
-            let header = (tail + 5).checked_add_signed(b[tail + 4] as i8 as isize);
-            let Some(header) = header.filter(|&h| h >= start && h + 17 < update) else {
-                continue;
-            };
-            // mov ecx,edi; and ecx,3; cmp ecx,3; ja update;
-            // jmp [ecx*4+table]. The backedge proves current-state selection
-            // precedes the signed update, unlike the older unsigned variant.
-            if b.get(header..header + 9) != Some(&[0x8b, 0xcf, 0x83, 0xe1, 3, 0x83, 0xf9, 3, 0x77])
-                || b.get(header + 10..header + 13) != Some(&[0xff, 0x24, 0x8d])
-                || (header + 10).checked_add_signed(b[header + 9] as i8 as isize) != Some(update)
-                || b.get(update.saturating_sub(3)..update) != Some(&[0x88, 0x14, 0x30])
-            {
-                continue;
-            }
-            let Some(table) = u32_opt(b, header + 13).and_then(|va| pe.va_to_file_offset(va))
+        for update in (start..end.saturating_sub(4)).filter(|&at| b[at..at + 4] == ADD) {
+            let near = update.saturating_sub(REACH).max(start)..(update + REACH).min(end);
+            // sar/shr state, 3
+            let Some((register, signed)) = (update + 4..(update + 16).min(near.end.saturating_sub(2)))
+                .chain(update.saturating_sub(16).max(near.start)..update)
+                .find_map(|at| match b[at..at + 3] {
+                    [0xc1, op @ 0xf8..=0xff, 3] => Some((op & 7, true)),
+                    [0xc1, op @ 0xe8..=0xef, 3] => Some((op & 7, false)),
+                    _ => None,
+                })
             else {
                 continue;
             };
-            let mut order = [0u8; 4];
-            let mut valid = true;
-            for (slot, kind) in order.iter_mut().enumerate() {
-                let target = u32_opt(b, table + slot * 4).and_then(|va| pe.va_to_file_offset(va));
-                let Some(target) = target.filter(|&t| t >= header + 17 && t < update) else {
-                    valid = false;
-                    break;
+            // jmp [mode*4+table]
+            for jump in near.clone().filter(|&at| b[at..end].starts_with(&[0xff, 0x24])) {
+                let Some(order) = bitperm_order(b, pe, jump, &near) else {
+                    continue;
                 };
-                let block = &b[target..(target + 22).min(update)];
-                let patterns: [(&[u8], u8); 4] = [
-                    (&[0x80, 0xe2, 0x7f, 0xd0, 0xe2, 0xc0, 0xe9, 7], 0),
-                    (
-                        &[0x80, 0xe1, 0x55, 0xd0, 0xea, 0x80, 0xe2, 0x55, 0xd0, 0xe1],
-                        1,
-                    ),
-                    (&[0x80, 0xe2, 0x0f, 0xc0, 0xe2, 4, 0xc0, 0xe9, 4], 2),
-                    (
-                        &[
-                            0x80, 0xe1, 0x33, 0xc0, 0xea, 2, 0x80, 0xe2, 0x33, 0xc0, 0xe1, 2,
-                        ],
-                        3,
-                    ),
-                ];
-                let matches = patterns
-                    .iter()
-                    .filter(|(pattern, _)| contains(block, pattern))
-                    .map(|(_, k)| *k)
-                    .collect::<Vec<_>>();
-                if matches.len() != 1 {
-                    valid = false;
-                    break;
-                }
-                *kind = matches[0];
-            }
-            if !valid || !super::engine::permutation(&order) {
-                continue;
-            }
-            // The same state register is initialized immediately before the
-            // loop; never brute force or substitute a title parameter here.
-            // Match instruction boundaries, including the optional empty-
-            // section guard. An0xbf byte inside the seed is not an opcode.
-            let seed = [9usize, 5].into_iter().find_map(|distance| {
-                let at = header.checked_sub(distance).filter(|&at| at >= start)?;
-                if b[at] != 0xbf
-                    || distance == 9 && b.get(at + 5..at + 8) != Some(&[0x85, 0xed, 0x76])
-                {
-                    return None;
-                }
-                u32_opt(b, at + 1)
-            });
-            if let Some(seed) = seed {
-                out.push(BitpermBootstrap { seed, order });
-                if out.len() == 8 {
+                let head = jump.min(update);
+                out.extend((head.saturating_sub(0x40).max(start)..head)
+                    .rev()
+                    .filter(|&at| b[at] == 0xb8 | register)
+                    .filter_map(|at| u32_opt(b, at + 1))
+                    .map(|seed| BitpermBootstrap { seed, order, post: jump < update, signed }));
+                if out.len() >= 8 {
                     return out;
                 }
             }
@@ -1496,14 +1450,52 @@ fn clear_bitperm_bootstraps(b: &[u8], pe: &PeImage) -> Vec<BitpermBootstrap> {
     }
     out
 }
-fn signed_post_bitperm(input: &[u8], bootstrap: &BitpermBootstrap) -> Vec<u8> {
+/// The permutation of each entry of the jump table, from the masks and shift
+/// counts of its block.
+fn bitperm_order(
+    b: &[u8],
+    pe: &PeImage,
+    jump: usize,
+    near: &std::ops::Range<usize>,
+) -> Option<[u8; 4]> {
+    if b.get(jump + 2)? & 0xc7 != 0x85 {
+        return None;
+    }
+    let table = pe.va_to_file_offset(u32_opt(b, jump + 3)?)?;
+    let mut targets = [0; 4];
+    for (slot, target) in targets.iter_mut().enumerate() {
+        *target = pe.va_to_file_offset(u32_opt(b, table + slot * 4)?)?;
+        if !near.contains(target) {
+            return None;
+        }
+    }
+    let order = targets.map(|target| {
+        let end = targets.iter().copied().filter(|&t| t > target).min().unwrap_or(target + 24);
+        let block = &b[target..end.min(target + 24).min(b.len())];
+        let shift = |n| block.windows(3).any(|w| w[0] == 0xc0 && w[1] >= 0xe0 && w[2] == n);
+        match () {
+            _ if block.contains(&0x55) => 1,
+            _ if block.contains(&0x33) => 3,
+            _ if shift(7) => 0,
+            _ if shift(4) => 2,
+            _ => u8::MAX,
+        }
+    });
+    super::engine::permutation(&order).then_some(order)
+}
+fn bootstrap_decode(input: &[u8], bootstrap: &BitpermBootstrap) -> Vec<u8> {
+    let next = |state: u32| {
+        let shifted = if bootstrap.signed { (state as i32 >> 3) as u32 } else { state >> 3 };
+        state.wrapping_mul(12_869).wrapping_add(0x1b01) ^ shifted
+    };
     let mut state = bootstrap.seed;
     input
         .iter()
         .map(|&v| {
-            let result = bitperm_byte(v, u32::from(bootstrap.order[(state & 3) as usize]));
-            state = state.wrapping_mul(12869).wrapping_add(0x1b01) ^ ((state as i32 >> 3) as u32);
-            result
+            let following = next(state);
+            let mode = if bootstrap.post { state } else { following };
+            state = following;
+            bitperm_byte(v, u32::from(bootstrap.order[(mode & 3) as usize]))
         })
         .collect()
 }
@@ -1536,11 +1528,11 @@ fn static_self_decode(raw: &[u8]) -> Option<(Vec<u8>, &'static str)> {
             {
                 continue;
             }
-            let decoded = signed_post_bitperm(&raw[start..start + available], &bootstrap);
+            let decoded = bootstrap_decode(&raw[start..start + available], &bootstrap);
             let mut image = raw.to_vec();
             image[start..start + available].copy_from_slice(&decoded);
             if decoded_profile_evidence(&image) {
-                return Some((image, "bootstrap-sar-post"));
+                return Some((image, "bootstrap"));
             }
         }
     }
@@ -1645,7 +1637,24 @@ fn mov_push_immediates(b: &[u8], pe: &PeImage) -> Vec<u32> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    const SIGNED_POST_UPDATE: &[u8] = &[
+        0x8d, 0x0c, 0xff, 0xc1, 0xe1, 0x04, 0x2b, 0xcf, 0x8d, 0x0c, 0x89, 0x8d, 0x0c, 0xc9, 0xd1, 0xe1,
+        0x2b, 0xcf, 0x81, 0xc1, 0x01, 0x1b, 0, 0, 0xc1, 0xff, 3, 0x33, 0xf9,
+    ];
     fn bootstrap_fixture(seed: u32, order: [u8; 4]) -> (Vec<u8>, Vec<u8>, usize, usize) {
+        let (code, table, targets, update) = signed_post_loop(seed);
+        let bootstrap = BitpermBootstrap { seed, order, post: true, signed: true };
+        let (image, plain) = bootstrap_image(code, table, targets, &bootstrap);
+        (image, plain, 0x3400 + update, 0x3400 + table)
+    }
+    /// A module whose clear section has `code` with its jump table at `table`.
+    /// `targets` are the blocks of the four permutations.
+    fn bootstrap_image(
+        mut code: Vec<u8>,
+        table: usize,
+        targets: [usize; 4],
+        bootstrap: &BitpermBootstrap,
+    ) -> (Vec<u8>, Vec<u8>) {
         let (mut image, _) = super::super::tests::synthetic_module(0x1ff, 0x731);
         image[0x86..0x88].copy_from_slice(&4u16.to_le_bytes());
         let section = 0x98 + 0xe0 + 3 * 40;
@@ -1664,6 +1673,16 @@ pub(super) mod tests {
         let flags = 0x98 + 0xe0 + 36;
         image[flags..flags + 4].copy_from_slice(&0xe0000020u32.to_le_bytes());
         image[0x2e00..0x2e07].copy_from_slice(b"V2Link\0");
+        code.resize(table, 0xcc);
+        for kind in bootstrap.order {
+            code.extend((0x10004000u32 + targets[kind as usize] as u32).to_le_bytes());
+        }
+        image[0x3400..0x3400 + code.len()].copy_from_slice(&code);
+        let plain = image[0x400..0x1400].to_vec();
+        image[0x400..0x1400].copy_from_slice(&bootstrap_encode(&plain, bootstrap));
+        (image, plain)
+    }
+    fn signed_post_loop(seed: u32) -> (Vec<u8>, usize, [usize; 4], usize) {
         let mut code = vec![0xbf];
         code.extend(seed.to_le_bytes());
         let header = code.len();
@@ -1703,28 +1722,57 @@ pub(super) mod tests {
         let table = code.len();
         let table_va = 0x10004000u32 + table as u32;
         code[header + 13..header + 17].copy_from_slice(&table_va.to_le_bytes());
-        for kind in order {
-            code.extend((0x10004000u32 + targets[kind as usize] as u32).to_le_bytes());
-        }
-        image[0x3400..0x3400 + code.len()].copy_from_slice(&code);
-        let plain = image[0x400..0x1400].to_vec();
-        let bootstrap = BitpermBootstrap { seed, order };
-        image[0x400..0x1400].copy_from_slice(&encode_signed_post(&plain, &bootstrap));
-        (image, plain, 0x3400 + update, 0x3400 + table)
+        (code, table, targets, update)
     }
-    fn encode_signed_post(input: &[u8], bootstrap: &BitpermBootstrap) -> Vec<u8> {
+    /// The same loop from another compiler: the state is in esi, moves on with
+    /// an unsigned shift before each byte, and is multiplied with imul.
+    fn unsigned_pre_loop(seed: u32) -> (Vec<u8>, usize, [usize; 4]) {
+        let mut code = vec![0xbe];
+        code.extend(seed.to_le_bytes());
+        code.extend([0x85, 0xed, 0x76, 0x60]); // test ebp, ebp; jbe end
+        code.extend([0x8b, 0xce, 0x69, 0xc9, 0x45, 0x32, 0, 0]); // mov ecx, esi; imul ecx, 12869
+        code.extend([0x81, 0xc1, 0x01, 0x1b, 0, 0]); // add ecx, 0x1b01
+        code.extend([0xc1, 0xee, 3, 0x33, 0xf1]); // shr esi, 3; xor esi, ecx
+        code.extend([0x8b, 0xd6, 0x83, 0xe2, 3, 0xff, 0x24, 0x95]); // mov edx, esi; and edx, 3; jmp
+        let operand = code.len();
+        code.extend([0; 4]);
+        let blocks: [(usize, &[u8]); 4] = [
+            (3, &[0x8a, 0xd9, 0x80, 0xe1, 0x33, 0xc0, 0xeb, 2, 0x80, 0xe3, 0x33, 0xc0, 0xe1, 2, 0xeb, 0x20]),
+            (0, &[0x8a, 0xd9, 0xd0, 0xe3, 0xc0, 0xe9, 7, 0xeb, 0x18]),
+            (1, &[0x8a, 0xd9, 0x80, 0xe1, 0x55, 0xd0, 0xeb, 0x80, 0xe3, 0x55, 0xd0, 0xe1, 0xeb, 0x08]),
+            (2, &[0x8a, 0xd9, 0xc0, 0xe3, 4, 0xc0, 0xe9, 4]),
+        ];
+        let mut targets = [0; 4];
+        for (kind, block) in blocks {
+            targets[kind] = code.len();
+            code.extend(block);
+        }
+        code.extend([0x0a, 0xd9, 0x88, 0x1c, 0x38, 0x40, 0x3b, 0xc5, 0x72, 0xa0, 0xc3]);
+        let table = code.len().next_multiple_of(4);
+        code[operand..operand + 4].copy_from_slice(&(0x10004000 + table as u32).to_le_bytes());
+        (code, table, targets)
+    }
+    fn bootstrap_encode(input: &[u8], bootstrap: &BitpermBootstrap) -> Vec<u8> {
+        let next = |state: u32| {
+            let shifted = if bootstrap.signed { (state as i32 >> 3) as u32 } else { state >> 3 };
+            state.wrapping_mul(12869).wrapping_add(0x1b01) ^ shifted
+        };
         let mut state = bootstrap.seed;
         input
             .iter()
             .map(|&v| {
+                if !bootstrap.post {
+                    state = next(state);
+                }
                 let kind = bootstrap.order[(state & 3) as usize];
                 let output = if kind == 0 {
                     v.rotate_right(1)
                 } else {
                     bitperm_byte(v, kind as u32)
                 };
-                state =
-                    state.wrapping_mul(12869).wrapping_add(0x1b01) ^ ((state as i32 >> 3) as u32);
+                if bootstrap.post {
+                    state = next(state);
+                }
                 output
             })
             .collect()
@@ -1735,7 +1783,7 @@ pub(super) mod tests {
             let (image, plain, _, _) = bootstrap_fixture(seed, order);
             let (decoded, variant) =
                 static_self_decode(&image).expect("complete authored decoded grammar");
-            assert_eq!(variant, "bootstrap-sar-post");
+            assert_eq!(variant, "bootstrap");
             assert_eq!(&decoded[0x400..0x1400], &plain);
             let fact = collect("authored", &decoded).unwrap();
             assert!(fact.classic && fact.mask_offset.is_some());
@@ -1743,10 +1791,23 @@ pub(super) mod tests {
         }
     }
     #[test]
+    fn clear_bootstrap_of_another_compiler_is_read_too() {
+        let (code, table, targets) = unsigned_pre_loop(0x380);
+        let bootstrap =
+            BitpermBootstrap { seed: 0x380, order: [3, 0, 1, 2], post: false, signed: false };
+        let (image, plain) = bootstrap_image(code, table, targets, &bootstrap);
+        let found = clear_bitperm_bootstraps(&image, &PeImage::parse(&image).unwrap());
+        assert_eq!(found, [bootstrap]);
+        let (decoded, variant) = static_self_decode(&image).expect("decoded grammar");
+        assert_eq!(variant, "bootstrap");
+        assert_eq!(&decoded[0x400..0x1400], &plain);
+    }
+    #[test]
     fn bootstrap_rejects_wrong_shift_duplicate_cases_and_lcg_only_evidence() {
         let (mut wrong, _, update, _) = bootstrap_fixture(0x1357f00d, [1, 0, 2, 3]);
-        wrong[update + 25] = 0xef; // SHR instead of the proven signed SAR.
-        assert!(clear_bitperm_bootstraps(&wrong, &PeImage::parse(&wrong).unwrap()).is_empty());
+        wrong[update + 25] = 0xef; // SHR instead of the SAR of the encoder.
+        let found = clear_bitperm_bootstraps(&wrong, &PeImage::parse(&wrong).unwrap());
+        assert!(found.iter().all(|bootstrap| !bootstrap.signed));
         assert!(static_self_decode(&wrong).is_none());
         let (mut bad, _, _, table) = bootstrap_fixture(0x1357f00d, [1, 0, 2, 3]);
         let duplicate = bad[table + 4..table + 8].to_vec();
@@ -1756,11 +1817,13 @@ pub(super) mod tests {
         let mut incomplete = vec![0x90; 0x1000];
         incomplete[0x50..0x54].copy_from_slice(&LCG_MUL.to_le_bytes());
         incomplete[0x60..0x64].copy_from_slice(&LCG_ADD.to_le_bytes());
-        bad[0x400..0x1400].copy_from_slice(&encode_signed_post(
+        bad[0x400..0x1400].copy_from_slice(&bootstrap_encode(
             &incomplete,
             &BitpermBootstrap {
                 seed: 0x1357f00d,
                 order: [1, 0, 2, 3],
+                post: true,
+                signed: true,
             },
         ));
         assert!(
