@@ -12,6 +12,8 @@ mod adopted_pcm;
 mod controller;
 #[cfg(any(target_os = "horizon", test))]
 mod switch_pad;
+#[cfg(any(target_os = "horizon", test))]
+mod small_blocks;
 pub mod games;
 #[cfg(any(console_launcher, console_runner, test))]
 mod images;
@@ -22,6 +24,10 @@ pub mod selftest;
 pub mod session;
 #[cfg(target_os = "horizon")]
 pub mod ffi;
+
+#[cfg(target_os = "horizon")]
+#[global_allocator]
+static ALLOCATOR: small_blocks::SmallBlocks<std::alloc::System> = small_blocks::SmallBlocks::new(std::alloc::System);
 
 /// Startup/progress diagnostics: the shell's log file on Horizon, stderr elsewhere.
 static LOG_SINK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
