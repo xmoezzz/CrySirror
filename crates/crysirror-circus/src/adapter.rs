@@ -308,6 +308,8 @@ struct Services {
     effects: Option<effects::NativeEffect>,
     effect_starting: bool,
     effect_stopping: bool,
+    /// The last sequence exchange that the simulation has completed.
+    effect_exchange: u64,
     random_exchange: Option<(u16, i32)>,
     menu: Option<menu::NativeMenu>,
     // Three native CWnd owners share the same engine UI controller. A scope

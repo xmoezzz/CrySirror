@@ -54,9 +54,23 @@ impl Bridge<'_> {
         ensure!(response["phase"] == "ready", "Circus VFX completion status");
         self.services.sequence_rng =
             Some(serde_json::from_value(response["sequence_rng"].clone())?);
+        self.services.effect_exchange = epoch;
         Ok(true)
     }
     pub(super) fn advance_effects(&mut self, now: u64) -> Result<()> {
+        // An exchange belongs to one tick. The next tick must not replace it
+        // before the simulation has seen it.
+        let exchange = self
+            .services
+            .effects
+            .as_ref()
+            .and_then(|effect| effect.spec.sequence_exchange.as_ref())
+            .map(|e| e.epoch);
+        if exchange.is_some_and(|epoch| epoch != self.services.effect_exchange)
+            && !self.effects_ready()?
+        {
+            return Ok(());
+        }
         let Some(effect) = &mut self.services.effects else {
             return Ok(());
         };
