@@ -9,8 +9,8 @@
 //!
 //! - A block has no header, because `GlobalAlloc` receives the layout again.
 //! - Each thread prefers one of `SHARDS` sets of lists. If this set is in use, it
-//!   takes the next one and never waits: on the Switch a thread that spins can
-//!   keep the owner of the lock off the core.
+//!   tries the next one. On contention, release the shard and sleep before
+//!   retrying: on Switch, spinning can keep the lock owner off the core.
 //! - A list that grows too long gives a batch to the other shards, so memory that
 //!   one thread allocates and another one frees is used again.
 //! - Chunks are not returned to the system.
@@ -23,6 +23,7 @@ const SHARDS: usize = 16;
 const CLASSES: usize = 56;
 const MAX: usize = 32 * 1024;
 const ALIGN: usize = 16;
+const RETRY_DELAY: std::time::Duration = std::time::Duration::from_micros(10);
 
 /// Steps of 16 bytes up to 512, then four classes for each power of two.
 const fn class(size: usize) -> usize {
@@ -120,47 +121,51 @@ impl<S: GlobalAlloc> SmallBlocks<S> {
     }
 
     fn take(&self, class: usize) -> *mut u8 {
-        let Some((_held, shard)) = self.shard() else {
-            // A block of the system can join the lists later like any other one.
-            // SAFETY: class sizes are not zero and the alignment is valid.
-            return unsafe { self.system.alloc(Layout::from_size_align_unchecked(class_size(class), ALIGN)) };
-        };
-        // SAFETY: the shard is locked; free blocks and the unused part belong to the lists.
-        unsafe {
-            let list = &mut (*shard.lists.get())[class];
-            if list.head.is_null() && list.unused == 0 && !self.refill(class, list) {
-                return null_mut();
+        loop {
+            if let Some(block) = self.try_take(class) {
+                return block;
             }
-            if let Some(block) = NonNull::new(list.head) {
-                list.head = block.as_ref().next;
-                list.blocks -= 1;
-                return block.as_ptr().cast();
-            }
-            let block = list.fresh;
-            list.unused -= 1;
-            list.fresh = block.wrapping_add(class_size(class));
-            block
+            std::thread::sleep(RETRY_DELAY);
         }
     }
 
-    /// # Safety
-    /// `list` belongs to a locked shard.
-    unsafe fn refill(&self, class: usize, list: &mut List) -> bool {
-        let shared = &self.shared[class];
-        if let Some(_held) = shared.lock.hold() {
-            // SAFETY: the shared lists are locked; each batch has `batch(class)` blocks.
-            unsafe {
+    /// None means contention. A null pointer means the system allocation failed.
+    fn try_take(&self, class: usize) -> Option<*mut u8> {
+        let (_held, shard) = self.shard()?;
+        // SAFETY: the shard is locked; free blocks and the unused part belong to the lists.
+        unsafe {
+            let list = &mut (*shard.lists.get())[class];
+            if list.head.is_null() && list.unused == 0 {
+                // A busy pool can have whole batches ready. Only grow the heap
+                // after observing an empty pool, since chunks are retained.
+                let shared = &self.shared[class];
+                let guard = shared.lock.hold()?;
                 let first = *shared.batches.get();
                 if !first.is_null() {
                     *shared.batches.get() = (*first).next_batch;
                     (list.head, list.blocks) = (first, batch(class));
-                    return true;
+                }
+                drop(guard);
+                if first.is_null() && !self.grow(class, list) {
+                    return Some(null_mut());
                 }
             }
+            if let Some(block) = NonNull::new(list.head) {
+                list.head = block.as_ref().next;
+                list.blocks -= 1;
+                return Some(block.as_ptr().cast());
+            }
+            let block = list.fresh;
+            list.unused -= 1;
+            list.fresh = block.wrapping_add(class_size(class));
+            Some(block)
         }
+    }
+
+    fn grow(&self, class: usize, list: &mut List) -> bool {
         let size = class_size(class);
         let blocks = (64 * 1024 / size).max(8);
-        // SAFETY: the size is not zero.
+        // SAFETY: the size is nonzero and each block is a multiple of ALIGN.
         let chunk = unsafe { self.system.alloc(Layout::from_size_align_unchecked(blocks * size, ALIGN)) };
         if !chunk.is_null() {
             (list.fresh, list.unused) = (chunk, blocks as u32);
@@ -174,7 +179,7 @@ impl<S: GlobalAlloc> SmallBlocks<S> {
         let (_held, shard) = loop {
             match self.shard() {
                 Some(found) => break found,
-                None => std::thread::sleep(std::time::Duration::from_micros(10)),
+                None => std::thread::sleep(RETRY_DELAY),
             }
         };
         let block = block.cast::<Free>();
@@ -185,14 +190,17 @@ impl<S: GlobalAlloc> SmallBlocks<S> {
             list.head = block;
             list.blocks += 1;
             let batch = batch(class);
-            if list.blocks >= 2 * batch
-                && let Some(_held) = self.shared[class].lock.hold()
-            {
+            if list.blocks >= 2 * batch {
+                // Find the tail under the shard lock alone. Other shards can
+                // still take batches while we walk the local list.
                 let first = list.head;
                 let mut last = first;
                 for _ in 1..batch {
                     last = (*last).next;
                 }
+                let Some(_shared) = self.shared[class].lock.hold() else {
+                    return; // Still on this shard, available for the next allocation.
+                };
                 list.head = (*last).next;
                 list.blocks -= batch;
                 (*last).next = null_mut();
@@ -308,6 +316,25 @@ mod tests {
         for (block, size, _) in live {
             unsafe { blocks.dealloc(block, layout(size)) };
         }
+    }
+
+    #[test]
+    fn busy_pool_releases_the_shard_without_growing() {
+        let blocks = SmallBlocks::new(Counted::default());
+        let c = class(200);
+        let pool = blocks.shared[c].lock.hold().unwrap();
+        assert!(blocks.try_take(c).is_none());
+        assert_eq!(blocks.system.0.load(Ordering::Relaxed), 0);
+        assert!(blocks.shards[home()].lock.hold().is_some());
+        drop(pool);
+
+        // A local hit still succeeds even while another thread owns the pool.
+        let block = blocks.take(c);
+        assert!(!block.is_null());
+        unsafe { blocks.give(c, block) };
+        let _pool = blocks.shared[c].lock.hold().unwrap();
+        assert_eq!(blocks.try_take(c), Some(block));
+        unsafe { blocks.give(c, block) };
     }
 
     #[test]
