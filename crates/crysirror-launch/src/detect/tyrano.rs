@@ -275,3 +275,23 @@ fn nw_packages_keep_the_project_prefix() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn shipped_tyrano_tags_override_an_outdated_readme() -> Result<()> {
+    let profile = crysirror_tyrano::profile::Profiles::builtin().select("4.61")?;
+    let tags = profile
+        .tags
+        .keys()
+        .map(|name| format!("tyrano.plugin.kag.tag.{name} = {{}};"))
+        .collect::<String>();
+    let detected = plan("test", "", vec![], vec!["kag.tag.js".into()], |path, _| {
+        Ok(match path {
+            "readme.txt" => Some(b"TyranoScript Ver4.50".to_vec()),
+            "tyrano/plugins/kag/kag.tag.js" => Some(tags.as_bytes().to_vec()),
+            _ => None,
+        })
+    })?
+    .context("missing Tyrano plan")?;
+    assert_eq!(detected.project["clients"][0]["config"]["version"], "4.61");
+    Ok(())
+}
