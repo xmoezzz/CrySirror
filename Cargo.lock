@@ -6765,7 +6765,7 @@ dependencies = [
 [[package]]
 name = "game-network"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/softpal-rs#9abcfe426e548eb4805082537004672d134f421e"
+source = "git+https://github.com/xmoezzz/softpal-rs#87d590547a415c74f23c139e14dd18d7a294b276"
 dependencies = [
  "anyhow",
  "percent-encoding",
@@ -8346,7 +8346,7 @@ dependencies = [
 [[package]]
 name = "kira"
 version = "0.12.1"
-source = "git+https://github.com/xmoezzz/softpal-rs#9abcfe426e548eb4805082537004672d134f421e"
+source = "git+https://github.com/xmoezzz/softpal-rs#87d590547a415c74f23c139e14dd18d7a294b276"
 dependencies = [
  "atomic-arena",
  "glam 0.33.12",
@@ -9009,7 +9009,7 @@ dependencies = [
 [[package]]
 name = "na_mpeg2_decoder"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/softpal-rs#9abcfe426e548eb4805082537004672d134f421e"
+source = "git+https://github.com/xmoezzz/softpal-rs#87d590547a415c74f23c139e14dd18d7a294b276"
 dependencies = [
  "bytemuck",
  "byteorder",
@@ -10486,7 +10486,7 @@ dependencies = [
 [[package]]
 name = "pal-asset"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/softpal-rs#9abcfe426e548eb4805082537004672d134f421e"
+source = "git+https://github.com/xmoezzz/softpal-rs#87d590547a415c74f23c139e14dd18d7a294b276"
 dependencies = [
  "encoding_rs",
  "game-network 0.1.0 (git+https://github.com/xmoezzz/softpal-rs)",
@@ -10497,12 +10497,12 @@ dependencies = [
 [[package]]
 name = "pal-script"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/softpal-rs#9abcfe426e548eb4805082537004672d134f421e"
+source = "git+https://github.com/xmoezzz/softpal-rs#87d590547a415c74f23c139e14dd18d7a294b276"
 
 [[package]]
 name = "pal-vm"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/softpal-rs#9abcfe426e548eb4805082537004672d134f421e"
+source = "git+https://github.com/xmoezzz/softpal-rs#87d590547a415c74f23c139e14dd18d7a294b276"
 dependencies = [
  "ab_glyph",
  "android_logger 0.15.1",
@@ -16530,7 +16530,7 @@ dependencies = [
 [[package]]
 name = "wmv-decoder"
 version = "0.2.0"
-source = "git+https://github.com/xmoezzz/softpal-rs#9abcfe426e548eb4805082537004672d134f421e"
+source = "git+https://github.com/xmoezzz/softpal-rs#87d590547a415c74f23c139e14dd18d7a294b276"
 dependencies = [
  "byteorder",
  "log",
