@@ -819,21 +819,39 @@ fn weather_slots(exe: &[u8]) -> Option<i32> {
         .iter()
         .find(|s| s.name.starts_with(b".text\0"))?;
     let code = pe.rva_slice(text.rva, text.file_size as usize).ok()?;
+    weather_slots_in_code(code)
+}
+
+fn weather_slots_in_code(code: &[u8]) -> Option<i32> {
+    // Newer builds fetch the layer manager from the owner before each
+    // removal. The two calls must still target the same routine.
+    const MANAGER: &[u8] = &[0x8b, 0x89, 0xd8, 0, 0, 0];
     let mut mask = [0u8; 2];
-    for bytes in code.windows(24).filter(|b| b[0] == 0x6a) {
-        if bytes[1..3] != [0, 0x68]
-            || bytes[4..8] != [0x27, 0, 0, 0xe8]
-            || !(12..=15).contains(&bytes[3])
-            || bytes[12] != 0x8b
-            || !matches!(bytes[13], 0x46 | 0x4e)
-            || bytes[14..18] != [8, 0x6a, 0, 0x6a]
-            || bytes[19] != 0xe8
-            || word(bytes, 8).ok()?.wrapping_sub(12) != word(bytes, 20).ok()?
+    for (at, header) in code.windows(7).enumerate().filter(|(_, b)| b[0] == 0x6a) {
+        if header[1..3] != [0, 0x68]
+            || header[4..] != [0x27, 0, 0]
+            || !(12..=15).contains(&header[3])
         {
             continue;
         }
-        let index = 15 - bytes[3];
-        match bytes[18].checked_sub(index) {
+        let rest = &code[at + 7..];
+        let manager: &[u8] = if rest.starts_with(MANAGER) { MANAGER } else { &[] };
+        let stride = 12 + manager.len();
+        let Some(pair) = rest[manager.len()..].get(..stride + 5) else {
+            continue;
+        };
+        if pair[0] != 0xe8
+            || pair[5] != 0x8b
+            || !matches!(pair[6], 0x46 | 0x4e)
+            || pair[7..11] != [8, 0x6a, 0, 0x6a]
+            || &pair[12..stride] != manager
+            || pair[stride] != 0xe8
+            || word(pair, 1).ok()?.wrapping_sub(stride as u32) != word(pair, stride + 1).ok()?
+        {
+            continue;
+        }
+        let index = 15 - header[3];
+        match pair[11].checked_sub(index) {
             Some(101) => mask[0] |= 1 << index,
             Some(111) => mask[1] |= 1 << index,
             _ => {}
@@ -849,6 +867,39 @@ fn weather_slots(exe: &[u8]) -> Option<i32> {
 #[cfg(test)]
 mod weather_tests {
     use super::*;
+    fn cleanup_pairs(base: u8, indirect: bool) -> Vec<u8> {
+        let mut code = Vec::new();
+        for index in 0..4 {
+            for id in [9999 - u32::from(index), u32::from(base + index)] {
+                code.extend([0x8b, 0x4e, 8, 0x6a, 0]);
+                if id > 127 {
+                    code.push(0x68);
+                    code.extend(id.to_le_bytes());
+                } else {
+                    code.extend([0x6a, id as u8]);
+                }
+                if indirect {
+                    code.extend([0x8b, 0x89, 0xd8, 0, 0, 0]);
+                }
+                code.push(0xe8);
+                code.extend((4096 - code.len() as u32 - 4).to_le_bytes());
+            }
+        }
+        code
+    }
+
+    #[test]
+    fn cleanup_profile_requires_four_complete_matching_pairs() {
+        let old = cleanup_pairs(101, false);
+        let mut new = cleanup_pairs(111, true);
+        assert_eq!(weather_slots_in_code(&old), Some(101));
+        assert_eq!(weather_slots_in_code(&new), Some(111));
+        assert_eq!(weather_slots_in_code(&[&old[..], &new[..]].concat()), None);
+        assert_eq!(weather_slots_in_code(&new[..new.len() - 1]), None);
+        *new.last_mut().unwrap() ^= 1;
+        assert_eq!(weather_slots_in_code(&new), None);
+    }
+
     #[test]
     fn cleanup_only_removes_active_edition_pair() {
         for op in [52, 81, 83, 85, 87] {
