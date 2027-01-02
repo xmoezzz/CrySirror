@@ -47,6 +47,22 @@ fn layer(slot: i32) -> u32 {
     100002 + slot as u32
 }
 
+// Draw emitters into the same image-list slot as their source. This
+// makes node 9 capture them once and keeps old and new instances separate
+// when node 96 deletes a slot and node 95/150 reuses it before presentation.
+struct MeshSlot {
+    id: u32,
+    z: i32,
+}
+impl MeshSlot {
+    fn new(slot: i32, behind: bool) -> Self {
+        Self {
+            id: layer(slot) + if behind { 300000 } else { 0 },
+            z: slot - if behind { 100000 } else { 0 },
+        }
+    }
+}
+
 // 4A895C / 4A8AB5: two successive high halves per word, then ordinary
 // MT19937. Keep a reproducible session seed instead of the Win32 clock.
 pub(super) struct Random(pub(super) Box<Mt19937>);
@@ -106,8 +122,8 @@ impl Noise {
         }
         true
     }
-    fn draw(&self, out: &mut Layers, canvas: [u32; 2]) {
-        let Some(v) = out.get_mut(&layer(NOISE)) else {
+    fn draw(&self, out: &mut Layers, canvas: [u32; 2], behind: bool) {
+        let Some(v) = out.get_mut(&MeshSlot::new(NOISE, behind).id) else {
             return;
         };
         let size = [2, 3].map(|i| v["rect"][i].as_u64().unwrap_or(0) as u32);
@@ -351,6 +367,8 @@ pub(crate) struct Effects {
     heat_tick: bool,
     #[serde(skip)]
     heat_leases: BTreeMap<(i32, usize), String>,
+    #[serde(skip)]
+    frozen_aura: aura::Frozen,
     #[serde(default)]
     waves: BTreeMap<i32, wave::Wave>,
     #[serde(default)]
@@ -576,49 +594,56 @@ impl Effects {
             scene.dirty = true;
         }
     }
-    pub(crate) fn draw(&self, out: &mut Layers, canvas: [u32; 2]) {
-        for (&slot, b) in &self.bursts {
-            b.draw(out, slot, canvas);
-        }
-        for (&slot, a) in &self.auras {
-            if let (Some(asset), Some(base)) = (&a.outline, out.get(&layer(slot))) {
-                // 5B7800 / 5A9085 submit the companion at the sprite
-                // origin, using its own texture, without the entry matrix.
-                let mut v = base.clone();
-                if let Some(object) = v.as_object_mut() {
-                    object.remove("transform");
-                    object.remove("filter");
+    pub(crate) fn draw(&self, scene: &Scene, out: &mut Layers, canvas: [u32; 2]) {
+        if let Some(behind) = scene.neko_incoming_behind() {
+            for (&slot, a) in &self.auras {
+                if let (Some(asset), Some(base)) =
+                    (&a.outline, out.get(&MeshSlot::new(slot, behind).id))
+                {
+                    // 5B7800 / 5A9085 submit the companion at the sprite
+                    // origin, using its own texture, without the entry matrix.
+                    let mut v = base.clone();
+                    if let Some(object) = v.as_object_mut() {
+                        object.remove("transform");
+                        object.remove("filter");
+                    }
+                    if let Some([w, h]) = a.outline_size {
+                        v["rect"][2] = json!(w);
+                        v["rect"][3] = json!(h);
+                    }
+                    let id = aura::plane(750000 + slot as u32, behind);
+                    v["id"] = json!(id);
+                    v["order"][1] = json!(id);
+                    v["paint"] =
+                        json!({"kind":"image","asset":asset,"tint":[a.tint,a.tint,a.tint,a.tint]});
+                    out.insert(id, v);
                 }
-                if let Some([w, h]) = a.outline_size {
-                    v["rect"][2] = json!(w);
-                    v["rect"][3] = json!(h);
-                }
-                let id = 750000 + slot as u32;
-                v["id"] = json!(id);
-                v["order"][1] = json!(id);
-                v["paint"] =
-                    json!({"kind":"image","asset":asset,"tint":[a.tint,a.tint,a.tint,a.tint]});
-                out.insert(id, v);
             }
-        }
-        // Aura calls the base renderer for the main picture but
-        // submits its outline separately, without the wave (5A94EF).
-        for (&slot, w) in &self.waves {
-            w.draw(out, slot, canvas);
-        }
-        for (&slot, field) in &self.fields {
-            field.draw(out, slot, canvas);
+            // Aura calls the base renderer for the main picture but
+            // submits its outline separately, without the wave (5A94EF).
+            let target = |slot| MeshSlot::new(slot, behind);
+            for (&slot, b) in &self.bursts {
+                b.draw(out, target(slot), canvas);
+            }
+            for (&slot, w) in &self.waves {
+                w.draw(out, target(slot), canvas);
+            }
+            for (&slot, field) in &self.fields {
+                field.draw(out, target(slot), canvas);
+            }
+            for (index, r) in self.rain.iter().enumerate() {
+                if let Some(effect) = r {
+                    effect.draw(out, target(9997 - index as i32), canvas);
+                }
+            }
         }
         if let (Some(effect), Some(path)) = (&self.slash, &self.slash_path) {
             effect.draw(out, path);
         }
-        for (index, r) in self.rain.iter().enumerate() {
-            if let Some(effect) = r {
-                effect.draw(out, 9997 - index as i32, canvas);
-            }
-        }
-        if let Some(noise) = &self.noise {
-            noise.draw(out, canvas);
+        if let Some(noise) = &self.noise
+            && let Some(behind) = scene.neko_incoming_behind()
+        {
+            noise.draw(out, canvas, behind);
         }
         if self.main_offset != self.bust_offset {
             for (key, v) in out.range_mut(100002..=170001) {
@@ -930,7 +955,7 @@ mod tests {
     }
     fn draw(s: &State) -> Layers {
         let mut layers = s.scene.layers([640, 360]);
-        s.neko.fx.draw(&mut layers, [640, 360]);
+        s.neko.fx.draw(&s.scene, &mut layers, [640, 360]);
         layers
     }
     fn wave_sprite(s: &mut State, slot: i32) {
@@ -1032,8 +1057,8 @@ mod tests {
         let frame = |s: &State| {
             let mut layers = s.scene.layers(s.neko.canvas);
             s.neko.draw_media(&s.scene, &mut layers, s.neko.canvas);
-            s.neko.decorate(&mut layers, s.neko.canvas);
-            s.neko.fx.draw(&mut layers, s.neko.canvas);
+            s.neko.decorate(&s.scene, &mut layers, s.neko.canvas);
+            s.neko.fx.draw(&s.scene, &mut layers, s.neko.canvas);
             layers
         };
         for modern in [false, true] {
@@ -1206,9 +1231,8 @@ mod tests {
                 s.scene.pictures.insert(id, "sys/rain.bmp".into());
             }
             let first = draw(&s);
-            assert!(!first.contains_key(&layer(9997)));
             assert!(s.neko.fx.valid());
-            let m = &first[&229997]["paint"];
+            let m = &first[&layer(9997)]["paint"];
             assert_eq!(m["kind"], "mesh");
             assert_eq!(m["frame"]["textures"][0], "sys/rain.bmp");
             let p = &m["frame"]["parts"][0];
@@ -1219,13 +1243,13 @@ mod tests {
                 p["colors"][0],
                 json!([200f32 / 255., 200f32 / 255., 200f32 / 255., 128f32 / 255.])
             );
-            let c = first[&229996]["paint"]["frame"]["parts"][0]["colors"]
+            let c = first[&layer(9996)]["paint"]["frame"]["parts"][0]["colors"]
                 .as_array()
                 .unwrap();
             assert!(c.chunks_exact(4).any(|v| v[0][3] != v[1][3]));
             s.neko.advance(&mut s.scene, 16);
             let next = draw(&s);
-            for id in [229996, 229997] {
+            for id in [layer(9996), layer(9997)] {
                 assert_ne!(
                     first[&id]["paint"]["frame"]["parts"][0]["positions"],
                     next[&id]["paint"]["frame"]["parts"][0]["positions"]
@@ -1233,10 +1257,10 @@ mod tests {
             }
             run(&mut s, 85, &[], modern).unwrap();
             let layers = draw(&s);
-            assert!(!layers.contains_key(&229997));
-            assert!(layers.contains_key(&229996));
+            assert!(!layers.contains_key(&layer(9997)));
+            assert!(layers.contains_key(&layer(9996)));
             run(&mut s, 87, &[], modern).unwrap();
-            assert!(!draw(&s).contains_key(&229996));
+            assert!(!draw(&s).contains_key(&layer(9996)));
             assert!(s.neko.fx.rain.iter().all(Option::is_none));
         }
     }
@@ -1559,12 +1583,12 @@ mod tests {
         assert!(s.neko.fx.valid());
         let start = draw(&s);
         assert_eq!(
-            start[&2_200_003]["paint"]["frame"]["parts"][0]["positions"][0],
+            start[&layer(3)]["paint"]["frame"]["parts"][0]["positions"][0],
             json!([315., 177.5])
         );
         s.neko.advance(&mut s.scene, 33);
         let moved = draw(&s);
-        let p = &moved[&2_200_003]["paint"]["frame"]["parts"][0];
+        let p = &moved[&layer(3)]["paint"]["frame"]["parts"][0];
         assert_eq!(p["positions"][0], json!([319., 177.5]));
         assert_eq!(
             p["colors"][0],
@@ -1573,7 +1597,53 @@ mod tests {
         assert!(run(&mut s, 95, &[3, 6], true).is_err());
         assert_eq!(draw(&s), moved);
         run(&mut s, 96, &[3], true).unwrap();
-        assert!(!draw(&s).contains_key(&2_200_003));
+        assert!(!draw(&s).contains_key(&layer(3)));
+    }
+
+    #[test]
+    fn replacing_particles_keeps_both_composites_distinct_and_restorable() -> Result<()> {
+        fn emit(s: &mut State, name: &str) -> Result<()> {
+            run(s, 95, &[3, 0, 1000, 34, 640, 360], true)?;
+            s.neko
+                .fx
+                .bind_particles(3, vec![name.into()], vec![[10, 10]])
+        }
+        for kind in 1..=55 {
+            let mut s = State::default();
+            emit(&mut s, "old.bmp")?;
+            let shown = draw(&s);
+            run(&mut s, 96, &[3], true)?;
+            emit(&mut s, "new.bmp")?;
+            s.neko.media_transition(&mut s.scene, kind, 1024, &shown);
+            s.scene.animate(256);
+            let mut loaded: Scene = serde_json::from_slice(&serde_json::to_vec(&s.scene)?)?;
+            assert!(loaded.valid());
+            let image = draw(&s);
+            let texture = |id| {
+                image[&id]["paint"]["frame"]["textures"][0]
+                    .as_str()
+                    .unwrap()
+            };
+            let front = layer(3);
+            let back = 300000 + front;
+            if Scene::neko_paired(kind) {
+                let (old, new) = if Scene::neko_outgoing(kind) {
+                    (front, back)
+                } else {
+                    (back, front)
+                };
+                assert_eq!(texture(old), "old.bmp");
+                assert_eq!(texture(new), "new.bmp");
+                assert_eq!(image[&back]["order"][0], -99997);
+            } else {
+                assert_eq!(texture(front), "old.bmp");
+                assert!(!image.contains_key(&back));
+                loaded.animate(256);
+                s.scene = loaded;
+                assert_eq!(draw(&s)[&front]["paint"]["frame"]["textures"][0], "new.bmp");
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -1586,20 +1656,20 @@ mod tests {
         ));
         s.scene.sprites.get_mut(&7).unwrap().size = Some([20, 20]);
         s.scene.pictures.insert(7, "dust.bmp".into());
-        assert!(!draw(&s).contains_key(&2_000_007));
+        assert!(!draw(&s).contains_key(&layer(7)));
         for _ in 0..24 {
             s.neko.advance(&mut s.scene, 17);
         }
         let first = draw(&s);
         assert_eq!(
-            first[&2_000_007]["paint"]["frame"]["textures"][0],
+            first[&layer(7)]["paint"]["frame"]["textures"][0],
             "dust.bmp"
         );
         s.neko.advance(&mut s.scene, 17);
-        assert_ne!(first[&2_000_007], draw(&s)[&2_000_007]);
+        assert_ne!(first[&layer(7)], draw(&s)[&layer(7)]);
         run(&mut s, 96, &[7], true).unwrap();
         assert!(s.neko.fx.fields.is_empty());
-        assert!(!draw(&s).contains_key(&2_000_007));
+        assert!(!draw(&s).contains_key(&layer(7)));
     }
 
     #[test]

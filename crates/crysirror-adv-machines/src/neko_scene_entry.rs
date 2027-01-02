@@ -136,17 +136,9 @@ impl Entries {
     pub(super) fn draw_scene(&self, scene: &Scene, layers: &mut Layers, media: &media::Media) {
         // Outgoing layers already contain their captured alpha. Only the
         // incoming set follows live sprite clocks.
-        let mut base = 100002;
-        if let Some((kind, step)) = scene.neko_screen_phase() {
-            if Scene::neko_paired(kind) {
-                if Scene::neko_outgoing(kind) {
-                    base += 300000;
-                }
-            } else if step < 512 {
-                return;
-            }
+        if let Some(behind) = scene.neko_incoming_behind() {
+            self.draw(layers, media, if behind { 400002 } else { 100002 });
         }
-        self.draw(layers, media, base);
     }
 
     fn draw(&self, layers: &mut Layers, media: &media::Media, base: u32) {

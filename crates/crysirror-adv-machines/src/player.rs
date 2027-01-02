@@ -4042,12 +4042,12 @@ impl Player {
                 self.state
                     .neko
                     .draw_media(&self.state.scene, &mut next, size);
-                self.state.neko.decorate(&mut next, size);
+                self.state.neko.decorate(&self.state.scene, &mut next, size);
                 self.state
                     .neko
                     .fx
-                    .draw_aura(h, self.id, &mut next, &mut self.retire)?;
-                self.state.neko.fx.draw(&mut next, size);
+                    .draw_aura(h, self.id, &self.state.scene, &mut next, &mut self.retire)?;
+                self.state.neko.fx.draw(&self.state.scene, &mut next, size);
                 if !self.state.neko.fx.screen_frame(
                     h,
                     self.id,
@@ -4302,6 +4302,7 @@ impl VmAdapter for Player {
             || self.state.neko.fx.screen_pending()
             || self.state.neko.movies_busy()
             || self.state.neko.frozen_entry_maps()
+            || self.state.neko.fx.aura_in_transition()
             || !self.state.age.staging.is_empty()
             || self.edit.is_some()
             || self.reveal.is_some()

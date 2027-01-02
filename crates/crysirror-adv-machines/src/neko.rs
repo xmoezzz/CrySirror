@@ -88,7 +88,7 @@ impl Script {
         if script
             .nodes
             .values()
-            .any(|n| matches!(n.op, 16 | 23 | 50 | 88 | 93 | 120 | 130 | 132))
+            .any(|n| matches!(n.op, 9 | 16 | 23 | 50 | 88 | 93 | 120 | 130 | 132))
             && let Some(path) = init_path
         {
             script.fps = Self::fps_setting(&read(fs, path)?);
@@ -444,16 +444,29 @@ impl Script {
                     "unsupported ADVScript2 transition type {}",
                     a[0]
                 );
+                // 4AA5C8 / 4DE31E commit immediately before any mask lookup.
+                // The 2017 handler returns 2 on skip, the older one returns 1.
+                if s.neko.skipping_effects() {
+                    s.neko
+                        .media_transition(&mut s.scene, 0, 0, &crate::scene::Layers::new());
+                    return Ok(if self.weather_base == Some(101) {
+                        Output::Frame
+                    } else {
+                        Output::Continue
+                    });
+                }
+                let duration = s.scene.neko_duration(a[1] as u32, self.fps)?;
                 if matches!(a[0], 54 | 55) {
                     s.neko.fx.full_width_streaks = self.weather_base == Some(111);
                 }
                 if matches!(a[0], 1 | 3..=55) {
-                    return Ok(Output::Transition(a[0], a[1] as u32));
+                    return Ok(Output::Transition(a[0], duration));
                 }
-                if a[0] == 2 && a[1] > 0 {
-                    return Ok(Output::Wipe(text(1)?, a[1] as u32));
+                if a[0] == 2 && duration > 0 {
+                    return Ok(Output::Wipe(text(1)?, duration));
                 }
-                s.scene.reveal(0);
+                s.neko
+                    .media_transition(&mut s.scene, 0, 0, &crate::scene::Layers::new());
             }
             10..=12 => {
                 // 4AA670 / 4AA6E0 use a regular image-manager slot, 100,
@@ -746,6 +759,10 @@ fn valid_voice(file: &str, volume: i32, pan: i32) -> bool {
 }
 
 impl ContextState {
+    // 463FEB and 463FFB test the skip latch and held action 4 separately.
+    pub(crate) fn skipping_effects(&self) -> bool {
+        self.anime_skip
+    }
     pub(crate) fn next_voice(&mut self) -> Option<Output> {
         self.voices
             .pop_front()

@@ -287,6 +287,8 @@ pub(crate) struct Scene {
     pub show_box: bool,
     #[serde(default)]
     transition: Option<(i32, Layers)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    neko_transition_fps: Option<u32>,
     // Only meaningful relative to the player's last submitted layer set.
     #[serde(skip)]
     pub(crate) neko_removed_before_capture: std::collections::BTreeSet<u32>,
@@ -362,7 +364,27 @@ impl Scene {
     pub(crate) fn neko_outgoing(mode: i32) -> bool {
         matches!(mode, 1 | 3..=5 | 12 | 15 | 20 | 21 | 24 | 25 | 28..=31 | 34 | 35)
     }
+    // 4AA63A / 4DE4CB truncate the duration to whole script frames.
+    // Keep the shared delay on the host millisecond clock, including at
+    // frame rates which do not divide 1000.
+    pub(crate) fn neko_duration(&mut self, ms: u32, fps: Option<u32>) -> Result<u32> {
+        let Some(fps) = fps else {
+            self.neko_transition_fps = None;
+            return Ok(ms);
+        };
+        ensure!((1..=1000).contains(&fps), "invalid Neko transition FPS");
+        let product = ms
+            .checked_mul(fps)
+            .filter(|&v| v <= i32::MAX as u32)
+            .context("Neko transition duration overflow")?;
+        let frames = product / 1000;
+        self.neko_transition_fps = (frames != 0).then_some(fps);
+        Ok((frames * 1000).div_ceil(fps))
+    }
     pub(crate) fn neko_transition(&mut self, kind: i32, ms: u32, shown: &Layers) {
+        if ms == 0 {
+            self.neko_transition_fps = None;
+        }
         self.transition(
             if matches!(kind, 1..=53) {
                 Self::NEKO_SCREEN | kind
@@ -379,6 +401,15 @@ impl Scene {
         }
         self.neko_removed_before_capture.clear();
     }
+    // Only the incoming plane runs the live layer generators. The outgoing
+    // plane already contains the last resolved sprites and meshes.
+    pub(crate) fn neko_incoming_behind(&self) -> Option<bool> {
+        match self.neko_screen_phase() {
+            Some((mode, _)) if Self::neko_paired(mode) => Some(Self::neko_outgoing(mode)),
+            Some((_, step)) if step < 512 => None,
+            _ => Some(false),
+        }
+    }
     pub(crate) fn neko_screen_phase(&self) -> Option<(i32, u32)> {
         let &(kind, _) = self.transition.as_ref()?;
         let kind = match kind {
@@ -386,9 +417,12 @@ impl Scene {
             _ if matches!(kind ^ Self::NEKO_SCREEN, 1..=53) => kind ^ Self::NEKO_SCREEN,
             _ => return None,
         };
-        let step = ((self.fade_duration - self.fade) as u64 * 1024
-            / self.fade_duration.max(1) as u64) as u32;
-        Some((kind, step))
+        let ticks = |ms: u32| {
+            self.neko_transition_fps
+                .map_or(u64::from(ms), |fps| u64::from(ms) * u64::from(fps) / 1000)
+        };
+        let step = ticks(self.fade_duration - self.fade) * 1024 / ticks(self.fade_duration).max(1);
+        Some((kind, step as u32))
     }
     pub fn transition(&mut self, kind: i32, ms: u32, shown: &Layers) {
         self.reveal(ms);
@@ -413,6 +447,7 @@ impl Scene {
         if self.fade > 0 {
             self.fade = self.fade.saturating_sub(dt);
             if self.fade == 0 {
+                self.neko_transition_fps = None;
                 self.transition = None;
             }
             self.dirty = true;
@@ -990,6 +1025,9 @@ impl Scene {
     }
     fn valid_choices(&self, limit: usize) -> bool {
         self.fade <= self.fade_duration
+            && self
+                .neko_transition_fps
+                .is_none_or(|v| (1..=1000).contains(&v))
             && self.transition.as_ref().is_none_or(|(kind, old)| {
                 (matches!(kind, 1 | 53)
                     || self.neko_screen_phase().is_some()
@@ -1000,6 +1038,12 @@ impl Scene {
                                 Some("image") => v["paint"]["asset"]
                                     .as_str()
                                     .is_some_and(|a| VfsPath::new(Mount::Asset, a).is_ok()),
+                                Some("mesh") if self.neko_screen_phase().is_some() => {
+                                    serde_json::from_value::<crysirror_scene::layer::Paint>(
+                                        v["paint"].clone(),
+                                    )
+                                    .is_ok_and(|paint| paint.validate().is_ok())
+                                }
                                 Some("solid") => v["paint"]["color"].as_array().is_some_and(|a| {
                                     a.len() == 4
                                         && a.iter().all(|v| v.as_u64().is_some_and(|n| n <= 255))

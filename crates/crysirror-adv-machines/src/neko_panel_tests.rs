@@ -165,3 +165,22 @@ fn panel_dual_pass_uses_separate_edges_and_alpha() -> Result<()> {
     command(&mut s, 163, 12)?;
     Ok(())
 }
+
+#[test]
+fn skipping_either_wait_releases_both_strip_banks_and_the_cell() -> Result<()> {
+    for wait in [161, 163] {
+        let mut s = load(PARAMETERS, "film.bmp")?;
+        command(&mut s, 162, 12)?;
+        for _ in 0..32 {
+            s.neko.panel.advance();
+        }
+        assert!(!draw(&s).is_empty());
+        s.neko.anime_skip = true;
+        command(&mut s, wait, 12)?;
+        assert!(draw(&s).is_empty() && !s.neko.panel.advance());
+        assert!(s.scene.dirty && !s.scene.blocked());
+        s.neko.anime_skip = false;
+        command(&mut s, 163, 12)?;
+    }
+    Ok(())
+}

@@ -216,6 +216,11 @@ fn dissolve(kind: i32, step: u32, size: [u32; 2], src: &[u8], rng: &mut Option<R
     pixels
 }
 
+fn in_plane(range: &std::ops::RangeInclusive<u32>, id: u32) -> bool {
+    let behind = *range.start() == 400001;
+    range.contains(&id) || Sand::range(behind).contains(&id) || aura::companion(id, behind)
+}
+
 impl Buffer {
     fn clear(&mut self, retire: &mut Vec<String>) {
         retire.extend(self.lease.take());
@@ -231,10 +236,9 @@ impl Buffer {
         range: std::ops::RangeInclusive<u32>,
         retire: &mut Vec<String>,
     ) -> Result<bool> {
-        let grains = Sand::range(*range.start() == 400001);
         let source: Layers = out
-            .range(range)
-            .chain(out.range(grains))
+            .iter()
+            .filter(|(k, _)| in_plane(&range, **k))
             .map(|(&k, v)| (k, v.clone()))
             .collect();
         if source.is_empty() {
@@ -247,7 +251,16 @@ impl Buffer {
             // transition, and keep only the original paths in the VM.
             let masks = source
                 .values()
-                .filter_map(|v| v["paint"]["asset"].as_str())
+                .flat_map(|v| {
+                    let paint = &v["paint"];
+                    paint["asset"].as_str().into_iter().chain(
+                        paint["frame"]["textures"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|path| path.as_str()),
+                    )
+                })
                 .filter(|p| p.ends_with(".alp"))
                 .collect::<std::collections::BTreeSet<_>>();
             self.masks.retain(|path, lease| {
@@ -285,10 +298,20 @@ impl Buffer {
                 .map(|layer| json!({"op":"put","layer":layer}))
                 .collect::<Vec<_>>();
             for op in &mut ops {
-                if let Some(asset) = op["layer"]["paint"].get_mut("asset")
-                    && let Some(lease) = asset.as_str().and_then(|p| self.masks.get(p))
+                let paint = &mut op["layer"]["paint"];
+                let substitute = |asset: &mut serde_json::Value| {
+                    if let Some(lease) = asset.as_str().and_then(|p| self.masks.get(p)) {
+                        *asset = json!(lease);
+                    }
+                };
+                if let Some(asset) = paint.get_mut("asset") {
+                    substitute(asset);
+                }
+                if let Some(textures) = paint
+                    .get_mut("frame")
+                    .and_then(|frame| frame["textures"].as_array_mut())
                 {
-                    *asset = json!(lease);
+                    textures.iter_mut().for_each(substitute);
                 }
             }
             self.pending = Some(h.begin_detached_layers_image(
@@ -371,8 +394,7 @@ impl Effects {
                 } else {
                     front
                 };
-                let grains = Sand::range(*hide.start() == 400001);
-                out.retain(|k, _| !hide.contains(k) && !grains.contains(k));
+                out.retain(|k, _| !in_plane(&hide, *k));
             }
             self.discard_screen(retire);
             return Ok(true);
@@ -464,8 +486,7 @@ impl Effects {
                 );
                 ([0., 0., size[0] as f64, size[1] as f64], 255, rgba.into())
             };
-            let grains = Sand::range(*range.start() == 400001);
-            out.retain(|k, _| !range.contains(k) && !grains.contains(k));
+            out.retain(|k, _| !in_plane(&range, *k));
             if rect[2] <= 0. || rect[3] <= 0. || opacity == 0 {
                 continue;
             }

@@ -24,7 +24,7 @@ fn load(s: &mut State, op: u32, args: &[i32], size: [i32; 2]) {
 }
 fn draw(s: &State, id: u32, canvas: [u32; 2]) -> Value {
     let mut layers = s.scene.layers(canvas);
-    s.neko.decorate(&mut layers, canvas);
+    s.neko.decorate(&s.scene, &mut layers, canvas);
     layers.remove(&(100002 + id)).unwrap()
 }
 fn tick(s: &mut State, n: usize) {
@@ -152,4 +152,28 @@ fn slider_rejects_invalid_grid_group_and_corrupt_permutation() {
     assert!(!s.neko.scene_valid());
     run(&mut s, 22, &[]).unwrap();
     assert!(s.neko.actions.sliders.0.is_empty());
+}
+
+#[test]
+fn fade_reuses_the_outgoing_mesh_and_animates_the_incoming_slider() {
+    let mut s = State::default();
+    let canvas = [1280, 720];
+    load(&mut s, 103, &[10, 20, 2, 2, 2, 64, 4, 2, 800], [101, 51]);
+    run(&mut s, 105, &[800]).unwrap();
+    tick(&mut s, 1);
+    let mut shown = s.scene.layers(canvas);
+    s.neko.decorate(&s.scene, &mut shown, canvas);
+    let old = &shown[&100802]["paint"];
+    assert_eq!(old["kind"], "mesh");
+    s.neko.media_transition(&mut s.scene, 1, 500, &shown);
+    tick(&mut s, 2);
+    s.scene.animate(50);
+    let mut layers = s.scene.layers(canvas);
+    s.neko.decorate(&s.scene, &mut layers, canvas);
+    assert_eq!(&layers[&100802]["paint"], old);
+    let next = &layers[&400802]["paint"];
+    assert_eq!(next["frame"]["textures"], json!(["N"]));
+    assert_ne!(next["frame"]["parts"], old["frame"]["parts"]);
+    let restored: Scene = serde_json::from_value(serde_json::to_value(&s.scene).unwrap()).unwrap();
+    assert!(restored.valid());
 }

@@ -20,6 +20,7 @@ struct Entry {
     count: i32,
     cue: i32,
     sound: String,
+    gain: Option<i32>,
 }
 fn asset(path: &str) -> Result<String> {
     let normalized = path.replace('\\', "/");
@@ -145,6 +146,12 @@ impl Catalog {
             asset(&format!("{prefix}000{suffix}"))?;
             let cue = decimal(cols.next())?;
             let sound = sjis(cols.next().unwrap_or_default())?;
+            // Some anime_cfg files carry an explicit seventh column.
+            let gain = cols
+                .next()
+                .filter(|v| !v.is_empty())
+                .map(|v| decimal(Some(v)))
+                .transpose()?;
             out.items.push(Entry {
                 name: sjis(template)?,
                 prefix,
@@ -152,6 +159,7 @@ impl Catalog {
                 count,
                 cue,
                 sound,
+                gain,
             });
         }
         Ok(out)
@@ -355,7 +363,7 @@ pub(super) fn begin(script: &Script, node: &Node, s: &mut State) -> Result<Outpu
     // 40ADF0 sets cue=-1, gain=100 and an empty override. Only
     // 4E346A..4E348A overwrites these fields. 4E3E45..4E40E0 (139)
     // passes the constructor defaults straight to 5B41AA.
-    let gain = if bust { 100 } else { a[18] };
+    let mut gain = if bust { 100 } else { a[18] };
     let mut period = 33;
     let mut pose = [0, 0, 1000, 1000, 256];
     let mut pivot = [Some(0); 2];
@@ -401,24 +409,25 @@ pub(super) fn begin(script: &Script, node: &Node, s: &mut State) -> Result<Outpu
                 cue = a[17];
             }
         }
-        if cue == 0 {
-            cue = 1;
+        // 5B41ED uses record +44 when +44 of the override is zero.
+        // 4E4A50 only initializes through +40 in this build. Use an
+        // authored gain when present, never uninitialized record bytes.
+        if gain == 0 && !sound.is_empty() {
+            gain = entry.gain.context("missing Neko sequence sound gain")?;
         }
-        // 5B422C reads the record's +44 field if no override is
-        // given. The observed parser only assigns up to +40.
-        ensure!(
-            sound.is_empty() || gain != 0,
-            "unverified default Neko sequence sound gain"
-        );
     } else {
-        // 5B3C53 preloads frames in reverse order, starts at frame
-        // zero, and uses a fixed 33 ms interval. The fixed constructor
-        // does not initialize the sound trigger field at +268.
-        ensure!(
-            sound.is_empty(),
-            "unverified fixed Neko sequence audio trigger"
-        );
+        // 5B3E2B multiplies by 500, compared to gain * 10 at 5B427B.
+        // The fixed constructor leaves +268 unset. Use the authored cue
+        // with the same first-advance convention as 5B4222.
+        gain = 50;
     }
+    if cue == 0 {
+        cue = 1;
+    }
+    ensure!(
+        cue != i32::MIN && (sound.is_empty() || (0..=100).contains(&gain)),
+        "invalid Neko animation cue or gain"
+    );
     let reverse = !fixed && a[1] != 0;
     let track = Track {
         prefix: entry.prefix.clone(),
@@ -677,6 +686,33 @@ mod tests {
         assert!(s.neko.fx.is_sequence(65539));
         s.neko.advance(&mut s.scene, 100);
         assert!(!s.neko.fx.is_sequence(65539));
+        Ok(())
+    }
+    #[test]
+    fn fixed_and_parallel_sound_use_catalog_cues_and_distinct_gain_rules() -> Result<()> {
+        let table = b"#anime 4 anime/wind000.bmp 10 2 se/one.ogg 80
+#anime 4 anime/free000.bmp 10 0 se/two.ogg 90";
+        let mut s = State::default();
+        with_table(&mut s, 117, &[2], b"", table)?;
+        with_table(&mut s, 118, &[3], b"", table)?;
+        let mut a = [0; 19];
+        a[0] = 4;
+        a[4..6].fill(1000);
+        a[16] = 30;
+        a[17] = -1;
+        with_table(&mut s, 121, &a, b"", table)?;
+        assert!(s.neko.fx.take_sounds().is_empty());
+        s.neko.advance(&mut s.scene, 33);
+        assert!(matches!(s.neko.fx.take_sounds().as_slice(),
+            [Output::Sound(0x20003, p, false, 50, 0, 0)] if p == "se/two.ogg"));
+        s.neko.advance(&mut s.scene, 33);
+        assert!(matches!(s.neko.fx.take_sounds().as_slice(),
+            [Output::Sound(0x20002, p, false, 50, 0, 0),
+             Output::Sound(0x20004, q, false, 80, 0, 0)] if p == "se/one.ogg" && q == p));
+        s.neko.advance(&mut s.scene, 33);
+        assert!(s.neko.fx.take_sounds().is_empty());
+        assert!(with_table(&mut s, 121, &a, b"", TABLE).is_err());
+        assert_eq!(path(&s, 4), "__neko/anime/wind003.bmp");
         Ok(())
     }
     #[test]

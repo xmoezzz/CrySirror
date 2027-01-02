@@ -169,8 +169,8 @@ impl Rain {
     // 5A71E7 & 5A8163 submit textured quads, with different left and
     // right vertex alphas for the point emitter. Use the host mesh paint
     // to keep both ends, including drops with one fully transparent end.
-    pub(super) fn draw(&self, layers: &mut Layers, slot: i32, canvas: [u32; 2]) {
-        let Some(base) = layers.remove(&layer(slot)) else {
+    pub(super) fn draw(&self, layers: &mut Layers, slot: MeshSlot, canvas: [u32; 2]) {
+        let Some(base) = layers.remove(&slot.id) else {
             return;
         };
         let Some(path) = base["paint"]["asset"].as_str() else {
@@ -218,12 +218,12 @@ impl Rain {
         if positions.is_empty() {
             return;
         }
-        let id = 220000 + slot as u32;
+        let id = slot.id;
         let part = json!({"id":"rain","texture":0,"positions":positions,"uvs":uvs,
             "colors":colors,"indices":indices,"blend":"normal","masks":[],"invert_mask":false,"visible":true});
         layers.insert(
             id,
-            json!({"id":id,"order":[slot,id],"rect":[0,0,canvas[0],canvas[1]],
+            json!({"id":id,"order":[slot.z,id],"rect":[0,0,canvas[0],canvas[1]],
             "paint":{"kind":"mesh","frame":{"size":canvas,"textures":[path],"parts":[part]}}}),
         );
     }
@@ -260,8 +260,8 @@ mod tests {
                 layer(9996),
                 json!({"rect":[0,0,404,40],"paint":{"asset":"rain.bmp"}}),
             );
-            rain.draw(&mut layers, 9996, [800, 600]);
-            let part = &layers[&229996]["paint"]["frame"]["parts"][0];
+            rain.draw(&mut layers, MeshSlot::new(9996, false), [800, 600]);
+            let part = &layers[&layer(9996)]["paint"]["frame"]["parts"][0];
             assert_eq!(part["colors"][0][3], json!(1f32 / 255.));
             assert_eq!(part["colors"][1][3], json!(200f32 / 255.));
             assert_eq!(part["uvs"][3], json!([1., 0.5]));

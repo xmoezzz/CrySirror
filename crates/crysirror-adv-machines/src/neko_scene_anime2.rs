@@ -252,8 +252,8 @@ impl Track {
         }
         true
     }
-    pub(super) fn draw(&self, id: i32, layers: &mut Layers, canvas: [u32; 2]) {
-        let Some(layer) = layers.get_mut(&(100002 + id as u32)) else {
+    pub(super) fn draw(&self, key: u32, layers: &mut Layers, canvas: [u32; 2]) {
+        let Some(layer) = layers.get_mut(&key) else {
             return;
         };
         // 5A267F frame offset; 5A2AF7..5A2B83 normal blend uses
@@ -300,7 +300,7 @@ pub(super) fn execute(script: &Script, node: &Node, s: &mut State) -> Result<Out
     // 403F64 maps VK_CONTROL to held action 4. In ordinary skip-all
     // mode 463FFB returns true; 4E0F3E and the alternate virtual entry
     // 4E3151 delete the layer even if no animation metadata is available.
-    if s.neko.anime_skip {
+    if s.neko.skipping_effects() {
         s.neko.actions.forget(id);
         s.neko.fx.forget(id);
         s.scene.remove(id);

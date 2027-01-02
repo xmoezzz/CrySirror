@@ -34,6 +34,16 @@ struct Slide {
 
 impl Script {
     pub(super) fn panel_step(&self, id: u32, node: &Node, s: &mut State) -> Result<Output> {
+        // 4E4460 / 4E456C: either wait can end the panel early. Commit
+        // the staged scene with selector 0, then unlink 9000 in both lists.
+        if matches!(node.op, 161 | 163) && s.neko.skipping_effects() {
+            s.neko.panel.0 = None;
+            s.neko.actions.forget(9000);
+            s.neko.fx.forget(9000);
+            s.scene.remove(9000);
+            s.neko.media_transition(&mut s.scene, 0, 0, &Layers::new());
+            return Ok(Output::Frame);
+        }
         let panel = &mut s.neko.panel;
         match node.op {
             160 => {

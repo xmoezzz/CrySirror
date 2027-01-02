@@ -181,7 +181,70 @@ impl Heat {
         Ok(result)
     }
 }
+// The four additive draws and the outline follow their owning sprite
+// through both full-screen lists. Keep the original image leases until
+// the outgoing list is discarded, even when the slot is immediately reused.
+const BACK: u32 = 50_000_000;
+pub(super) fn plane(id: u32, behind: bool) -> u32 {
+    if behind { BACK + id } else { id }
+}
+pub(super) fn companion(id: u32, behind: bool) -> bool {
+    let key = if behind { id.wrapping_sub(BACK) } else { id };
+    (750000..750000 + 65536).contains(&key)
+        || (10_000_000..10_000_000 + 4 * BANDS as u32 * 65536).contains(&key)
+}
+
+#[derive(Default)]
+pub(super) struct Frozen {
+    layers: Layers,
+    leases: std::collections::BTreeSet<String>,
+}
 impl Effects {
+    pub(in crate::neko) fn freeze_aura(&mut self, shown: &Layers) {
+        self.frozen_aura.layers = shown
+            .iter()
+            .filter(|(k, _)| companion(**k, false))
+            .map(|(&k, v)| (k, v.clone()))
+            .collect();
+        self.frozen_aura
+            .leases
+            .extend(self.heat_leases.values().cloned());
+    }
+    pub(crate) fn aura_in_transition(&self) -> bool {
+        !self.frozen_aura.layers.is_empty()
+    }
+    fn release_frozen_aura(&mut self, retire: &mut Vec<String>) {
+        let old = std::mem::take(&mut self.frozen_aura);
+        if !old.leases.is_empty() {
+            let active = self
+                .heat_leases
+                .values()
+                .collect::<std::collections::BTreeSet<_>>();
+            retire.extend(old.leases.into_iter().filter(|p| !active.contains(p)));
+        }
+    }
+    fn draw_frozen_aura(&self, scene: &Scene, layers: &mut Layers) {
+        let Some((mode, step)) = scene.neko_screen_phase() else {
+            return;
+        };
+        let behind = if Scene::neko_paired(mode) {
+            !Scene::neko_outgoing(mode)
+        } else if step < 512 {
+            false
+        } else {
+            return;
+        };
+        for (&id, v) in &self.frozen_aura.layers {
+            let mut v = v.clone();
+            let key = plane(id, behind);
+            v["id"] = json!(key);
+            if behind {
+                v["order"][0] = json!(v["order"][0].as_i64().unwrap_or_default() - 100000);
+            }
+            layers.insert(key, v);
+        }
+    }
+
     pub(super) fn valid_heat(&self) -> bool {
         self.auras.values().all(|a| {
             a.heat.bands.len() <= BANDS
@@ -207,16 +270,18 @@ impl Effects {
         Ok(())
     }
     pub(crate) fn discard_aura(&mut self, retire: &mut Vec<String>) {
+        self.release_frozen_aura(retire);
         retire.extend(std::mem::take(&mut self.heat_leases).into_values());
     }
     pub(crate) fn draw_aura(
         &mut self,
         h: &mut dyn HostServices,
         id: ClientId,
+        scene: &Scene,
         out: &mut Layers,
         retire: &mut Vec<String>,
     ) -> Result<()> {
-        self.draw_heat(out, retire, |key, w, height, pixels| {
+        self.draw_heat(scene, out, retire, |key, w, height, pixels| {
             Ok(h.upload_rgba_lease(id, key, w, height, pixels.into())?
                 .relative()
                 .to_owned())
@@ -224,22 +289,33 @@ impl Effects {
     }
     fn draw_heat(
         &mut self,
+        scene: &Scene,
         out: &mut Layers,
         retire: &mut Vec<String>,
         mut upload: impl FnMut(u32, u32, u32, &[u8]) -> Result<String>,
     ) -> Result<()> {
+        if scene.neko_screen_phase().is_none() {
+            self.release_frozen_aura(retire);
+        } else {
+            self.draw_frozen_aura(scene, out);
+        }
+        let frozen = &self.frozen_aura.leases;
         self.heat_leases.retain(|&(slot, i), path| {
             let keep = self
                 .auras
                 .get(&slot)
                 .is_some_and(|a| i < a.heat.bands.len());
-            if !keep {
+            if !keep && !frozen.contains(path) {
                 retire.push(std::mem::take(path));
             }
             keep
         });
+        let Some(behind) = scene.neko_incoming_behind() else {
+            return Ok(());
+        };
         for (&slot, a) in &mut self.auras {
-            let Some(base) = out.get(&layer(slot)) else {
+            let target = MeshSlot::new(slot, behind);
+            let Some(base) = out.get(&target.id) else {
                 continue;
             };
             let [x, y] = [0, 1].map(|i| base["rect"][i].as_f64().unwrap_or_default() as i32);
@@ -267,6 +343,7 @@ impl Effects {
                     )?;
                     if let Some(old) = self.heat_leases.insert(key, path.clone())
                         && old != path
+                        && !frozen.contains(&old)
                     {
                         retire.push(old);
                     }
@@ -277,8 +354,8 @@ impl Effects {
                 // rectangle four times. 4B2E9F -> 4B17A9 uses
                 // SRCCOLOR, ONE. The last two simulation rows stay hidden.
                 for pass in 0..4 {
-                    let id = 10_000_000 + 4 * index + pass;
-                    let mut v = json!({"id":id,"order":[slot,4*i+pass as usize],
+                    let id = plane(10_000_000 + 4 * index + pass, behind);
+                    let mut v = json!({"id":id,"order":[target.z,4*i+pass as usize],
                         "rect":[x.saturating_add(b.left),y,b.w,height],
                         "paint":{"kind":"image","asset":path,"tint":[255,255,255,255]}});
                     actions::apply_color_blend(&mut v, false);
@@ -333,6 +410,61 @@ mod tests {
     }
 
     #[test]
+    fn outgoing_heat_and_outline_stay_together_until_the_last_frame() -> Result<()> {
+        for kind in [1, 2, 6] {
+            let mut s = State::default();
+            let canvas = [640, 360];
+            s.neko.canvas = canvas;
+            super::super::tests::run(&mut s, 88, &[0, 12, 8, 4, 0, 0, 0, 2], true)?;
+            s.scene.pictures.insert(4, "sprite.bmp".into());
+            s.neko.fx.outline(4, "sprite_ol.bmp".into(), Some([80, 48]));
+            s.neko.fx.bind_aura(4, POS)?;
+            let mut shown = s.scene.layers(canvas);
+            let mut retire = vec![];
+            s.neko
+                .fx
+                .draw_heat(&s.scene, &mut shown, &mut retire, |_, _, _, _| {
+                    Ok("live/one".into())
+                })?;
+            s.neko.fx.draw(&s.scene, &mut shown, canvas);
+            s.neko.fx.forget(4);
+            s.scene.remove(4);
+            s.neko.media_transition(&mut s.scene, kind, 1024, &shown);
+            s.scene.animate(256);
+            let mut layers = s.scene.layers(canvas);
+            s.neko
+                .fx
+                .draw_heat(&s.scene, &mut layers, &mut retire, |_, _, _, _| {
+                    panic!("unexpected upload")
+                })?;
+            assert!(retire.is_empty());
+            let behind = kind == 2;
+            assert_eq!(
+                layers
+                    .values()
+                    .filter(|v| v["paint"]["asset"] == "live/one")
+                    .count(),
+                4
+            );
+            assert_eq!(
+                layers[&plane(750004, behind)]["paint"]["asset"],
+                "sprite_ol.bmp"
+            );
+            assert!(s.neko.fx.aura_in_transition());
+            s.scene.animate(768);
+            let mut end = s.scene.layers(canvas);
+            s.neko
+                .fx
+                .draw_heat(&s.scene, &mut end, &mut retire, |_, _, _, _| {
+                    panic!("unexpected upload")
+                })?;
+            assert!(!s.neko.fx.aura_in_transition());
+            assert_eq!(retire, ["live/one"]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn aura_script_uploads_four_additive_passes_once_and_restores_pixels() -> Result<()> {
         for modern in [false, true] {
             let mut s = State::default();
@@ -346,7 +478,7 @@ mod tests {
             let mut out = s.scene.layers(s.neko.canvas);
             let mut retire = Vec::new();
             let mut image = Vec::new();
-            fx.draw_heat(&mut out, &mut retire, |lease, w, h, p| {
+            fx.draw_heat(&s.scene, &mut out, &mut retire, |lease, w, h, p| {
                 assert_eq!(lease, 0x54800200);
                 assert_eq!((w, h, p.len()), (8, 4, 8 * 4 * 4));
                 image = p.to_vec();
@@ -360,12 +492,12 @@ mod tests {
                 assert_eq!(layer["paint"]["asset"], "live/heat");
                 assert!(layer["filter"]["program"]["glsl"].is_string());
             }
-            fx.draw_heat(&mut out, &mut retire, |_, _, _, _| {
+            fx.draw_heat(&s.scene, &mut out, &mut retire, |_, _, _, _| {
                 panic!("duplicate upload")
             })?;
             assert_eq!(fx.auras[&4].heat.bands[0].phase, 4);
             fx.auras.get_mut(&4).unwrap().heat.next_frame();
-            fx.draw_heat(&mut out, &mut retire, |_, _, _, _| {
+            fx.draw_heat(&s.scene, &mut out, &mut retire, |_, _, _, _| {
                 panic!("half-rate upload")
             })?;
             assert_eq!(fx.auras[&4].heat.bands[0].phase, 5);
@@ -373,12 +505,14 @@ mod tests {
             assert!(restored.valid_heat());
             fx.discard_aura(&mut retire);
             assert_eq!(retire, ["live/heat"]);
-            restored.draw_heat(&mut out, &mut retire, |_, _, _, p| {
+            restored.draw_heat(&s.scene, &mut out, &mut retire, |_, _, _, p| {
                 assert_eq!(p, image);
                 Ok("live/restored".into())
             })?;
             restored.forget(4);
-            restored.draw_heat(&mut out, &mut retire, |_, _, _, _| panic!("deleted aura"))?;
+            restored.draw_heat(&s.scene, &mut out, &mut retire, |_, _, _, _| {
+                panic!("deleted aura")
+            })?;
             assert_eq!(retire, ["live/heat", "live/restored"]);
         }
         Ok(())

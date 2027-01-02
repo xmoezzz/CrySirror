@@ -102,6 +102,24 @@ def test_masked_wipe(player, root):
     print("NekoSDK loose ALP captured by a mask transition", sides)
 
 
+def test_particle_wipe(player, root):
+    # Each script emits one stationary particle per list slot. Reuse the
+    # slots after an explicit frame so both old and new meshes exist at once.
+    commands = []
+    images = []
+    for name, color in (("old", "red"), ("next", "lime")):
+        images.append((name, Image.new("RGB", (80, 80), color), bytes([255]) * 6400))
+        if name == "next":
+            commands.extend([(6,), (96, "", (320,)), (96, "", (321,))])
+        for slot, x in ((320, 320), (321, 960)):
+            commands.append((95, f"parts/{name}.bmp", (slot, 0, 0, 34, x, 320)))
+    image = capture(player, root / "particle-wipe", commands, images, wipe=True)
+    colors = sorted(image.getpixel((x, 200)) for x in (200, 600))
+    assert colors == [(0, 255, 0), (255, 0, 0)], colors
+    assert image.getpixel((400, 350)) == (0, 0, 255)
+    print("NekoSDK staged particle replacement under a split mask passed", colors)
+
+
 def profile_data(base):
     # The adapter reads four companion-slot constants from a PE data
     # section. This header has no entry point or executable section.
@@ -204,6 +222,29 @@ def test_aura(player, root):
         print("NekoSDK aura", profile, "peak RGB", (r,g,b))
 
 
+def test_aura_wipe(player, root):
+    # Exercise both directions. A staged deletion must retain the four
+    # outgoing additive passes for just the visible side of the wipe.
+    black = Image.new("RGB", (128, 80))
+    for remove in (False, True):
+        directory = root / f"aura-wipe-{remove}"
+        game = directory / "game"
+        for name in ("parts", "cfg"):
+            (game / name).mkdir(parents=True, exist_ok=True)
+        (game / "profile.exe").write_bytes(profile_data(111))
+        (game / "cfg/init.ini").write_bytes(b"FPS 60\n")
+        (game / "parts/heat.txt").write_bytes(b"header\n#aura_pos\n50,16,112\n##\n")
+        commands = [(88, "parts/heat.bmp", (0, x, 70, slot, 1, 1, 100, 2))
+                    for x, slot in [(60, 300), (460, 301)]]
+        if remove:
+            commands.extend([(6,), (96, "", (300,)), (96, "", (301,))])
+        image = capture(player, directory, commands, [
+            ("heat", black, bytes(128 * 80)), ("heat_ol", black, bytes(128 * 80))], wipe=True)
+        peaks = [image.crop((x, 70, x + 96, 118)).getextrema()[1][1] for x in (76, 476)]
+        assert peaks[int(remove)] > 32 and peaks[1 - int(remove)] == 0, peaks
+        print("NekoSDK aura wipe, removed", remove, "green peaks", peaks)
+
+
 def test_entries(player, root):
     # 2017 command 120 moves a loaded image to another slot, optionally
     # through the image entry factory. Check the axis of the *rendered*
@@ -259,5 +300,7 @@ if __name__ == "__main__":
     test_sprites(args.player, directory)
     test_entries(args.player, directory)
     test_aura(args.player, directory)
+    test_aura_wipe(args.player, directory)
     test_sand(args.player, directory)
     test_masked_wipe(args.player, directory)
+    test_particle_wipe(args.player, directory)

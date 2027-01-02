@@ -495,21 +495,26 @@ impl ContextState {
         Ok(())
     }
 
-    pub(crate) fn decorate(&self, layers: &mut Layers, canvas: [u32; 2]) {
-        self.actions.sliders.draw(layers, canvas);
-        for (&id, track) in &self.actions.anime2 {
-            track.draw(id, layers, canvas);
+    pub(crate) fn decorate(&self, scene: &Scene, layers: &mut Layers, canvas: [u32; 2]) {
+        // The outgoing list already carries its frame offsets, cell UVs and
+        // mesh. Reapplying a slider to that mesh would lose its texture.
+        if let Some(behind) = scene.neko_incoming_behind() {
+            let base = if behind { 400002 } else { 100002 };
+            for (&id, &rgb) in &self.actions.flash {
+                if let Some(layer) = layers.get_mut(&(base + id as u32)) {
+                    for (i, c) in rgb.iter().enumerate() {
+                        layer["paint"]["tint"][i] = json!(c);
+                    }
+                }
+            }
+            self.actions.sliders.draw(layers, canvas, base);
+            for (&id, track) in &self.actions.anime2 {
+                track.draw(base + id as u32, layers, canvas);
+            }
         }
         if let Some(([r, g, b], _)) = self.actions.screen_flash {
             let id = 1_720_050;
             layers.insert(id,json!({"id":id,"order":[i32::MAX,0],"rect":[0,0,canvas[0],canvas[1]],"paint":{"kind":"solid","color":[r,g,b,255]}}));
-        }
-        for (&id, &rgb) in &self.actions.flash {
-            if let Some(layer) = layers.get_mut(&(100002 + id as u32)) {
-                for (i, c) in rgb.iter().enumerate() {
-                    layer["paint"]["tint"][i] = json!(c);
-                }
-            }
         }
         self.actions.entries.draw_portraits(layers);
         self.actions.draw_portraits(layers);

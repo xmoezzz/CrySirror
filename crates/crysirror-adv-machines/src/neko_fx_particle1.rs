@@ -242,7 +242,7 @@ impl Burst {
         });
         dirty
     }
-    pub(super) fn draw(&self, out: &mut Layers, slot: i32, canvas: [u32; 2]) {
+    pub(super) fn draw(&self, out: &mut Layers, slot: MeshSlot, canvas: [u32; 2]) {
         if self.paths.is_empty() {
             return;
         }
@@ -298,10 +298,10 @@ impl Burst {
         if parts.is_empty() {
             return;
         }
-        let id = 2_200_000 + slot as u32;
+        let id = slot.id;
         out.insert(
             id,
-            json!({"id":id,"order":[slot,id],"rect":[0,0,canvas[0],canvas[1]],
+            json!({"id":id,"order":[slot.z,id],"rect":[0,0,canvas[0],canvas[1]],
             "paint":{"kind":"mesh","frame":{"size":canvas,"textures":self.paths,"parts":parts}}}),
         );
     }
@@ -377,10 +377,10 @@ mod tests {
         assert!(!warm.points.is_empty());
         let mut a = Layers::new();
         let mut b = Layers::new();
-        live.draw(&mut a, 11, [1280, 720]);
-        warm.draw(&mut b, 11, [1280, 720]);
+        live.draw(&mut a, MeshSlot::new(11, false), [1280, 720]);
+        warm.draw(&mut b, MeshSlot::new(11, false), [1280, 720]);
         assert_eq!(a, b);
-        let frame = &a[&2_200_011]["paint"]["frame"];
+        let frame = &a[&layer(11)]["paint"]["frame"];
         assert_eq!(frame["textures"], json!(["one.bmp", "two.bmp"]));
         for index in [0, 1] {
             assert!(

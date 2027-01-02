@@ -277,7 +277,7 @@ fn scroll_color_blend_follows_every_tile_after_save_and_rekey() {
         s.neko = serde_json::from_slice(&serde_json::to_vec(&s.neko).unwrap()).unwrap();
         s.neko.advance(&mut s.scene, 16);
         let mut layers = s.scene.layers([1280, 720]);
-        s.neko.decorate(&mut layers, [1280, 720]);
+        s.neko.decorate(&s.scene, &mut layers, [1280, 720]);
         assert_eq!(layers.len(), 4);
         for tile in layers.values() {
             assert_eq!(tile["blend"], blend);
@@ -291,7 +291,7 @@ fn scroll_color_blend_follows_every_tile_after_save_and_rekey() {
         }
         image(&mut s, op, &[6, 0, 0, 0], [8, 12]);
         let mut layers = s.scene.layers([1280, 720]);
-        s.neko.decorate(&mut layers, [1280, 720]);
+        s.neko.decorate(&s.scene, &mut layers, [1280, 720]);
         assert!(layers.values().all(|tile| tile.get("filter").is_none()));
     }
 }
@@ -304,7 +304,7 @@ fn scroll_tiles_advance_once_per_tick_wrap_and_follow_layer_rekey() {
     for (dt, x, y) in [(1, 3, 11), (200, 6, 9), (1, 1, 8)] {
         s.neko.advance(&mut s.scene, dt);
         let mut layers = s.scene.layers([1280, 720]);
-        s.neko.decorate(&mut layers, [1280, 720]);
+        s.neko.decorate(&s.scene, &mut layers, [1280, 720]);
         assert_eq!(layers[&100004]["rect"], json!([x, 6, 8, 12]));
         assert_eq!(layers[&100005]["rect"], json!([4, y, 8, 12]));
         assert_eq!(layers[&1400008]["rect"][0], x + 8);
@@ -317,7 +317,7 @@ fn scroll_tiles_advance_once_per_tick_wrap_and_follow_layer_rekey() {
     run(&mut s, 120, &[2, 6], b"").unwrap();
     run(&mut s, 17, &[3], b"").unwrap();
     let mut layers = s.scene.layers([1280, 720]);
-    s.neko.decorate(&mut layers, [1280, 720]);
+    s.neko.decorate(&s.scene, &mut layers, [1280, 720]);
     assert_eq!(layers.len(), 4);
     assert_eq!(layers[&100008]["rect"], json!([1, 6, 8, 12]));
     assert!(run(&mut s, 90, &[3, 4, 5, 100, 99], b"test").is_err());
@@ -487,7 +487,7 @@ fn flush_command_uses_rgb_bytes_two_frame_tracks_and_selected_wait() {
     for (i, alpha) in [0, 128, 255, 255, 255, 255, 128, 0].into_iter().enumerate() {
         s.neko.advance(&mut s.scene, 16);
         let mut layers = s.scene.layers([1280, 720]);
-        s.neko.decorate(&mut layers, [1280, 720]);
+        s.neko.decorate(&s.scene, &mut layers, [1280, 720]);
         assert_eq!(
             layers[&100110]["paint"]["tint"],
             json!([35, 255, 42, alpha])
@@ -505,7 +505,7 @@ fn flush_command_uses_rgb_bytes_two_frame_tracks_and_selected_wait() {
     run(&mut s, 17, &[108], b"").unwrap();
     image(&mut s, 92, &[0, 0, 0, 108], [1280, 720]);
     let mut layers = s.scene.layers([1280, 720]);
-    s.neko.decorate(&mut layers, [1280, 720]);
+    s.neko.decorate(&s.scene, &mut layers, [1280, 720]);
     assert_eq!(
         layers[&100110]["paint"]["tint"],
         json!([255, 255, 255, 255])
@@ -521,7 +521,7 @@ fn bust_update_publishes_only_the_independent_bank_and_preserves_background() {
     let key = 100002 + id as u32;
     let render = |s: &State| {
         let mut layers = s.scene.layers([1280, 720]);
-        s.neko.decorate(&mut layers, [1280, 720]);
+        s.neko.decorate(&s.scene, &mut layers, [1280, 720]);
         layers
     };
     assert!(!render(&s).contains_key(&key));
@@ -659,7 +659,7 @@ fn old_flash_clears_the_screen_then_waits_for_the_trailing_interval() -> Result<
     assert!(matches!(p.step(&mut s)?, Output::Frame));
     for i in 0..6 {
         let mut layers = s.scene.layers([800, 600]);
-        s.neko.decorate(&mut layers, [800, 600]);
+        s.neko.decorate(&s.scene, &mut layers, [800, 600]);
         let overlay = layers.get(&1_720_050);
         if i < 3 {
             assert_eq!(
@@ -675,5 +675,48 @@ fn old_flash_clears_the_screen_then_waits_for_the_trailing_interval() -> Result<
     }
     p.step(&mut s)?;
     assert!(s.halted);
+    Ok(())
+}
+
+#[test]
+fn skip_commits_the_staged_scene_without_opening_a_wipe_or_leaving_exclusions() -> Result<()> {
+    for profile in [101, 111] {
+        for mode in 0..=55 {
+            let mut s = State::default();
+            s.neko.anime_skip = true;
+            s.scene.neko_removed_before_capture.insert(100005);
+            let output = run_profile(&mut s, 9, &[mode, 2000], b"missing.bmp", profile)?;
+            assert!(matches!(
+                (profile, output),
+                (101, Output::Frame) | (111, Output::Continue)
+            ));
+            assert!(s.scene.neko_removed_before_capture.is_empty());
+            assert!(s.scene.dirty && !s.scene.blocked());
+            assert!(s.scene.neko_screen_phase().is_none());
+            assert_eq!(s.pc, 420);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn frame_clock_masks_round_to_script_ticks_and_survive_restore() -> Result<()> {
+    let mut s = State::default();
+    assert_eq!(s.scene.neko_duration(16, Some(60))?, 0);
+    let duration = s.scene.neko_duration(123, Some(60))?;
+    assert_eq!(duration, 117);
+    s.scene
+        .neko_transition(2, duration, &crate::scene::Layers::new());
+    s.scene.animate(16);
+    assert_eq!(s.scene.neko_screen_phase(), Some((2, 0)));
+    s.scene.animate(1);
+    assert_eq!(s.scene.neko_screen_phase(), Some((2, 1024 / 7)));
+    let mut scene: crate::scene::Scene = serde_json::from_slice(&serde_json::to_vec(&s.scene)?)?;
+    scene.animate(99);
+    assert_eq!(scene.neko_screen_phase(), Some((2, 6 * 1024 / 7)));
+    scene.animate(1);
+    assert!(scene.neko_screen_phase().is_none());
+    assert_eq!(scene.neko_duration(123, None)?, 123);
+    assert!(scene.neko_duration(u32::MAX, Some(60)).is_err());
     Ok(())
 }

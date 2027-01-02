@@ -85,8 +85,8 @@ impl Field {
             }
         }
     }
-    pub(super) fn draw(&self, layers: &mut Layers, slot: i32, canvas: [u32; 2]) {
-        let Some(base) = layers.remove(&layer(slot)) else {
+    pub(super) fn draw(&self, layers: &mut Layers, slot: MeshSlot, canvas: [u32; 2]) {
+        let Some(base) = layers.remove(&slot.id) else {
             return;
         };
         let scale = canvas[0] as f32 / 1280.;
@@ -121,10 +121,10 @@ impl Field {
         if positions.is_empty() {
             return;
         }
-        let id = 2_000_000 + slot as u32;
+        let id = slot.id;
         let part = json!({"id":"field","texture":0,"positions":positions,"uvs":uvs,
             "colors":vec![[1.;4];positions.len()],"indices":indices,"blend":"normal","masks":[],"invert_mask":false,"visible":true});
-        layers.insert(id,json!({"id":id,"order":[slot,id],"rect":[0,0,canvas[0],canvas[1]],
+        layers.insert(id,json!({"id":id,"order":[slot.z,id],"rect":[0,0,canvas[0],canvas[1]],
             "paint":{"kind":"mesh","frame":{"size":canvas,"textures":[base["paint"]["asset"]],"parts":[part]}}}));
     }
     pub(super) fn count(&self) -> usize {

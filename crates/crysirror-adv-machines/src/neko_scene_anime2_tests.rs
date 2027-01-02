@@ -29,7 +29,7 @@ fn run(speed: i32, looping: i32, anchor: i32) -> State {
 
 fn draw(s: &State) -> serde_json::Value {
     let mut layers = s.scene.layers([1280, 720]);
-    s.neko.decorate(&mut layers, [1280, 720]);
+    s.neko.decorate(&s.scene, &mut layers, [1280, 720]);
     layers.remove(&100006).unwrap()
 }
 
@@ -186,4 +186,21 @@ fn anime2_nonstandard_modes_use_source_color_factors() {
             s.neko.actions.advance(&mut s.scene);
         }
     }
+}
+
+#[test]
+fn fade_applies_sheet_offsets_once_and_advances_only_the_incoming_cell() {
+    let mut s = run(1000, 1, 2);
+    let canvas = [1280, 720];
+    let mut shown = s.scene.layers(canvas);
+    s.neko.decorate(&s.scene, &mut shown, canvas);
+    s.neko.media_transition(&mut s.scene, 1, 500, &shown);
+    s.neko.actions.advance(&mut s.scene);
+    s.scene.animate(50);
+    let mut layers = s.scene.layers(canvas);
+    s.neko.decorate(&s.scene, &mut layers, canvas);
+    assert_eq!(layers[&100006], shown[&100006]);
+    assert_eq!(layers[&400006]["rect"], json!([347, 665, 50, 30]));
+    assert_eq!(layers[&400006]["uv"], json!([0.5, 0.5, 1., 1.]));
+    assert_eq!(layers[&400006]["paint"]["tint"][3], 80);
 }

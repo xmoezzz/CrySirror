@@ -44,8 +44,8 @@ impl Wave {
         // 622920 (CVTTSD2SI). Negative fractions truncate toward zero.
         (sine(self.phase + row * self.stride) as f64 * self.amplitude as f64 / 65536.) as i32
     }
-    pub(super) fn draw(&self, out: &mut Layers, slot: i32, canvas: [u32; 2]) {
-        let Some(base) = out.get_mut(&layer(slot)) else {
+    pub(super) fn draw(&self, out: &mut Layers, slot: MeshSlot, canvas: [u32; 2]) {
+        let Some(base) = out.get_mut(&slot.id) else {
             return;
         };
         // 507828..507A0A: one full-width source rectangle for each

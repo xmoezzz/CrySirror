@@ -405,6 +405,9 @@ impl ContextState {
         ms: u32,
         shown: &Layers,
     ) {
+        if ms != 0 {
+            self.fx.freeze_aura(shown);
+        }
         if ms == 0 || !self.actions.has_active() {
             scene.neko_transition(kind, ms, shown);
         } else {
@@ -427,16 +430,9 @@ impl ContextState {
         self.actions
             .entries
             .draw_scene(scene, layers, &self.actions.media);
-        // Scene::layers already selected the old composite. Place
-        // incoming media in the same range as its ordinary sprites.
-        let mut behind = false;
-        if let Some((kind, step)) = scene.neko_screen_phase() {
-            if Scene::neko_paired(kind) {
-                behind = Scene::neko_outgoing(kind);
-            } else if step < 512 {
-                return;
-            }
-        }
+        let Some(behind) = scene.neko_incoming_behind() else {
+            return;
+        };
         self.actions
             .draw_sheets(scene, layers, if behind { 400002 } else { 100002 });
         self.compose_media(scene, layers, canvas, false, behind);

@@ -28,7 +28,7 @@ fn run(s: &mut State, profile: i32, op: u32, args: &[i32], path: &str) -> Result
 fn draw(s: &State) -> Layers {
     let mut layers = s.scene.layers(s.neko.canvas);
     s.neko.draw_media(&s.scene, &mut layers, s.neko.canvas);
-    s.neko.decorate(&mut layers, s.neko.canvas);
+    s.neko.decorate(&s.scene, &mut layers, s.neko.canvas);
     layers
 }
 

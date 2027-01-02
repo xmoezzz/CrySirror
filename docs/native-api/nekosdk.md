@@ -156,11 +156,20 @@ of a primary handler. The tests exercise the following primary paths.
 * 103 through 109 at 4E140D through 4E17B3 control horizontal and vertical
   divided sliders. Tests cover mesh coordinates, easing, reset, wrong axes,
   replacement and layer migration. The random sequence is deterministic.
-  The original player's clock seed and mid-transition mesh saves remain
-  unverified.
+  The original player's clock seed is unverified. Saved transition meshes
+  pass through the shared mesh and texture-path validator on restore.
 * 160 through 163 at 4E42D1 through 4E4564 replace layer 9000, animate the
   panel strips, wait and release the images. Timing mode 2 supports the
-  observed table of at most 22 strips. Fast-forward cleanup remains open.
+  observed table of at most 22 strips. Both waits test the skip flag
+  (4E4460 and 4E456C), commit the staged scene immediately and retire
+  both banks and the foreground cell in slot 9000.
+
+Scene 9 converts the requested milliseconds to whole frames at 4AA63A
+and 4DE4CB. The host clock advances the transition in those increments.
+Scripts without a configured FPS keep millisecond timing. Holding Ctrl
+commits the incoming list before looking up the mask. The
+older handler ends the tick, while 4DE4F0 returns 2 and allows the next
+statement. The read-only skip preference is not emulated.
 
 Scene layers use the configured FPS when converting entry durations.
 An active layer changes both composites, while a staged layer enters
@@ -175,6 +184,17 @@ the optional text companion supplies #aura_pos bands. Each band warms up
 before drawing. The last two rows drive the four additive passes and
 are not displayed. Modes 0, 1 and 2 give yellow, blue and cyan heat.
 The generator uses a reproducible seed instead of the original clock.
+The heat passes and outline follow the sprite into the transition.
+The host keeps their previous textures alive until the outgoing list
+is released. Saving waits while this capture owns live texture leases.
+
+Rain, point emission, BeginParticle1 and ParticleEx resolve to their
+logical image slots. Scene 96 passes zero to 4629CB through 4E0F04, so
+a removed particle object can still appear in the outgoing capture.
+The incoming layer may reuse its slot. Only the incoming list applies
+live wave deformation, divided sliders, atlas frame offsets, flash tint
+and noise cropping. A detached mesh capture also resolves loose ALP
+companions in the texture array.
 
 Flow command 2 with operand 0 can return to the 2017 title. The controller
 reads the artwork and the configured TitleBGM, FirstFlow and MainFlow1.
@@ -216,8 +236,18 @@ suspended state required by replay return (22) remain open.
 | 97 | 4E0F16 | Multi-atlas anime_text playback, fractional grid UV, translation, alpha, loop, Ctrl skip and release. Blends 1 and 2 have layer tests only. Read-only skip policy and low-memory mode are unverified. |
 | 100 | 4E1155 | Movie layer and timed playback. Preload and cache behavior remain unverified. |
 | 116 | 4E357A | With no peripheral, test operand 2 against zero or the configured selector. Preserve the two original request words in the VM snapshot. No hardware I/O or native settings import. |
-| 117, 118 | 4E338A, 4E33B7 | Two effect constructor modes. Sequence timing is tested separately from cue playback. |
-| 121, 139 | 4E33E4, 4E3E45 | Parallel layer and bust animation. Some sound triggers and bust configuration paths remain unverified. |
+| 117, 118 | 4E338A, 4E33B7 | Two effect constructor modes. Fixed 33 ms advance and optional sound. The cue policy is described below. |
+| 121, 139 | 4E33E4, 4E3E45 | Parallel layer and bust animation. Supports per-command sound and gain overrides and configured cues. Portrait setup depends on the message origin. |
+
+The 2017 fixed constructors multiply the mixer level by 500 at 5B3E2B.
+The parallel constructor multiplies it by ten times the gain at 5B427B.
+The fixed sound therefore uses 50 percent. The code at 5B2E3B tests
+the cue after advancing. The fixed constructor leaves the trigger at
++268 unspecified, so the adapter takes the authored cue and treats zero
+as the first advance. For a zero gain override 5B41ED reads record +44,
+but the observed parser only assigns through +40. The adapter uses the
+explicit seventh column when present and reports a missing gain otherwise.
+These two choices avoid reproducing uninitialized memory.
 
 The 2007 opening reads the first two PlayScript targets from the native
 controller. Tests reject a modified call sequence. The next chapter card loads three images, staggers

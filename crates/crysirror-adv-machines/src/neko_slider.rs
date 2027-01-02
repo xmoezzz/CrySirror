@@ -240,9 +240,9 @@ impl Bank {
             true
         });
     }
-    pub(super) fn draw(&self, layers: &mut Layers, canvas: [u32; 2]) {
+    pub(super) fn draw(&self, layers: &mut Layers, canvas: [u32; 2], base: u32) {
         for (&id, slider) in &self.0 {
-            if let Some(layer) = layers.get_mut(&(100002 + id as u32)) {
+            if let Some(layer) = layers.get_mut(&(base + id as u32)) {
                 slider.draw(layer, canvas);
             }
         }
