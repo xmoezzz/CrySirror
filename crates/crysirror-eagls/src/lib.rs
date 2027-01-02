@@ -14,9 +14,12 @@ pub struct Config {
 
 mod controls;
 mod coordinates;
+mod dialogue;
 mod event;
+mod lettering;
 mod movie;
 mod pointer;
+mod read_flags;
 mod registers;
 mod scene;
 mod selection_mask;
@@ -72,6 +75,7 @@ impl VmFactory for Factory {
             "invalid EAGLS canvas"
         );
         Ok(Box::new(Player {
+            skins: Default::default(),
             system_job: None,
             system_shown: false,
             presenter: Default::default(),
@@ -81,6 +85,8 @@ impl VmFactory for Factory {
             light_visible: false,
             presented: 0,
             message_visible: false,
+            window: Default::default(),
+            progress: Default::default(),
             movies: Default::default(),
             config,
             pending: None,
@@ -104,6 +110,7 @@ pub fn register(r: &mut AdapterRegistry) -> Result<()> {
 }
 
 struct Player {
+    skins: settings::Skins,
     system_job: Option<crysirror_tasks::Task<settings::Receipt>>,
     system_shown: bool,
     presenter: controls::Presenter,
@@ -114,6 +121,8 @@ struct Player {
     light_visible: bool,
     presented: usize,
     message_visible: bool,
+    window: dialogue::Window,
+    progress: read_flags::Progress,
     sample: Option<(
         String,
         String,
@@ -141,14 +150,6 @@ impl Player {
             self.present(host)?;
         }
         self.movies.shutdown(host, self.client)
-    }
-    fn hide_message(&mut self, host: &mut dyn HostServices) -> Result<()> {
-        if self.message_visible {
-            let ops = json!({"layers":[{"op":"remove","id":1}]});
-            host.submit_engine(self.client, 1, &serde_json::to_vec(&ops)?)?;
-            self.message_visible = false;
-        }
-        Ok(())
     }
     fn ready(&mut self, host: &mut dyn HostServices) -> Result<bool> {
         if !self.mask_ready(host)? {
@@ -332,6 +333,12 @@ impl Player {
         input: InputFrame,
         budget: u32,
     ) -> Result<VmYield> {
+        if !self.poll_read_flags(host)? {
+            return Ok(VmYield::BudgetExhausted);
+        }
+        if self.message_visible && self.state.interrupt_reading(input)? {
+            return Ok(VmYield::BudgetExhausted);
+        }
         self.update_light(host)?;
         if let Some(warp) = &self.warp {
             let ([x, y], done) = warp.position(host.now_ms());
@@ -379,7 +386,13 @@ impl Player {
         self.state
             .trail
             .tick(host, self.client, input, &mut self.trail_layers)?;
-        self.state.accept_input(input);
+        if self.state.line.is_some() {
+            if let Some(y) = self.dialogue_step(host, input)? {
+                return Ok(y);
+            }
+        } else {
+            self.state.accept_input(input);
+        }
         if !self.masks.pending()
             && self.sample.is_none()
             && self.pending.is_none()
@@ -579,49 +592,40 @@ impl Player {
                 Action::Run if self.state.suspended() => return Ok(VmYield::BudgetExhausted),
                 Action::Run => {}
                 Action::Wait => return Ok(VmYield::WaitUntil(self.state.wait)),
-                Action::System => return self.system_step(host, InputFrame::default()),
+                Action::System => {
+                    self.state.previous = input.buttons_down;
+                    return self.system_step(
+                        host,
+                        InputFrame {
+                            buttons_down: input.buttons_down,
+                            ..Default::default()
+                        },
+                    );
+                }
                 Action::Text(s) => {
+                    let mut duration = 0;
                     if let Ok(Some(info)) = host.audio_info(self.client, 6) {
                         if let Some(frames) = info.source_frames.filter(|_| info.source_rate > 0) {
+                            duration = frames
+                                .saturating_sub(info.position_frames)
+                                .saturating_mul(1000)
+                                / u64::from(info.source_rate);
                             self.state.layers.voice_duration(
                                 frames.saturating_mul(1000) / u64::from(info.source_rate),
                             );
                         }
                     }
-                    self.state.system.record(&s);
-                    let [w, h] = self.config.canvas;
-                    let [red, green, blue] = self.state.scene.colors[0];
-                    let rect = self
-                        .state
-                        .scene
-                        .dialogue
-                        .map(|m| {
-                            [
-                                m[4],
-                                m[5],
-                                m[6].saturating_sub(m[4]),
-                                m[7].saturating_sub(m[5]),
-                            ]
-                        })
-                        .filter(|r| r[2] > 0 && r[3] > 0)
-                        .unwrap_or([
-                            (w / 16) as i32,
-                            (3 * h / 4) as i32,
-                            (w * 7 / 8) as i32,
-                            (h / 4) as i32,
-                        ]);
-                    let size = self
-                        .state
-                        .scene
-                        .fonts
-                        .get(&0)
-                        .map_or(h / 30, |v| v[0].clamp(1, 256) as u32);
-                    let ops = json!({"layers":[{"op":"put","layer":{"id":1,"order":[1,1],
-                        "rect":rect,
-                        "paint":{"kind":"text","font":"default","size":size,"color":[red,green,blue,255],"text":s}
-                    }}]});
-                    host.submit_engine(self.client, 1, &serde_json::to_vec(&ops)?)?;
-                    self.message_visible = true;
+                    self.state.system.record_line(
+                        &s,
+                        self.state
+                            .line
+                            .as_ref()
+                            .is_some_and(|l| !l.speaker.is_empty()),
+                    );
+                    if let Some(line) = self.state.line.as_mut() {
+                        line.auto_at = line.auto_at.max(now.saturating_add(duration));
+                    }
+                    self.show_message(host)?;
                     return Ok(VmYield::WaitForInput);
                 }
             }
@@ -643,7 +647,15 @@ impl VmAdapter for Player {
             "thread":self.state.current,
             "deadline":self.state.wait,
             "waiting":self.state.click,
+            "message_window":self.message_visible,
+            "line_id":self.state.line.as_ref().and_then(|line|line.number),
+            "read":self.state.line.as_ref().map(|line|self.progress.seen(line.number)),
+            "message_button":self.window.hover,
+            "auto":self.state.regs.int(":AutoFlg").ok(),
+            "skip":self.state.regs.int(":SkipFlg").ok(),
+            "dialogue_thread":self.state.line.as_ref().map(|l|l.owner),
             "system_menu":self.state.system.pending(),
+            "panel":self.state.system.description(),
             "text_input":self.presenter.editing(),
             "movie":self.movies.active()
         })
@@ -651,7 +663,10 @@ impl VmAdapter for Player {
         .into_bytes()
     }
     fn preparation_pending(&self) -> bool {
-        self.system_job.is_some()
+        self.progress.pending()
+            || self.window.pending()
+            || self.state.system.preparing()
+            || self.system_job.is_some()
             || self.globals.is_some()
             || self.masks.pending()
             || self.sample.is_some()
@@ -670,9 +685,14 @@ impl VmAdapter for Player {
         let result = self
             .advance(host, input, budget)
             .map_err(|e| Error::Io(format!("{e:#}")))?;
+        if self.progress.pending() {
+            self.poll_read_flags(host)
+                .map_err(|e| Error::Io(format!("{e:#}")))?;
+        }
         Ok(match result {
             VmYield::WaitUntil(_) | VmYield::WaitForInput
-                if self.state.concurrent()
+                if self.state.line.is_some()
+                    || self.state.concurrent()
                     || self.movies.active()
                     || self.state.trail.active()
                     || self.state.layers.animated()
@@ -758,6 +778,7 @@ impl VmAdapter for Player {
         self.pending = None;
         self.presented = presented;
         self.message_visible = message_visible;
+        self.window = Default::default();
         self.audio = PreparedAudioChannels::from_replacement(self.client, 0..=6);
         self.state = state;
         Ok(())

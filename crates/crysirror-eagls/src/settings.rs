@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::VecDeque;
 
+mod skin;
+pub(super) use skin::Skins;
+
 const LIMIT: usize = 8 << 20;
 const MENU: u32 = 5350;
 #[derive(Default, Serialize, Deserialize)]
@@ -29,7 +32,18 @@ pub(super) struct System {
     panel: Option<Panel>,
     #[serde(skip)]
     preview: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_at: Option<String>,
     lines: VecDeque<String>,
+    #[serde(default)]
+    details: VecDeque<LineDetails>,
+    #[serde(default)]
+    pub(super) cue: Option<String>,
+}
+#[derive(Default, Serialize, Deserialize)]
+struct LineDetails {
+    speaker: bool,
+    voice: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Form {
@@ -53,6 +67,7 @@ enum Form {
     Save,
     Load,
     Title,
+    Quit,
     ExitReplay,
     History,
     // 0042b641 and 0042b87b both show a 700 ms status rectangle.
@@ -93,6 +108,8 @@ enum Select {
     Info,
 }
 struct Panel {
+    saving: Option<(usize, Box<dyn crysirror_core::service::CivilTimeQuery>)>,
+    view: skin::View,
     form: Form,
     row: usize,
     message: String,
@@ -103,6 +120,10 @@ struct Panel {
     calendar_until: Option<u64>,
 }
 pub(super) enum Receipt {
+    Skins(Skins),
+    Slots(Vec<Option<skin::Summary>>),
+    Deleted,
+
     Saved,
     Loaded(Vec<u8>),
     Empty,
@@ -113,6 +134,14 @@ pub(super) enum Receipt {
     },
 }
 impl System {
+    pub(super) fn preparing(&self) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|p| p.view.map.pending() || p.saving.is_some())
+    }
+    pub(super) fn description(&self) -> Option<String> {
+        self.panel.as_ref().map(|p| format!("{:?}", p.form))
+    }
     pub(super) fn pending(&self) -> bool {
         self.panel.is_some()
     }
@@ -125,6 +154,18 @@ impl System {
             "invalid EAGLS history"
         );
         ensure!(
+            self.details.len() <= self.lines.len(),
+            "invalid EAGLS voice history"
+        );
+        for name in self
+            .details
+            .iter()
+            .filter_map(|d| d.voice.as_ref())
+            .chain(self.cue.iter())
+        {
+            crate::file_name(name)?;
+        }
+        ensure!(
             self.quick.as_ref().is_none_or(|q| q.len() <= LIMIT),
             "invalid EAGLS quick snapshot"
         );
@@ -132,15 +173,25 @@ impl System {
     }
     pub(super) fn clear_history(&mut self) {
         self.lines.clear();
+        self.details.clear();
     }
-    pub(super) fn record(&mut self, text: &str) {
+    #[cfg(test)]
+    fn record(&mut self, text: &str) {
+        self.record_line(text, false)
+    }
+    pub(super) fn record_line(&mut self, text: &str, speaker: bool) {
+        let voice = self.cue.take();
         if text.len() > 1 << 20 {
             return;
         }
+        self.details
+            .resize_with(self.lines.len(), LineDetails::default);
+        self.details.push_back(LineDetails { speaker, voice });
         self.lines.push_back(text.to_owned());
         let mut size = self.lines.iter().map(String::len).sum::<usize>();
         while self.lines.len() > 500 || size > 1 << 20 {
             if let Some(line) = self.lines.pop_front() {
+                self.details.pop_front();
                 size -= line.len();
             }
         }
@@ -155,9 +206,53 @@ impl State {
         ensure!(data.len() <= LIMIT, "EAGLS state exceeds snapshot limit");
         Ok(data)
     }
+    pub(super) fn stop_reading(&mut self) -> Result<()> {
+        for key in [":AutoFlg", ":SkipFlg", ":SuperSkipFlg"] {
+            self.regs.put(key, 0)?;
+        }
+        Ok(())
+    }
+    fn toggle_reading(&mut self, key: &str) -> Result<()> {
+        let enabled = key == ":SuperSkipFlg" || self.regs.int(key)? != 1;
+        self.stop_reading()?;
+        self.regs.put(key, i32::from(enabled))
+    }
+    pub(super) fn dialogue_button(&mut self, label: u32, now: u64, [w, h]: [u32; 2]) -> Result<()> {
+        let form = match label {
+            100 => Form::Save,
+            110 => Form::Load,
+            120 => return self.toggle_reading(":AutoFlg"),
+            130 => return self.toggle_reading(":SkipFlg"),
+            150 => Form::Menu,
+            160 | 170 => {
+                let load = label == 160;
+                if load && self.system.quick.is_none() {
+                    return Ok(());
+                }
+                Form::Quick {
+                    load,
+                    rect: [
+                        w as i32 / 3,
+                        h as i32 / 2 - 24,
+                        w as i32 * 2 / 3,
+                        h as i32 / 2 + 24,
+                    ],
+                    until: now.saturating_add(700),
+                }
+            }
+            180 => Form::History,
+            // Other title-specific hotspots must not advance the line.
+            _ => return Ok(()),
+        };
+        self.stop_reading()?;
+        self.open_system(form)?;
+        Ok(())
+    }
     fn open_system(&mut self, form: Form) -> Result<Action> {
         ensure!(!self.system.pending(), "EAGLS nested system window");
         self.system.panel = Some(Panel {
+            saving: None,
+            view: Default::default(),
             form,
             row: 0,
             message: String::new(),
@@ -688,6 +783,7 @@ impl Player {
     pub(super) fn leave_event(&mut self, host: &mut dyn HostServices) -> Result<()> {
         self.system_hide(host)?;
         self.hide_message(host)?;
+        self.window = Default::default();
         self.close_preview(host)?;
         self.presenter.shutdown(host, self.client)?;
         self.shutdown_movies(host)?;
@@ -722,7 +818,17 @@ impl Player {
     }
     fn hide_menu_layers(&mut self, host: &mut dyn HostServices) -> Result<()> {
         if self.system_shown {
-            let batch = json!({"layers":[{"op":"remove","id":MENU},{"op":"remove","id":MENU+1}]});
+            let mut layers = vec![];
+            if let Some(p) = self.state.system.panel.as_mut() {
+                p.view.clear(&mut layers);
+            }
+            // Text and calendar panels own two fixed layers. An artwork
+            // panel only owns the layers recorded by its view.
+            if layers.is_empty() {
+                layers.push(json!({"op":"remove","id":MENU}));
+                layers.push(json!({"op":"remove","id":MENU+1}));
+            }
+            let batch = json!({"layers":layers});
             host.submit_engine(self.client, 1, &serde_json::to_vec(&batch)?)?;
             self.system_shown = false;
         }
@@ -742,14 +848,38 @@ impl Player {
         self.leave_event(host)?;
         next.system.quick = self.state.system.quick.take();
         next.quick = self.state.quick.take();
+        next.system.saved_at = None;
         next.previous = held;
+        next.drawn = Default::default();
         self.state = next;
         self.present(host)?;
+        if self.state.line.is_some() {
+            self.show_message(host)?;
+        }
         Ok(())
     }
     fn slot(&mut self, host: &mut dyn HostServices, save: bool, row: usize) -> Result<()> {
+        if save {
+            match host.begin_civil_time(self.client) {
+                Ok(query) => {
+                    ensure!(query.client() == self.client, "foreign slot clock");
+                    self.state
+                        .system
+                        .panel
+                        .as_mut()
+                        .context("missing save panel")?
+                        .saving = Some((row, query));
+                    return Ok(());
+                }
+                Err(crysirror_core::Error::Unsupported(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        self.store_slot(host, save, row)
+    }
+    fn store_slot(&mut self, host: &mut dyn HostServices, save: bool, row: usize) -> Result<()> {
         let store = host.storage(self.client)?;
-        let path = VfsPath::new(Mount::Save, &format!("eagls-slot-{:02}.json", row + 1))?;
+        let path = skin::slot_path(row)?;
         let data = if save {
             Some(
                 if self
@@ -815,8 +945,30 @@ impl Player {
         use Form::*;
         use VmYield::*;
         let edges = input.buttons_pressed | (input.buttons_down & !self.state.previous);
-        if self.system_shown {
-            self.state.previous = input.buttons_down;
+        self.state.previous = input.buttons_down;
+        if let Some(panel) = self.state.system.panel.as_mut() {
+            if let Some((row, query)) = &mut panel.saving {
+                use crysirror_core::service::CivilTimeState;
+                let stamp = match query.poll()? {
+                    CivilTimeState::Pending => return Ok(BudgetExhausted),
+                    CivilTimeState::Ready(t) => {
+                        ensure!(t.client == self.client, "foreign save time");
+                        Some(format!(
+                            "{:04}/{:02}/{:02} {:02}:{:02}",
+                            t.year, t.month, t.day, t.hour, t.minute
+                        ))
+                    }
+                    CivilTimeState::Failed(_) => None,
+                };
+                let row = *row;
+                panel.saving = None;
+                self.state.system.saved_at = stamp;
+                let saved = self.store_slot(host, true, row);
+                self.state.system.saved_at = None;
+                saved?;
+                return Ok(BudgetExhausted);
+            }
+            panel.view.latch(panel.form, edges, input);
         }
         if let Some(task) = &mut self.system_job {
             let Some(done) = task.poll_owner()? else {
@@ -824,6 +976,27 @@ impl Player {
             };
             self.system_job = None;
             match done {
+                Receipt::Skins(skins) => self.skins = skins,
+                Receipt::Slots(lines) => {
+                    self.state
+                        .system
+                        .panel
+                        .as_mut()
+                        .context("missing slot panel")?
+                        .view
+                        .slots = Some(lines);
+                }
+                Receipt::Deleted => {
+                    let view = &mut self
+                        .state
+                        .system
+                        .panel
+                        .as_mut()
+                        .context("missing slot panel")?
+                        .view;
+                    view.slots = None;
+                    view.delete = false;
+                }
                 Receipt::Calendar(data) => {
                     host.submit_engine(self.client, 1, &data)?;
                     self.system_shown = true;
@@ -996,6 +1169,15 @@ impl Player {
             }
             return Ok(BudgetExhausted);
         }
+        if let Some(result) = self.skin_step(host, form, input)? {
+            return Ok(result);
+        }
+        let panel = self
+            .state
+            .system
+            .panel
+            .as_ref()
+            .context("missing EAGLS panel")?;
         let count = match form {
             Preview { group, item } => {
                 self.preview(host, group, item)?;
@@ -1009,15 +1191,15 @@ impl Player {
                 self.system_hide(host)?;
                 return Ok(BudgetExhausted);
             }
-            Menu => 9,
+            Menu => 4,
             Route { available } => available.count_ones() as usize,
             Extra(_) => panel.choices.len(),
             Calendar { .. } => unreachable!(),
             Save | Load | ClearSave => 10,
             History => self.state.system.lines.len().max(1),
-            Config => 3,
+            Config => 4,
             Options => 1,
-            Title => 2,
+            Title | Quit => 2,
             ExitReplay => return self.return_to_title(host, true),
             Quick { .. } => unreachable!(),
         };
@@ -1025,6 +1207,8 @@ impl Player {
         let rect = [w / 8, h / 10, w * 3 / 4, h * 4 / 5];
         let [x, y, width, height] = rect;
         let line = (height / 14).clamp(11, 28);
+        let dialog = skin::Dialog::new(form, [w, h]);
+        let mut decrease = edges & buttons::LEFT != 0;
         let mut confirm = edges & (buttons::ENTER | buttons::SPACE) != 0;
         let mut cancel = edges & (buttons::ESCAPE | buttons::MOUSE_RIGHT) != 0;
         if edges & (buttons::UP | buttons::WHEEL_UP) != 0 {
@@ -1033,7 +1217,22 @@ impl Player {
         if edges & (buttons::DOWN | buttons::WHEEL_DOWN) != 0 {
             row = (row + 1) % count;
         }
-        if edges & buttons::MOUSE_LEFT != 0
+        if let Some(dlg) = &dialog {
+            if edges & buttons::MOUSE_LEFT != 0
+                && let Some((i, minus)) = dlg.hit([input.pointer_x, input.pointer_y])
+            {
+                if i == count {
+                    cancel = true
+                } else {
+                    row = i;
+                    confirm = true;
+                    decrease = minus;
+                }
+            }
+            if matches!(form, Quit | Title) && edges & (buttons::LEFT | buttons::RIGHT) != 0 {
+                row = 1 - row
+            }
+        } else if edges & buttons::MOUSE_LEFT != 0
             && (x..x + width).contains(&input.pointer_x)
             && (y..y + height).contains(&input.pointer_y)
         {
@@ -1055,7 +1254,7 @@ impl Player {
             };
             return self.choose_extra(host, choice, input);
         }
-        if cancel || confirm && (form == History || form == Title && row == 0) {
+        if cancel || confirm && (form == History || matches!(form, Title | Quit) && row == 0) {
             self.system_hide(host)?;
             return Ok(BudgetExhausted);
         }
@@ -1075,24 +1274,15 @@ impl Player {
             return Ok(BudgetExhausted);
         }
         if confirm && form == Menu {
-            // 0042a701: results 120, 130 and 200 update the three skip/auto registers.
-            if row < 3 {
-                let key = [":AutoFlg", ":SkipFlg", ":SuperSkipFlg"][row];
-                let value = i32::from(row == 2 || self.state.regs.int(key)? != 1);
-                self.state.regs.put(key, value)?;
-                self.system_hide(host)?;
-                return Ok(BudgetExhausted);
-            }
-            let panel = self.state.system.panel.as_mut().unwrap();
-            panel.form = [Save, Load, History, Options, Config, Title][row - 3];
-            panel.row = 0;
-            return self.system_step(
+            return self.change_form(
                 host,
-                InputFrame {
-                    buttons_down: input.buttons_down,
-                    ..InputFrame::default()
-                },
+                [Config, Options, Title, Quit][row],
+                input.buttons_down,
             );
+        }
+        if confirm && form == Quit {
+            self.leave_event(host)?;
+            return Ok(Halted);
         }
         let fields = match form {
             Config => &[":MesSpeed", ":MouseAutoMoveFlg", ":EffectSpeedFlg"][..],
@@ -1102,11 +1292,17 @@ impl Player {
         if confirm && form == Title {
             return self.return_to_title(host, false);
         }
-        if !fields.is_empty() && (confirm || edges & (buttons::LEFT | buttons::RIGHT) != 0) {
+        let change = confirm || edges & (buttons::LEFT | buttons::RIGHT) != 0;
+        if form == Config && row == fields.len() && change {
+            self.progress.toggle();
+            if self.state.line.is_some() {
+                self.show_message(host)?;
+            }
+        } else if !fields.is_empty() && change {
             let key = fields[row];
             let old = self.state.regs.int(key)?;
             let value = if key == ":MesSpeed" {
-                let delta = if edges & buttons::LEFT != 0 { -1 } else { 1 };
+                let delta = if decrease { -1 } else { 1 };
                 old.saturating_add(delta).clamp(0, 255)
             } else {
                 i32::from(old == 0)
@@ -1116,6 +1312,13 @@ impl Player {
         if confirm && matches!(form, Save | Load | ClearSave) {
             self.slot(host, form != Load, row)?;
             return Ok(BudgetExhausted);
+        }
+        if let Some(dlg) = dialog {
+            self.state.system.panel.as_mut().unwrap().row = row;
+            if !self.system_shown || edges != 0 {
+                self.draw_dialog(host, dlg, form, row, fields)?;
+            }
+            return Ok(WaitForInput);
         }
         let mut text = match form {
             Menu => "Menu",
@@ -1130,7 +1333,8 @@ impl Player {
             Load => "Load",
             Config => "System",
             Options => "Options",
-            Title => "Return to title?",
+            Title => "タイトルに戻りますか？",
+            Quit => "ゲームを終了しますか？",
             History => "History",
             ExitReplay | Quick { .. } => unreachable!(),
         }
@@ -1163,25 +1367,20 @@ impl Player {
             for i in 0..count {
                 text.push_str(if i == row { "\n>  " } else { "\n    " });
                 match form {
-                    Menu => text.push_str(
-                        [
-                            "Auto",
-                            "Skip",
-                            "Super skip",
-                            "Save",
-                            "Load",
-                            "History",
-                            "Options",
-                            "System",
-                            "Return to title",
-                        ][i],
-                    ),
+                    Menu => {
+                        text.push_str(["コンフィグ", "アニメ設定", "タイトルへ", "ゲーム終了"][i])
+                    }
                     Route { available } => {
                         let route = (0..6).filter(|n| available & (1 << n) != 0).nth(i).unwrap();
                         text.push(char::from(b'A' + route));
                     }
-                    Title => text.push_str(if i == 0 { "Cancel" } else { "Return to title" }),
+                    Title | Quit => text.push_str(if i == 0 { "いいえ" } else { "はい" }),
                     Extra(_) => text.push_str(&panel.choices[i].0),
+                    Config if i == fields.len() => text.push_str(if self.progress.enabled() {
+                        "Read text color    On"
+                    } else {
+                        "Read text color    Off"
+                    }),
                     Save | Load | ClearSave => text.push_str(&format!("Slot {:02}", i + 1)),
                     _ => text.push_str(&format!(
                         "{}    {}",
@@ -1208,6 +1407,43 @@ mod tests {
             101,
             InputFrame::default(),
         )
+    }
+
+    #[test]
+    fn window_buttons_dispatch_without_consuming_the_line() -> Result<()> {
+        let mut s = State::new("main.dat".into());
+        s.click = true;
+        for (label, form) in [
+            (150, Form::Menu),
+            (100, Form::Save),
+            (110, Form::Load),
+            (180, Form::History),
+        ] {
+            s.dialogue_button(label, 20, [1024, 768])?;
+            assert_eq!(s.system.panel.take().unwrap().form, form);
+            assert!(s.click);
+        }
+        s.dialogue_button(160, 20, [1024, 768])?;
+        assert!(!s.system.pending());
+        s.system.quick = Some(s.selection_snapshot()?);
+        for (label, expected) in [(170, false), (160, true)] {
+            s.dialogue_button(label, 20, [1024, 768])?;
+            assert!(
+                matches!(s.system.panel.take().unwrap().form,Form::Quick{load,until:720,..} if load==expected)
+            );
+        }
+        s.dialogue_button(120, 20, [1024, 768])?;
+        assert_eq!(s.regs.int(":AutoFlg")?, 1);
+        s.dialogue_button(130, 20, [1024, 768])?;
+        assert_eq!(s.regs.int(":AutoFlg")?, 0);
+        assert_eq!(s.regs.int(":SkipFlg")?, 1);
+        assert!(s.interrupt_reading(InputFrame {
+            buttons_down: buttons::MOUSE_LEFT,
+            ..Default::default()
+        })?);
+        assert_eq!(s.regs.int(":SkipFlg")?, 0);
+        assert!(s.click);
+        Ok(())
     }
 
     #[test]

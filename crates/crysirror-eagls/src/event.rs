@@ -32,7 +32,7 @@ pub(crate) enum Statement {
     History,
     Assign(String, String),
     Speaker(String),
-    Dialogue(String),
+    Dialogue(Option<u32>, String),
     Bookmark,
     Command(u16, Vec<String>),
 }
@@ -107,11 +107,16 @@ impl Tokens<'_> {
             b'\\' => Bookmark,
             b'!' | b'#' => Speaker(self.line()?),
             b'&' => {
-                let (_, q) = self.until(b"\"'")?;
+                let (number, q) = self.until(b"\"'")?;
                 ensure!(q != 0, "missing dialogue opener");
                 let (line, q) = self.until(b"\"'")?;
                 ensure!(q != 0, "missing dialogue closer");
-                Dialogue(line)
+                let number = number
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&n| n < crate::read_flags::COUNT);
+                Dialogue(number, line)
             }
             b'@' | b'_' | b':' => {
                 self.i = start;

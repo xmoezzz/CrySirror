@@ -68,7 +68,11 @@ pub(crate) struct State {
     keyboard_click: bool,
     speaker: String,
     voice_args: [Option<i32>; 5],
-    message: String,
+    pub(super) message: String,
+    #[serde(default)]
+    pub(super) line: Option<crate::dialogue::Line>,
+    #[serde(default)]
+    pub(super) drawn: crate::dialogue::Drawn,
     pub(super) history: VecDeque<(String, usize)>,
     bookmark: usize,
     subtitle: String,
@@ -162,6 +166,8 @@ impl State {
             speaker: String::new(),
             voice_args: [None; 5],
             message: String::new(),
+            line: None,
+            drawn: Default::default(),
             history: VecDeque::new(),
             bookmark: 0,
             subtitle: String::new(),
@@ -204,6 +210,12 @@ impl State {
         Ok(true)
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(line) = &self.line {
+            ensure!(
+                self.waiting_for_line(line.owner) && line.speaker.len() <= 16384,
+                "invalid EAGLS dialogue"
+            );
+        }
         self.trail.validate()?;
         self.system.validate()?;
         self.controls.validate()?;
@@ -288,6 +300,32 @@ impl State {
             }
         }
     }
+    fn waiting_for_line(&self, slot: usize) -> bool {
+        if slot == self.current {
+            self.click && slot < 5
+        } else {
+            self.parked
+                .get(slot)
+                .is_some_and(|t| t.as_ref().is_some_and(|t| t.click))
+        }
+    }
+
+    pub(super) fn resume_dialogue(&mut self) -> Result<()> {
+        let slot = self.line.as_ref().context("missing EAGLS dialogue")?.owner;
+        ensure!(self.waiting_for_line(slot), "missing EAGLS dialogue wait");
+        if self.suspended[slot] {
+            return Ok(());
+        }
+        if slot == self.current {
+            self.click = false;
+        } else {
+            self.parked[slot].as_mut().unwrap().click = false;
+        }
+        self.line = None;
+        self.mouse_edges[0] = None;
+        self.keyboard_edges = 0;
+        Ok(())
+    }
     pub fn concurrent(&self) -> bool {
         self.parked.iter().any(Option::is_some)
     }
@@ -355,6 +393,7 @@ impl State {
             Speaker(s) => {
                 self.bookmark = start;
                 self.voice_args = [None; 5];
+                self.system.cue = None;
                 if let Some((speaker, cue)) = s.split_once('=') {
                     self.speaker = speaker.to_owned();
                     let mut fields = cue.split(',');
@@ -362,6 +401,7 @@ impl State {
                         .regs
                         .string(fields.next().context("missing EAGLS voice")?)?;
                     crate::file_name(&name)?;
+                    self.system.cue = Some(name.clone());
                     for (i, field) in fields.enumerate() {
                         ensure!(i < 5, "too many EAGLS voice fields");
                         self.voice_args[i] = Some(self.regs.int(field)?);
@@ -379,16 +419,28 @@ impl State {
                     self.speaker = s;
                 }
             }
-            Dialogue(s) => {
+            Dialogue(number, s) => {
                 self.message = s;
-                self.layers.voice(now, self.voice_args, &self.message);
+                let body = crate::lettering::plain(&self.message, &self.regs)?;
+                self.layers.voice(now, self.voice_args, &body);
                 let who = std::mem::take(&mut self.speaker);
                 self.bookmark = start;
                 self.click = true;
+                // Without an explicit voice length use the same per-character
+                // clock as the mouth animation and allow a reading pause.
+                let delay = 1000 + 30 * body.chars().count() as u64;
+                self.line = Some(crate::dialogue::Line {
+                    number,
+                    owner: self.current,
+                    speaker: who.clone(),
+                    hidden: false,
+                    auto_at: now.saturating_add(delay),
+                });
                 return Ok(Text(if who.is_empty() {
-                    self.message.clone()
+                    body
                 } else {
-                    format!("{who}\n{}", self.message)
+                    let name = crate::lettering::plain(&who, &self.regs)?;
+                    format!("{name}\n{body}")
                 }));
             }
             Command(id, args) => {
@@ -602,6 +654,9 @@ impl State {
                     message,
                     a.get(2).map(|v| r.int(v)).transpose()?.unwrap_or(255),
                 ];
+                if message == 0 && name == 0 {
+                    return Ok(ClearMessage);
+                }
             }
             26 => {
                 let mut args = [0; 5];
@@ -1524,6 +1579,24 @@ mod tests {
     }
 
     #[test]
+    fn dialogue_number_and_style_survive_while_history_and_delay_ignore_markup() -> Result<()> {
+        let msg = "(C=255,0,0)red(R)(E)end";
+        for (prefix, number) in [("00042", Some(42)), ("", None), ("100000", None)] {
+            let e = Event::parse(encode(&format!("&{prefix}'{msg}'")))?;
+            let mut s = State::new("s.dat".into());
+            assert_eq!(
+                s.step(&e, 100, InputFrame::default())?,
+                Action::Text("red\nend".into())
+            );
+            assert_eq!(s.message, msg);
+            let line = s.line.as_ref().unwrap();
+            assert_eq!(line.number, number);
+            assert_eq!(line.auto_at, 1100 + 7 * 30);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn voice_prefix() -> Result<()> {
         let e = Event::parse(encode("#Alice=\"cue\",4,2\n&'hello'\n%"))?;
         let mut s = State::new("s.dat".into());
@@ -1557,6 +1630,30 @@ mod tests {
             assert_eq!(s.regs.int(&format!("_p[{i}]"))?, v);
         }
         assert_eq!(s.regs.int("_p[99]")?, 99 ^ 2);
+        Ok(())
+    }
+
+    #[test]
+    fn restored_dialogue_releases_only_the_waiting_script() -> Result<()> {
+        let event = Event::parse(encode("80(1,\"job.dat\")\n!Alice\n&\"hello\""))?;
+        let mut s = State::new("main.dat".into());
+        let input = InputFrame::default();
+        assert_eq!(s.step(&event, 0, input)?, Action::Rotate(1));
+        assert_eq!(s.step(&event, 0, input)?, Action::Run);
+        assert_eq!(
+            s.step(&event, 0, input)?,
+            Action::Text("Alice\nhello".into())
+        );
+        assert!(s.rotate(false)?);
+        s.click = true;
+        let mut restored: State = serde_json::from_slice(&s.selection_snapshot()?)?;
+        restored.validate()?;
+        assert_eq!(restored.line.as_ref().unwrap().speaker, "Alice");
+        assert_eq!(restored.message, "hello");
+        restored.resume_dialogue()?;
+        assert!(restored.click);
+        assert!(restored.rotate(false)?);
+        assert!(!restored.click);
         Ok(())
     }
 

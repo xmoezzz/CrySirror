@@ -100,9 +100,57 @@ fewer passes with a larger radius. The cursor trail uses additive primitives.
 Custom cursor shapes, font matching and window placement can differ from
 the Windows application.
 
-Dialogue supports manual advance, channel 6 voice and timed mouth sprites.
-An absent audio duration uses the event's character timing. For repeating
-streams, command 100's fifth field gives a byte offset from the first PCM
+Dialogue uses command 110's normal artwork, hover artwork and button map
+in slots 0–2. Commands 111 and 112 place the window, text and speaker.
+The map is local to the window. The player retains the click coordinates
+while a worker prepares the map. Menu, Auto, Skip, Save, Load, History,
+Quick Save and Quick Load consume the click before the waiting script.
+Right click or Space hides the window. The next click restores the same
+line. Up or wheel up opens history. A slot load redraws the active line
+without recording it again or resuming another script.
+
+Command 154 sets the face and outline colors for unread and read dialogue.
+Command 150 controls font metrics, opacity and outlining. Both the speaker
+and body use the selected pair. Inline `C`, `S` and `F` change the face color,
+outline color and font slot. `R` restores the line defaults and `E` starts a
+new line. Ruby annotations are not typeset. History stores plain text.
+
+Advancing a numbered line marks its `&` ID (0–99999) as read. The client
+save mount stores these flags and the System menu's read color setting in
+`eagls-read.bin`. Loading a slot leaves both intact. Disabling read colors
+keeps recording progress.
+
+Auto waits for a reading interval and any known remaining voice duration.
+The reading interval and skip policy do not reproduce every Windows
+configuration option. The title-specific phone and AIR MODE hotspots
+and the alternate shortcut plane are not wired to the dialogue controls.
+Dialogue uses channel 6 for voice and timed mouth sprites. Without an audio
+duration the player uses character timing.
+
+The system popup uses message slots 3 and 5 for the parts sheet and button
+map. `MenuSystem` and `MenuSystemC` in `EAGLS.INI` specify the screen
+rectangles and source offsets. The map stays relative to the message
+window. Its labels select exit, configuration, title or animation options.
+The opening fade applies to the popup. Closing it removes its layers.
+
+The 1024 × 768 save, load, history and animation panels use the game's
+artwork, hover images and button maps. Save and load have ten pages of
+four or nine slots, depending on the map. The slot list shows numbers and
+a text excerpt. The host clock supplies the save date, and the most recent
+slot is marked when storage provides modification times. The shared snapshot
+painter rebuilds the saved scene for each thumbnail. Previews omit live
+movies, generated masks and compositions over the preview budget.
+Overwriting or deleting an occupied slot requires confirmation. Only
+CrySirror slots are writable. The list omits the native autosave bank.
+History shows four entries at a time
+and can replay recorded voice cues. Older snapshots lack these cues.
+
+System settings and confirmations use host controls. The settings expose
+the message speed, pointer movement and effect speed registers plus read
+colors. The Windows font, display and mixer dialogs are not reproduced.
+Installations missing the relevant UI artwork use a text menu.
+
+For repeating streams, command 100's fifth field gives a byte offset from the first PCM
 sample in the WAVE data chunk. A worker reads the WAVE headers and translates
 whole interleaved frames into the host's loop position. Playback starts at
 frame zero. A nonzero offset overrides the start of a forward sampler loop
