@@ -114,6 +114,7 @@ impl Player {
         self.layers(h, vec![])?;
         self.program = None;
         self.shown = None;
+        self.state.menu = Default::default();
         self.state.page = Page::Play;
         self.state.hover = None;
         self.state.clock = None;

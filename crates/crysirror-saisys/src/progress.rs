@@ -6,6 +6,8 @@ use crysirror_core::service::ClientStorage;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Progress {
+    #[serde(default)]
+    pub(super) options: popup::Options,
     scene: i32,
     unlocked: [u32; 2],
     bank: [u32; 10],
@@ -19,7 +21,8 @@ impl Progress {
             .is_some_and(|w| w & (1 << (n % 30)) != 0)
     }
     pub(super) fn valid(&self) -> bool {
-        self.scene >= 0
+        self.options.speed < 4
+            && self.scene >= 0
             && self.seen.len() <= 1024
             && self.seen.iter().all(|name| gallery::valid_name(name))
             && self.unlocked.iter().all(|&x| x < 1 << 31)

@@ -4539,6 +4539,7 @@ dependencies = [
  "crysirror-resource",
  "crysirror-runtime",
  "crysirror-tasks",
+ "crysirror-text",
  "encoding_rs",
  "serde",
  "serde_json",

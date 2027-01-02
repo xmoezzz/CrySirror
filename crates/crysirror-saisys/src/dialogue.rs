@@ -125,3 +125,73 @@ fn choices_and_voice_paths() -> Result<()> {
     assert_eq!(speaker("なし")?, "");
     Ok(())
 }
+
+// TForm+0x410 defaults to 2. 0x448D80 selects the ordinary text delay
+// at 0x500368. Layout and grapheme boundaries belong to the text service.
+use crysirror_text::{
+    reveal::{RevealState, Typewriter},
+    rich::{RichText, TextStyle},
+};
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Reveal {
+    speed: u8,
+    at: u64,
+    saved: RevealState,
+    #[serde(skip)]
+    writer: Option<Typewriter>,
+}
+
+impl Reveal {
+    const DELAY: [u64; 4] = [0, 10, 40, 90];
+    fn writer(text: &str, speed: u8) -> Result<Typewriter> {
+        ensure!((1..=3).contains(&speed), "invalid text speed");
+        let delay = Self::DELAY[speed as usize] as f64;
+        Typewriter::new(
+            &RichText::plain(text, TextStyle::new("default", 20.)),
+            1000. / delay,
+        )
+    }
+    pub(super) fn start(text: &str, speed: u8, now: u64) -> Result<Option<Self>> {
+        if speed == 0 || text.is_empty() {
+            return Ok(None);
+        }
+        let mut writer = Self::writer(text, speed)?;
+        writer.advance(Self::DELAY[speed as usize])?;
+        Ok((writer.revealed() < writer.total()).then(|| Self {
+            speed,
+            at: now,
+            saved: writer.state(),
+            writer: Some(writer),
+        }))
+    }
+    pub(super) fn valid(&self, text: &str) -> bool {
+        Self::writer(text, self.speed)
+            .and_then(|mut w| w.restore(self.saved.clone()))
+            .is_ok()
+            && !self.saved.paused
+    }
+    pub(super) fn visible(&self) -> &str {
+        self.writer.as_ref().map_or("", Typewriter::visible_text)
+    }
+    pub(super) fn advance(&mut self, text: &str, now: u64, finish: bool) -> Result<bool> {
+        if self.writer.is_none() {
+            let mut w = Self::writer(text, self.speed)?;
+            w.restore(self.saved.clone())?;
+            self.writer = Some(w);
+        }
+        let w = self.writer.as_mut().unwrap();
+        if finish {
+            w.finish(false);
+        } else {
+            w.advance(now.saturating_sub(self.at).min(60000))?;
+        }
+        self.at = now;
+        let changed = self.saved.revealed != w.revealed();
+        self.saved = w.state();
+        Ok(changed)
+    }
+    pub(super) fn done(&self) -> bool {
+        self.saved.finished_emitted
+    }
+}

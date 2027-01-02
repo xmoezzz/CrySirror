@@ -20,8 +20,18 @@ the original staff labels. The adapter accesses it as a bounded byte source.
   use the client's atomic save service and suspend script execution until
   acknowledged. The ten 30-bit register words and unlock counters live in
   `saisys-progress-v1.json`. Slots 0–7 use `saisys-slot-N.json` and restore
-  the scene, call stack, registers, music and remaining skip delay. They leave
-  the original `webN.dat` and `webN.stk` pairs untouched.
+  the scene, current dialogue, call stack, registers, music and remaining
+  skip delay. They leave the original `webN.dat` and `webN.stk` pairs untouched.
+- Right-click during dialogue to open the scenario menu. The eight save
+  and load rows use portable slots. Empty load rows and actions blocked
+  by the scenario are disabled. The menu pauses message deadlines.
+  Clicking after hiding the message restores it without advancing.
+  Skip stops at choices and interactive areas. Arrow keys and Enter
+  navigate the menu, and Escape closes the current submenu or dialog.
+- The settings form stores message speed, music, sound effects, voice and
+  transition preferences in the profile. Fullscreen follows the host's
+  observed window state. The shared typewriter handles gradual reveal.
+  A click during reveal finishes the line before the next click advances.
 - The script reader accepts readable CP932 source, including `**` labels,
   `!!` commands, `@@` speaker names, `((` voices, `))` music, `:(` waveforms,
   `==` and `!=` conditions and `>>` transfers and choices. Both `main` and
@@ -82,7 +92,10 @@ different coverage.
 The dispatcher covers the dictionary in this build. Date, circle, rank,
 quiz and item controls retain state without a separate visual panel.
 The battle command family has no independent combat loop in the inspected
-dispatch. Original save import is unsupported.
+dispatch. Original save import is unsupported. The popup and dialogs
+use shared scene layers, with approximate VCL sizing and typography.
+The four message rates use the ordinary character delays. Punctuation
+does not have separate delays.
 The 35 declared effects use shared wipes, crossfades, camera motion and
 zoom operations with approximate timing. White and black transfers use
 two phases with an intermediate solid frame. Map animation, staff

@@ -47,8 +47,12 @@ pub(super) fn present(
     id: ClientId,
     h: &mut dyn HostServices,
     reveal: bool,
+    enabled: bool,
 ) -> Result<(Vec<Value>, Option<Phase>)> {
     let effect = projection(scene.effect)?;
+    if !enabled {
+        return Ok((scene.visuals(id, h)?, None));
+    }
     let covered = !reveal && matches!(scene.effect,7|8|11..=14|21..=24);
     let mut ops = if covered {
         let c = if matches!(scene.effect, 7 | 11..=14) {

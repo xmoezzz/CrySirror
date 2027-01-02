@@ -112,6 +112,10 @@ pub(super) struct State {
     registers: registers::Registers,
     returns: Vec<usize>,
     waiting: bool,
+    #[serde(default)]
+    line: Option<String>,
+    #[serde(default)]
+    reveal: Option<dialogue::Reveal>,
     speaker: String,
     voice: Option<String>,
     choices: Vec<dialogue::Choice>,
@@ -137,6 +141,23 @@ pub(super) struct State {
     phase: Option<effect::Phase>,
 }
 impl State {
+    pub(super) fn message_visible(&self) -> bool {
+        self.waiting && self.line.is_some() && !self.scene.window_off
+    }
+    pub(super) fn can_skip(&self) -> bool {
+        self.waiting && !self.stop_skipping()
+    }
+    pub(super) fn slot_allowed(&self) -> bool {
+        self.waiting && !self.load_disabled && !matches!(self.mode, 15..=17) && self.can_resume()
+    }
+    pub(super) fn stop_skipping(&self) -> bool {
+        self.choosing || !self.areas.is_empty() || matches!(self.mode, 7 | 10 | 15..=17)
+    }
+    pub(super) fn popup_allowed(&self) -> bool {
+        self.phase.is_none()
+            && !self.enter
+            && (self.waiting || self.choosing || matches!(self.mode, 7 | 10))
+    }
     pub(super) fn choices(&self) -> Vec<bool> {
         self.choices.iter().map(dialogue::Choice::enabled).collect()
     }
@@ -144,7 +165,7 @@ impl State {
         self.initialized
             && self.phase.is_none()
             && !self.enter
-            && !self.waiting
+            && (!self.waiting || self.line.is_some() && self.reveal.is_none())
             && !self.choosing
             && self.choices.is_empty()
             && !matches!(self.mode, 7 | 10)
@@ -189,6 +210,14 @@ impl State {
     }
     pub(super) fn valid(&self, root: &str) -> bool {
         matches!(self.mode, 0 | 7..=10 | 15..=17)
+            && self
+                .line
+                .as_ref()
+                .is_none_or(|s| self.waiting && s.len() <= 8704)
+            && self
+                .reveal
+                .as_ref()
+                .is_none_or(|r| self.line.as_ref().is_some_and(|s| r.valid(s)))
             && self.navigation.valid()
             && self.last_page <= 14
             && self.speaker.len() <= 261
@@ -223,7 +252,64 @@ impl State {
 }
 
 impl Player {
-    fn ready(&mut self, h: &mut dyn HostServices) -> Result<bool> {
+    pub(super) fn repaint_dialogue(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        let state = &self.state.script;
+        let text = state.line.as_deref().context("missing SaiSys message")?;
+        let mut ops = state.scene.layers(self.id, h, text)?;
+        if let Some(program) = &self.program {
+            ops.extend(program.hud.draw(
+                &state.scene,
+                self.state.progress.as_ref(),
+                state.registers.get("%カリスマ%").unwrap_or(0),
+                state.frame,
+                state.cursor[0],
+                hud::hit(state.cursor[0], state.cursor[1]),
+            )?);
+        }
+        self.layers(h, ops)
+    }
+
+    pub(super) fn reveal_tick(&mut self, h: &mut dyn HostServices, keys: u64) -> Result<bool> {
+        let state = &mut self.state.script;
+        let Some(reveal) = &mut state.reveal else {
+            return Ok(false);
+        };
+        let finish = keys
+            & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE | buttons::MOUSE_RIGHT)
+            != 0;
+        if reveal.advance(
+            state.line.as_deref().context("missing message")?,
+            h.now_ms(),
+            finish,
+        )? {
+            let layers = state.scene.message(reveal.visible());
+            h.submit_engine(self.id, 1, &serde_json::to_vec(&json!({"layers":layers}))?)?;
+        }
+        if reveal.done() {
+            state.reveal = None;
+        }
+        Ok(true)
+    }
+    pub(super) fn profile_ready(&mut self, h: &mut dyn HostServices) -> Result<bool> {
+        if self.state.progress.is_none() {
+            if let Some(job) = &mut self.profile {
+                let Some(profile) = job.poll_owner()? else {
+                    return Ok(false);
+                };
+                self.state.progress = Some(profile);
+                self.profile = None;
+            } else {
+                let storage = h.storage(self.id)?;
+                if self.pool.is_none() {
+                    self.pool = Some(TaskPool::new("saisys", 1, 2)?);
+                }
+                self.profile = Some(self.pool.as_ref().unwrap().spawn(move |cancel| {
+                    cancel.check()?;
+                    progress::Progress::load(&*storage)
+                })?);
+                return Ok(false);
+            }
+        }
         if let Some(write) = &mut self.saving {
             use crysirror_core::service::StorageWriteState;
             match write.poll()? {
@@ -232,17 +318,20 @@ impl Player {
                 StorageWriteState::Ready => self.saving = None,
             }
         }
+        Ok(true)
+    }
+    fn ready(&mut self, h: &mut dyn HostServices) -> Result<bool> {
         if self.program.is_some() {
             return Ok(true);
         }
         if let Some(job) = &mut self.loading {
-            let Some((script, progress)) = job.poll_owner()? else {
+            let Some(script) = job.poll_owner()? else {
                 return Ok(false);
             };
             let state = &mut self.state.script;
             if !state.initialized {
                 state.registers = script.defs.init()?;
-                if let Some(p) = progress.as_ref().or(self.state.progress.as_ref()) {
+                if let Some(p) = self.state.progress.as_ref() {
                     p.initialize(&mut state.registers)?;
                 }
                 state.initialized = true;
@@ -265,10 +354,13 @@ impl Player {
                 state.enter = false;
             }
             self.program = Some(script);
-            if let Some(p) = progress {
-                self.state.progress = Some(p)
-            }
             self.loading = None;
+            if self.state.script.waiting
+                && self.state.script.line.is_some()
+                && !self.state.painted.contains(&17)
+            {
+                self.repaint_dialogue(h)?;
+            }
             return Ok(true);
         }
         let requested = self.state.script.target.clone();
@@ -283,7 +375,6 @@ impl Player {
         if self.pool.is_none() {
             self.pool = Some(TaskPool::new("saisys", 1, 2)?);
         }
-        let first = self.state.progress.is_none();
         self.loading = Some(self.pool.as_ref().unwrap().spawn(move |cancel| {
             let defs = if storage
                 .metadata(Mount::Asset, definitions.relative())?
@@ -344,10 +435,7 @@ impl Player {
                     }
                 }
             }
-            let progress = first
-                .then(|| progress::Progress::load(&*storage))
-                .transpose()?;
-            Ok((program, progress))
+            Ok(program)
         })?);
         Ok(false)
     }
@@ -545,7 +633,13 @@ impl Player {
                 return Ok(VmYield::BudgetExhausted);
             }
             if phase.covered {
-                let (ops, next) = effect::present(&self.state.script.scene, self.id, h, true)?;
+                let (ops, next) = effect::present(
+                    &self.state.script.scene,
+                    self.id,
+                    h,
+                    true,
+                    self.options().effects,
+                )?;
                 self.state.script.phase = next;
                 self.layers(h, ops)?;
                 return Ok(VmYield::BudgetExhausted);
@@ -553,7 +647,9 @@ impl Player {
         }
         if self.state.script.waiting {
             // 0x403E0A: strict comparison for a positive skip deadline.
-            if keys & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) == 0 {
+            if !self.state.menu.skipping
+                && keys & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) == 0
+            {
                 match self.state.script.skip {
                     None => {
                         return Ok(
@@ -575,7 +671,10 @@ impl Player {
             self.state.script.skip = None;
             self.state.script.areas.clear();
             self.state.script.waiting = false;
+            self.state.script.line = None;
+            self.state.script.reveal = None;
         }
+        let options = self.options();
         for _ in 0..budget {
             let program = self.program.as_ref().unwrap();
             let state = &mut self.state.script;
@@ -639,6 +738,7 @@ impl Player {
                             state.choices.iter().any(dialogue::Choice::enabled),
                             "no enabled choice"
                         );
+                        self.state.menu.skipping = false;
                         state.choosing = true;
                         let ops = dialogue::layers(&state.choices, None);
                         self.replace_layers(h, ops, 400)?;
@@ -690,7 +790,8 @@ impl Player {
                             continue;
                         }
                         state.scene.effect = n as u32;
-                        let (ops, phase) = effect::present(&state.scene, self.id, h, false)?;
+                        let (ops, phase) =
+                            effect::present(&state.scene, self.id, h, false, options.effects)?;
                         state.phase = phase;
                         let name = state
                             .scene
@@ -978,7 +1079,21 @@ impl Player {
                     state.voice = Some(dialogue::wave(&program.expand(cue, state)?)?);
                     state.pc += 1;
                 }
-                let mut ops = state.scene.layers(self.id, h, &text)?;
+                if state.stop_skipping() {
+                    self.state.menu.skipping = false;
+                }
+                state.reveal =
+                    if state.scene.window_off || self.state.menu.skipping || state.skip.is_some() {
+                        None
+                    } else {
+                        dialogue::Reveal::start(&text, options.speed, h.now_ms())?
+                    };
+                let mut ops = state.scene.layers(
+                    self.id,
+                    h,
+                    state.reveal.as_ref().map_or(&text, |r| r.visible()),
+                )?;
+                state.line = Some(text);
                 ops.extend(program.hud.draw(
                     &state.scene,
                     self.state.progress.as_ref(),
@@ -988,7 +1103,10 @@ impl Player {
                     hud::hit(state.cursor[0], state.cursor[1]),
                 )?);
                 state.waiting = true;
-                let timed = state.skip.is_some() || program.hud.animated(&state.scene);
+                let timed = self.state.menu.skipping
+                    || state.reveal.is_some()
+                    || state.skip.is_some()
+                    || program.hud.animated(&state.scene);
                 if let Some(voice) = state.voice.take() {
                     self.audio_asset(h, PcmBus::Voice, &voice, false)?;
                 }
@@ -1015,10 +1133,69 @@ fn scenario_labels_and_invalid_input() {
 
 #[cfg(test)]
 mod vm_tests {
+    use crysirror_core::service::{
+        ClientStorage, StorageMetadata, StorageWrite, StorageWriteState,
+    };
+    #[derive(Default)]
+    struct Files(std::sync::Mutex<BTreeMap<String, Vec<u8>>>);
+    struct Write(bool);
+    impl StorageWrite for Write {
+        fn poll(&mut self) -> crysirror_core::Result<StorageWriteState> {
+            Ok(if std::mem::replace(&mut self.0, true) {
+                StorageWriteState::Ready
+            } else {
+                StorageWriteState::Pending
+            })
+        }
+    }
+    impl ClientStorage for Files {
+        fn metadata(
+            &self,
+            _: Mount,
+            name: &str,
+        ) -> crysirror_core::Result<Option<StorageMetadata>> {
+            Ok(self.0.lock().unwrap().get(name).map(|v| StorageMetadata {
+                is_directory: false,
+                size: Some(v.len() as u64),
+                modified_ms: None,
+                created_ms: None,
+                accessed_ms: None,
+            }))
+        }
+        fn read(&self, p: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            self.0
+                .lock()
+                .unwrap()
+                .get(p.relative())
+                .cloned()
+                .ok_or(Error::NotFound)
+        }
+        fn write_atomic(&self, p: &VfsPath, b: &[u8]) -> crysirror_core::Result<()> {
+            assert_eq!(p.mount(), Mount::Save);
+            self.0.lock().unwrap().insert(p.relative().into(), b.into());
+            Ok(())
+        }
+        fn begin_write_atomic(
+            &self,
+            p: &VfsPath,
+            b: Arc<[u8]>,
+        ) -> crysirror_core::Result<Box<dyn StorageWrite>> {
+            self.write_atomic(p, &b)?;
+            Ok(Box::new(Write(false)))
+        }
+        fn remove(&self, _: &VfsPath) -> crysirror_core::Result<()> {
+            Err(Error::ReadOnly)
+        }
+        fn list(&self, _: Mount, _: &str) -> crysirror_core::Result<Vec<String>> {
+            Ok(vec![])
+        }
+    }
+
     use super::*;
     use crysirror_core::{service::FileSystem, state::Command};
     #[derive(Default)]
     struct Host {
+        storage: Option<Arc<Files>>,
         now: u64,
         layers: Vec<Value>,
     }
@@ -1036,6 +1213,12 @@ mod vm_tests {
         }
     }
     impl HostServices for Host {
+        fn storage(&mut self, _: ClientId) -> crysirror_core::Result<Arc<dyn ClientStorage>> {
+            Ok(self
+                .storage
+                .clone()
+                .ok_or(Error::Unsupported("client storage handle"))?)
+        }
         fn submit(&mut self, _: ClientId, _: &[Command]) -> crysirror_core::Result<()> {
             Err(Error::Unsupported("submit"))
         }
@@ -1055,6 +1238,8 @@ mod vm_tests {
     }
     fn player(bytes: &[u8]) -> Player {
         let id = ClientId(19);
+        let mut profile = progress::Progress::default();
+        profile.options.speed = 0;
         Player {
             id,
             cfg: Config {
@@ -1068,10 +1253,11 @@ mod vm_tests {
             audio: PreparedAudioChannels::new(id),
             state: super::super::State {
                 page: Page::Play,
-                progress: Some(Default::default()),
+                progress: Some(profile),
                 ..Default::default()
             },
             pool: None,
+            profile: None,
             loading: None,
             saving: None,
             restoring: None,
@@ -1079,6 +1265,168 @@ mod vm_tests {
             program: Some(Program::parse(bytes).unwrap()),
             shown: None,
         }
+    }
+    fn input(x: i32, y: i32, keys: u64) -> InputFrame {
+        InputFrame {
+            pointer_x: x,
+            pointer_y: y,
+            buttons_pressed: keys,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn popup_hide_pause_skip_and_stop_at_choice() -> Result<()> {
+        let mut vm = player(b"!!back city\n!!skip 80\nFirst\nSecond\n>>end,Choice\n**end\n!!title");
+        let mut h = Host {
+            storage: Some(Arc::default()),
+            ..Default::default()
+        };
+        vm.state.script.initialized = true;
+        vm.tick(&mut h, InputFrame::default(), 100)?;
+        for (x, y, k) in [
+            (100, 100, buttons::MOUSE_RIGHT),
+            (130, 118, buttons::MOUSE_LEFT),
+        ] {
+            vm.tick(&mut h, input(x, y, k), 100)?;
+        }
+        assert_eq!(vm.state.painted.iter().copied().collect::<Vec<_>>(), [10]);
+        h.now = 1000;
+        vm.tick(&mut h, input(200, 200, buttons::MOUSE_LEFT), 100)?;
+        assert_eq!(vm.state.script.skip, Some(1080));
+        assert_eq!(vm.state.script.line.as_deref(), Some("First"));
+        assert!(vm.state.painted.contains(&17));
+        for key in [
+            buttons::MOUSE_RIGHT,
+            buttons::DOWN,
+            buttons::DOWN,
+            buttons::ENTER,
+        ] {
+            vm.tick(&mut h, input(630, 479, key), 100)?;
+        }
+        assert!(vm.state.menu.skipping);
+        vm.tick(&mut h, InputFrame::default(), 100)?;
+        assert_eq!(vm.state.script.line.as_deref(), Some("Second"));
+        vm.tick(&mut h, InputFrame::default(), 100)?;
+        assert!(vm.state.script.choosing && !vm.state.menu.skipping);
+        Ok(())
+    }
+
+    #[test]
+    fn popup_slot_restores_same_message_with_no_click_through() -> Result<()> {
+        let mut vm = player(b"!!back city\nFirst\nSecond\n!!title");
+        let mut h = Host {
+            storage: Some(Arc::default()),
+            ..Default::default()
+        };
+        vm.state.script.initialized = true;
+        vm.tick(&mut h, InputFrame::default(), 100)?;
+        // Empty Load 1 stays disabled. Hovering Save opens its own list.
+        for (x, y, k) in [
+            (100, 100, buttons::MOUSE_RIGHT),
+            (134, 200, 0),
+            (375, 200, buttons::MOUSE_LEFT),
+            (134, 175, 0),
+            (375, 175, buttons::MOUSE_LEFT),
+        ] {
+            vm.tick(&mut h, input(x, y, k), 100)?;
+        }
+        assert!(vm.saving.is_some());
+        assert!(vm.state.painted.last().copied().unwrap() < popup::FIRST);
+        vm.tick(&mut h, input(1, 1, buttons::MOUSE_LEFT), 100)?;
+        assert_eq!(vm.state.script.line.as_deref(), Some("First"));
+        vm.tick(&mut h, input(1, 1, buttons::MOUSE_LEFT), 100)?;
+        assert_eq!(vm.state.script.line.as_deref(), Some("Second"));
+        for (x, y, k) in [
+            (100, 100, buttons::MOUSE_RIGHT),
+            (134, 200, 0),
+            (375, 200, buttons::MOUSE_LEFT),
+        ] {
+            vm.tick(&mut h, input(x, y, k), 100)?;
+        }
+        assert!(vm.restoring.is_some());
+        for _ in 0..1000 {
+            vm.tick(&mut h, InputFrame::default(), 100)?;
+            if vm.restoring.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(vm.restoring.is_none());
+        assert_eq!(vm.state.script.line.as_deref(), Some("First"));
+        assert!(vm.state.script.waiting);
+        vm.repaint_dialogue(&mut h)?;
+        assert!(vm.state.painted.contains(&17));
+        Ok(())
+    }
+
+    #[test]
+    fn popup_options_and_reveal_snapshot() -> Result<()> {
+        let source = b"!!back city\nHello\nNext\n!!title";
+        let mut vm = player(source);
+        let mut h = Host {
+            storage: Some(Arc::default()),
+            ..Default::default()
+        };
+        vm.state.progress.as_mut().unwrap().options.speed = 2;
+        vm.tick(&mut h, InputFrame::default(), 100)?;
+        let snap = vm.snapshot()?;
+        vm.restore(&snap)?;
+        vm.program = Some(Program::parse(source)?);
+        h.now = 40;
+        vm.tick(&mut h, InputFrame::default(), 100)?;
+        assert_eq!(
+            h.layers.last().unwrap()["layers"][1]["layer"]["paint"]["text"],
+            "He"
+        );
+        for (x, y, k) in [
+            (100, 100, buttons::MOUSE_RIGHT),
+            (150, 225, buttons::MOUSE_LEFT),
+            (343, 160, buttons::MOUSE_LEFT),
+            (340, 310, buttons::MOUSE_LEFT),
+            (310, 380, buttons::MOUSE_LEFT),
+        ] {
+            vm.tick(&mut h, input(x, y, k), 100)?;
+        }
+        let saved = progress::Progress::load(h.storage.as_deref().unwrap())?;
+        assert_eq!(saved.options.speed, 1);
+        assert!(!saved.options.effects);
+        assert_eq!(vm.state.script.line.as_deref(), Some("Hello"));
+        assert!(vm.state.script.reveal.is_none());
+        assert!(vm.state.painted.last().copied().unwrap() < popup::FIRST);
+        Ok(())
+    }
+    #[test]
+    fn popup_disabled_slots_cancel_and_confirm_exit() -> Result<()> {
+        let mut vm = player(b"!!save off\nFirst\nSecond\n!!title");
+        let mut h = Host::default();
+        vm.state.script.initialized = true;
+        vm.tick(&mut h, InputFrame::default(), 100)?;
+        for (x, y, k) in [
+            (100, 100, buttons::MOUSE_RIGHT),
+            (130, 175, buttons::MOUSE_LEFT),
+            (500, 180, buttons::MOUSE_LEFT),
+            (100, 100, buttons::MOUSE_RIGHT),
+            (160, 288, buttons::MOUSE_LEFT),
+            (0, 0, buttons::ENTER),
+        ] {
+            vm.tick(&mut h, input(x, y, k), 100)?;
+        }
+        assert_eq!(vm.state.page, Page::Play);
+        assert_eq!(vm.state.script.line.as_deref(), Some("First"));
+        assert!(vm.state.painted.last().copied().unwrap() < popup::FIRST);
+        for (x, y, k) in [
+            (100, 100, buttons::MOUSE_RIGHT),
+            (160, 311, buttons::MOUSE_LEFT),
+            (0, 0, buttons::LEFT),
+        ] {
+            vm.tick(&mut h, input(x, y, k), 100)?;
+        }
+        assert_eq!(
+            vm.tick(&mut h, input(0, 0, buttons::ENTER), 100)?,
+            VmYield::Halted
+        );
+        assert_eq!(vm.state.page, Page::Quit);
+        Ok(())
     }
     #[test]
     fn source_tables_paragraphs_and_inline_asset_replacements() -> Result<()> {

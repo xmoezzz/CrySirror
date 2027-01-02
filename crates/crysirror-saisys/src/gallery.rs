@@ -86,16 +86,18 @@ impl Player {
     pub(super) fn open_album(&mut self, h: &mut dyn HostServices) -> Result<()> {
         let storage = h.storage(self.id)?;
         let graphics = self.cfg.graphics.clone();
-        let seen = self.state.progress.as_ref().map(|p| p.seen.clone());
+        let seen = self
+            .state
+            .progress
+            .as_ref()
+            .context("missing SaiSys profile")?
+            .seen
+            .clone();
         if self.pool.is_none() {
             self.pool = Some(TaskPool::new("saisys", 1, 2)?);
         }
         self.album_job = Some(self.pool.as_ref().unwrap().spawn(move |cancel| {
             cancel.check()?;
-            let seen = match seen {
-                Some(s) => s,
-                None => progress::Progress::load(&*storage)?.seen,
-            };
             let mut album = Album::default();
             for name in seen {
                 cancel.check()?;

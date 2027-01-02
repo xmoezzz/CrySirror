@@ -170,11 +170,16 @@ impl Scene {
         text: &str,
     ) -> Result<Vec<Value>> {
         let mut ops = self.visuals(id, h)?;
+        ops.extend(self.message(text));
+        Ok(ops)
+    }
+    pub(super) fn message(&self, text: &str) -> Vec<Value> {
+        let mut ops = vec![];
         if !self.window_off {
             ops.push(json!({"op":"put","layer":{"id":16,"order":[16,0],"rect":[0,350,640,130],"paint":{"kind":"solid","color":[0,0,0,180]}}}));
             ops.push(json!({"op":"put","layer":{"id":17,"order":[17,0],"rect":[18,364,604,110],"paint":{"kind":"text","text":text,"size":20,"font":"default"}}}));
         }
-        Ok(ops)
+        ops
     }
     pub(super) fn visuals(&self, id: ClientId, h: &mut dyn HostServices) -> Result<Vec<Value>> {
         let mut ops = vec![];

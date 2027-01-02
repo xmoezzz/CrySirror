@@ -7,6 +7,7 @@ mod effect;
 mod gallery;
 mod hud;
 mod navigation;
+mod popup;
 mod progress;
 mod registers;
 mod scene;
@@ -83,6 +84,7 @@ impl VmFactory for Factory {
             audio: PreparedAudioChannels::new(id),
             state: State::default(),
             pool: None,
+            profile: None,
             loading: None,
             saving: None,
             restoring: None,
@@ -108,6 +110,8 @@ struct State {
     progress: Option<progress::Progress>,
     #[serde(default)]
     album: gallery::Album,
+    #[serde(default)]
+    menu: popup::Menu,
 }
 struct Player {
     id: ClientId,
@@ -115,7 +119,8 @@ struct Player {
     audio: PreparedAudioChannels,
     state: State,
     pool: Option<TaskPool>,
-    loading: Option<Task<(script::Program, Option<progress::Progress>)>>,
+    profile: Option<Task<progress::Progress>>,
+    loading: Option<Task<script::Program>>,
     saving: Option<Box<dyn crysirror_core::service::StorageWrite>>,
     restoring: Option<Task<slots::Slot>>,
     album_job: Option<Task<gallery::Album>>,
@@ -146,7 +151,7 @@ impl Player {
             }
             let id = u32::try_from(op["layer"]["id"].as_u64().context("missing layer ID")?)?;
             ensure!(
-                id >= first && id < 432 && next.insert(id),
+                id >= first && id < popup::END && next.insert(id),
                 "invalid layer ID"
             );
         }
@@ -183,6 +188,9 @@ impl Player {
             PcmBus::Voice => (&self.cfg.sounds, 2),
             _ => (&self.cfg.sounds, 1),
         };
+        if !self.options().audio[channel as usize] {
+            return Ok(());
+        }
         let path = VfsPath::new(Mount::Asset, &format!("{folder}/{name}"))?;
         self.audio.begin(
             h,
@@ -213,9 +221,15 @@ impl Player {
         if let Some(failure) = self.audio.poll(h)?.first() {
             bail!("SaiSys audio {failure:?}");
         }
+        if !self.profile_ready(h)? {
+            return Ok(VmYield::BudgetExhausted);
+        }
         if self.restoring.is_some() {
             self.poll_slot(h)?;
             return Ok(VmYield::BudgetExhausted);
+        }
+        if let Some(result) = self.menu_tick(h, input, keys)? {
+            return Ok(result);
         }
         match self.state.page {
             Page::Play => {
@@ -223,7 +237,7 @@ impl Player {
                     return Ok(yielded);
                 }
 
-                if self.hud_tick(h, input, keys)? {
+                if self.hud_tick(h, input, keys)? || self.reveal_tick(h, keys)? {
                     return Ok(VmYield::BudgetExhausted);
                 }
                 if keys & buttons::MOUSE_LEFT != 0 {
@@ -245,7 +259,8 @@ impl VmAdapter for Player {
         2
     }
     fn preparation_pending(&self) -> bool {
-        self.loading.is_some()
+        self.profile.is_some()
+            || self.loading.is_some()
             || self.saving.is_some()
             || self.restoring.is_some()
             || self.album_job.is_some()
@@ -284,10 +299,10 @@ impl VmAdapter for Player {
         if cfg != self.cfg {
             return Err(Error::SnapshotMismatch("SaiSys configuration"));
         }
-        if state
-            .painted
-            .iter()
-            .any(|&id| !matches!(id,1|2|10..=14|16|17|20..=27|30|100..=431))
+        if state.painted.iter().any(|&id| {
+            !matches!(id,1|2|10..=14|16|17|20..=27|30|100..=431)
+                && !(popup::FIRST..popup::END).contains(&id)
+        }) || !state.menu.valid(&state.script)
             || !state.album.valid()
             || !state.script.valid(&self.cfg.graphics)
             || state.progress.as_ref().is_some_and(|p| !p.valid())
@@ -296,6 +311,7 @@ impl VmAdapter for Player {
             return Err(Error::CorruptSnapshot);
         }
         self.state = state;
+        self.profile = None;
         self.loading = None;
         self.saving = None;
         self.restoring = None;
@@ -308,6 +324,7 @@ impl VmAdapter for Player {
     fn diagnostics(&self) -> Vec<u8> {
         serde_json::to_vec(
             &json!({"page":self.state.page,"line":self.state.script.pc,"hover":self.state.hover,"slots":self.state.slots,
+                "menu":self.state.menu, "options":self.options(),
                 "script":self.program.as_ref().map(|p|p.source.as_str()),"choices":self.state.script.choices()}),
         )
         .unwrap_or_default()
