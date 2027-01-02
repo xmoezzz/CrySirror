@@ -46,6 +46,25 @@ pub fn parse(exe: &[u8]) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
+/// Whether the program is KiriKiri 2: its about text names the core "] 2". Only
+/// KiriKiri Z defines the TJS preprocessor value `kirikiriz`, and scripts for
+/// both programs load their compatibility layer with it.
+pub fn is_kirikiri2(exe: &[u8]) -> bool {
+    let core: Vec<u8> = "] 2 \u{5b9f}\u{884c}\u{30b3}\u{30a2} version"
+        .encode_utf16().flat_map(u16::to_le_bytes).collect();
+    exe.windows(core.len()).any(|w| w == core)
+}
+
+/// Whether the program has no class with this name. Every KiriKiri program
+/// contains the name of its startup script; a packed one shows nothing.
+pub fn lacks_class(exe: &[u8], class: &str) -> bool {
+    let contains = |text: &str| {
+        let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        exe.windows(text.len()).any(|w| w == text)
+    };
+    contains("startup.tjs") && !contains(class)
+}
+
 /// `System.exeBits` of the original process: krkrz reports the pointer width of
 /// the running executable, so it follows the PE machine and never the host. Yuzusoft
 /// and other scripts branch on it to select plugins and the motion title path.
@@ -189,6 +208,17 @@ mod tests {
         assert_eq!(parse(&exe).unwrap(), [("debugwin".into(), "no".into()), ("fixlangs".into(), "cn".into())]);
         exe[552..556].copy_from_slice(&140u32.to_le_bytes());
         assert!(parse(&exe).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_about_text_tells_kirikiri_2_from_z() {
+        let exe = |text: &str| [b"MZ\0".to_vec(), text.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat();
+        assert!(is_kirikiri2(&exe("吉里吉里[きりきり] 2 実行コア version %1 ( TJS version %2 )")));
+        assert!(!is_kirikiri2(&exe("吉里吉里Z 実行コア/%1")));
+        let program = "startup.tjs BasicDrawDevice";
+        assert!(lacks_class(&exe(program), "OGLDrawDevice"));
+        assert!(!lacks_class(&exe(&format!("{program} OGLDrawDevice")), "OGLDrawDevice"));
+        assert!(!lacks_class(&exe("packed"), "OGLDrawDevice"));
     }
 
     #[test]

@@ -93,11 +93,12 @@ fn members(rt: &mut Rt, d: H) {
         Ok(V::Void)
     });
 }
+pub(crate) const DEVICES: [&str; 2] = ["GPUDrawDevice", "OGLDrawDevice"];
 pub(super) fn install(rt: &mut Rt) {
     let Some(w) = rt.global_member("Window").object_handle() else {
         return;
     };
-    for name in ["GPUDrawDevice", "OGLDrawDevice"] {
+    for name in DEVICES {
         let class = rt.alloc_native_constructor(move |rt: &mut Rt, t: Option<H>, _| {
             let d = t
                 .map(|v| rt.bound_this(v).unwrap_or(v))

@@ -285,6 +285,19 @@ impl KrkrVm {
             if let Some(bits) = crate::exe_options::pe_bits(&bytes) {
                 rt.host_mut().exe_bits = bits;
             }
+            if crate::exe_options::is_kirikiri2(&bytes) {
+                crate::natives::install_kirikiri2(&mut rt);
+                rt.pp_values.lock().unwrap_or_else(|e| e.into_inner()).remove("kirikiriz");
+            }
+            // Only some builds of KiriKiri Z have the GPU devices. Scripts
+            // look for the class and then load their files for it.
+            for class in crate::gpu_canvas::window::DEVICES {
+                if crate::exe_options::lacks_class(&bytes, class)
+                    && let Some(window) = rt.global_member("Window").object_handle()
+                {
+                    rt.delete_object_member(window, class);
+                }
+            }
             let mut options = crate::exe_options::parse(&bytes)
                 .with_context(|| format!("{exe}: embedded options"))?;
             // krkrz option stock priority: command line, then the per-user

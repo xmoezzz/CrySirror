@@ -731,6 +731,67 @@ fn install_debug(rt: &mut Rt) {
     rt.set_object_member(h, "console", Variant::Object(console));
 }
 
+/// What KiriKiri 2 has and KiriKiri Z dropped: `Debug.controller`, the
+/// controller window, and `Window.PassThroughDrawDevice`, the device every
+/// KiriKiri 2 window starts with.
+pub(crate) fn install_kirikiri2(rt: &mut Rt) {
+    if let Some(debug) = object_arg(&rt.global_member("Debug")) {
+        let controller = rt.alloc_ordinary_object();
+        rt.set_object_member(controller, "visible", Variant::Integer(0));
+        rt.set_object_member(debug, "controller", Variant::Object(controller));
+    }
+    if let Some(window) = rt.global_member("Window").object_handle() {
+        install_draw_device(rt, window, "PassThroughDrawDevice");
+    }
+}
+
+/// The device class of new windows: the last one that was installed.
+const FIRST_DEVICE: &str = "__crysirror_first_device";
+
+/// An engine presentation device class in `Window`. Scripts select one with
+/// `window.drawDevice = new Window.<name>()`.
+fn install_draw_device(rt: &mut Rt, window: ObjectHandle, name: &'static str) {
+    let device = rt.alloc_native_constructor(move |rt: &mut Rt, this: Option<ObjectHandle>, _| {
+        let h = this
+            .map(|h| rt.bound_this(h).unwrap_or(h))
+            .filter(|h| *h != rt.global_handle())
+            .unwrap_or_else(|| rt.alloc_ordinary_object());
+        rt.add_object_class_info(h, name);
+        rt.set_object_member(h, "__crysirror_device", Variant::Integer(1));
+        draw_device_members(rt, h);
+        if name == "PassThroughDrawDevice" {
+            pass_through_members(rt, h);
+            rt.set_object_member(h, "preferredDrawer", Variant::Integer(0));
+        }
+        Ok(Variant::Object(h))
+    });
+    rt.add_object_class_info(device, name);
+    draw_device_members(rt, device);
+    if name == "PassThroughDrawDevice" {
+        pass_through_members(rt, device);
+    }
+    rt.set_object_member(window, name, Variant::Object(device));
+    rt.set_object_member(window, FIRST_DEVICE, Variant::Object(device));
+}
+
+/// PassThroughDrawDevice.cpp: the drawer types. The preferred type is a wish
+/// that the native device may ignore; the engine has one way to present, and
+/// it reports that one as the Direct3D drawer.
+fn pass_through_members(rt: &mut Rt, h: ObjectHandle) {
+    for (value, name) in ["dtNone", "dtDrawDib", "dtDBGDI", "dtDBDD", "dtDBD3D"]
+        .into_iter()
+        .enumerate()
+    {
+        rt.register_object_native_property(
+            h,
+            name,
+            move |_, _| Ok(Variant::Integer(value as i64)),
+            read_only,
+        );
+    }
+    rt.register_object_native_property(h, "drawer", |_, _| Ok(Variant::Integer(4)), read_only);
+}
+
 // --------------------------------------------------------------- Storages
 
 fn install_storages(rt: &mut Rt) {
@@ -1175,9 +1236,12 @@ fn install_window(rt: &mut Rt) {
         // Class objects may be stored bound; act on the object identity.
         if let Some(class) = rt.global_member("Window").object_handle() {
             if output {rt.set_object_member(class, "mainWindow", Variant::self_bound(h));}
-            // krkrz: every Window starts with a Window.BasicDrawDevice, which
-            // here is the engine's retained-layer presentation path.
-            if let Some(device) = rt.object_member(class, "BasicDrawDevice").object_handle() {
+            // Every Window starts with a device: a PassThroughDrawDevice in
+            // KiriKiri 2 and a BasicDrawDevice in KiriKiri Z. Both are the
+            // engine's retained-layer presentation path. The public names are
+            // not used here: scripts for both engines put a dictionary with
+            // the drawer types at a name that the engine does not have.
+            if let Some(device) = rt.object_member(class, FIRST_DEVICE).object_handle() {
                 let d = rt.construct(Variant::Object(device), vec![])?;
                 rt.set_object_member(h, "__drawDevice", d);
             }
@@ -1191,19 +1255,7 @@ fn install_window(rt: &mut Rt) {
     },read_only)]);
     // Window.BasicDrawDevice: the engine presentation device. It has no
     // native pointer. The device object is the client-local interface.
-    let device = rt.alloc_native_constructor(|rt: &mut Rt, this: Option<ObjectHandle>, _| {
-        let h = this
-            .map(|h| rt.bound_this(h).unwrap_or(h))
-            .filter(|h| *h != rt.global_handle())
-            .unwrap_or_else(|| rt.alloc_ordinary_object());
-        rt.add_object_class_info(h, "BasicDrawDevice");
-        rt.set_object_member(h, "__crysirror_device", Variant::Integer(1));
-        draw_device_members(rt, h);
-        Ok(Variant::Object(h))
-    });
-    rt.add_object_class_info(device, "BasicDrawDevice");
-    draw_device_members(rt, device);
-    rt.set_object_member(class, "BasicDrawDevice", Variant::Object(device));
+    install_draw_device(rt, class, "BasicDrawDevice");
     // WindowImpl.cpp exposes the read-only GetWindowHandleForPlugin result.
     // A managed Window has no handle for a native plug-in on any host.
     rt.register_object_native_property(

@@ -122,3 +122,77 @@ fn configuration_files_layer_between_embedded_and_player_arguments() {
         }
     }
 }
+
+/// Scripts tell KiriKiri 2 from KiriKiri Z by `kirikiriz` and by the classes
+/// that only one of them has.
+#[test]
+fn a_kirikiri2_program_gets_the_kirikiri2_classes() {
+    let run = |core: &str, script: &str| {
+        let temp = tempfile::tempdir().unwrap();
+        let assets = temp.path().join("game");
+        std::fs::create_dir(&assets).unwrap();
+        let mut exe = b"MZ fixture ".to_vec();
+        exe.extend(core.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(assets.join("game.exe"), exe).unwrap();
+        std::fs::write(assets.join("startup.tjs"), script).unwrap();
+        let project = serde_json::from_value(json!({"schema":2,"name":"core",
+            "content_revision":"1","assets":"game","canvas":[640,480],
+            "clients":[{"name":"game","game":"authored","adapter":"krkr","config":{
+                "canvas":[640,480],"executable":"game.exe"}}]}))
+        .unwrap();
+        let mut registry = AdapterRegistry::default();
+        crysirror_krkr::register(&mut registry).unwrap();
+        let mut rt =
+            Runtime::with_asset_root(project, &assets, &temp.path().join("state"), registry)
+                .unwrap();
+        rt.tick(0, InputFrame::default()).unwrap();
+        let log = rt.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+        assert!(log.contains("core checked"), "{log}");
+    };
+    run(
+        "吉里吉里[きりきり] 2 実行コア version %1 ( TJS version %2 )",
+        r#"
+        @if(kirikiriz)
+        throw "KiriKiri Z branch";
+        @endif
+        if (Debug.controller.visible) throw "controller window";
+        var w = new Window();
+        var d = w.drawDevice;
+        if (!(d instanceof "PassThroughDrawDevice")) throw "first device";
+        if (d.preferredDrawer != Window.PassThroughDrawDevice.dtNone) throw "preferred type";
+        d.preferredDrawer = d.dtDBDD;
+        d.recreate();
+        if (d.preferredDrawer != 3 || d.drawer == d.dtNone) throw "drawer type";
+        w.drawDevice = new Window.PassThroughDrawDevice();
+        if (w.drawDevice == d) throw "second device";
+        Debug.message("core checked");
+        "#,
+    );
+    for (names, expected) in [
+        ("startup.tjs BasicDrawDevice", "undefined"),
+        ("startup.tjs BasicDrawDevice OGLDrawDevice", "Object"),
+    ] {
+        let script = format!(
+            r#"if (typeof Window.OGLDrawDevice != "{expected}") throw "GPU device";
+            Debug.message("core checked");"#
+        );
+        run(&format!("吉里吉里Z 実行コア/%1 {names}"), &script);
+    }
+    run(
+        "吉里吉里Z 実行コア/%1",
+        r#"
+        var z = false;
+        @if(kirikiriz)
+        z = true;
+        @endif
+        if (!z) throw "KiriKiri 2 branch";
+        if (typeof Debug.controller != "undefined") throw "controller";
+        if (typeof Window.PassThroughDrawDevice != "undefined") throw "device class";
+        if (!((new Window()).drawDevice instanceof "BasicDrawDevice")) throw "first device";
+        // The compatibility scripts of both engines do this.
+        Window.PassThroughDrawDevice = %[dtNone:0, dtDrawDib:1];
+        if (!((new Window()).drawDevice instanceof "BasicDrawDevice")) throw "device after the dictionary";
+        Debug.message("core checked");
+        "#,
+    );
+}
