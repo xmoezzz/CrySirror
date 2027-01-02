@@ -4,6 +4,8 @@
 // crowd/pck, escude/acp-pk1, dogenzaka/bin, glib/gml, gpk2/gpk2.
 use super::*;
 
+mod yaneurao;
+
 pub(crate) static FORMATS: &[Legacy] = &[
     Legacy {
         id: "active-soft/adpack",
@@ -92,8 +94,13 @@ pub(crate) static FORMATS: &[Legacy] = &[
     },
     Legacy {
         id: "yumemiru/dat",
-        probe: Some(|s| Ok(magic(s, 0, b"yanepkDx")? || magic(s, 0, b"PackDat3")?)),
+        probe: Some(|s| Ok(matches!(bytes(s, 0, 8, 8)?.as_slice(), b"yanepack" | b"yanepkDx" | b"yanepkEx" | b"PackDat3"))),
         open: yumemiru_dat,
+    },
+    Legacy {
+        id: "yaneurao/sda",
+        probe: Some(|s| magic(s, 0, b"SQDARC")),
+        open: yaneurao::sda,
     },
     Legacy {
         id: "cherry-soft/myk",
@@ -652,28 +659,7 @@ fn tabito_dat(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {
 }
 
 fn yumemiru_dat(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {
-    let count = u64::from(u32_at(s, 8)?);
-    limits(cx, count as usize)?;
-    index(s, cx, 12, count * 0x10C)?
-        .chunks_exact(0x10C)
-        .map(|r| {
-            let (offset, orig, comp) = (le32(r, 0x100)?, le32(r, 0x104)?, le32(r, 0x108)?);
-            let path = sjis(zstr(&r[..0x100]))?;
-            Ok(if orig == comp {
-                Row::raw(path, offset.into(), comp.into())
-            } else {
-                Row::packed(
-                    path,
-                    offset.into(),
-                    comp.into(),
-                    orig.into(),
-                    Plan::Unsupported(
-                        "Yumemiru compressed entries are not supported by the pinned decoder",
-                    ),
-                )
-            })
-        })
-        .collect()
+    yaneurao::dat(s, cx)
 }
 
 fn myk(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {

@@ -101,7 +101,7 @@ pub fn probe(id: &str, path: &str, b: &[u8]) -> bool {
         "sysadv/pga" => b.starts_with(b"PGAPGAH\x0a"),
         "west-vision/syg" => b.starts_with(b"$SYG"),
         "yuris/ycg" => b.starts_with(b"YCG\0"),
-        "yumemiru/epf" => b.starts_with(b"yga\0"),
+        "yumemiru/epf" => b.starts_with(b"yga\0") || b.starts_with(b"epf\0"),
         "gsd/bmz" => b.starts_with(b"ZLC3"),
         "kiss/custom-png" => {
             b.starts_with(b"\x89PNG") && png_chunk(b, b"xPAL").ok().flatten().is_some()
@@ -201,17 +201,19 @@ pub fn decode(id: &str, b: &[u8], ctx: &ImageDecodeContext<'_>) -> Result<ImageS
             bitmap::bmp(&data)?
         }
         "yumemiru/epf" => {
-            ensure!(u32le(b, 12)? == 1, "unsupported EPF version");
             let w = u32le(b, 4)?;
             let h = u32le(b, 8)?;
             let size = rgba_len(w, h)?;
             ensure!(u32le(b, 16)? as usize == size, "EPF size mismatch");
-            raw(
-                w,
-                h,
-                &lzss(slice(b, 24, u32le(b, 20)? as usize)?, size, 0xfee, false)?,
-                4,
-            )?
+            let stored = u32le(b, 20)? as usize;
+            match u32le(b, 12)? {
+                0 => {
+                    ensure!(stored == 0 || stored == size, "EPF raw size mismatch");
+                    raw(w, h, slice(b, 24, size)?, 4)?
+                }
+                1 => raw(w, h, &lzss(slice(b, 24, stored)?, size, 0xfee, false)?, 4)?,
+                _ => anyhow::bail!("unsupported EPF compression"),
+            }
         }
         "rpgmaker/xyz" => {
             let w = u32::from(u16le(b, 4)?);

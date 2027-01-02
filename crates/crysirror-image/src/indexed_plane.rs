@@ -58,3 +58,67 @@ impl IndexedPlane {
         ])
     }
 }
+
+/// Read palette indices without mapping them to RGB. Interaction masks can
+/// distinguish two palette entries even when both point at the same colour.
+pub fn bmp_indices(bytes: &[u8], expected: [u32; 2]) -> Result<Vec<u8>> {
+    ensure!(
+        bytes.len() >= 54 && bytes.starts_with(b"BM"),
+        "invalid indexed BMP"
+    );
+    let word = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+    let dword = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let [w, h] = expected;
+    ensure!(w != 0 && h != 0, "empty indexed BMP");
+    let pixels = crate::rgba_len(w, h)? / 4;
+    let top_down = (dword(22) as i32) < 0;
+    let bits = word(28);
+    ensure!(
+        dword(14) >= 40
+            && dword(18) == w
+            && (dword(22) as i32).unsigned_abs() == h
+            && word(26) == 1
+            && matches!(bits, 4 | 8)
+            && dword(30) == 0,
+        "unsupported indexed BMP dimensions or encoding"
+    );
+    let start = dword(10) as usize;
+    let w = w as usize;
+    let pitch = (w * bits as usize).div_ceil(32) * 4;
+    ensure!(
+        start as u64 >= 14 + u64::from(dword(14))
+            && start <= bytes.len()
+            && h as usize <= (bytes.len() - start) / pitch,
+        "invalid BMP index range"
+    );
+    let mut out = Vec::with_capacity(pixels);
+    for y in 0..h as usize {
+        let row = start + pitch * if top_down { y } else { h as usize - 1 - y };
+        if bits == 8 {
+            out.extend_from_slice(&bytes[row..row + w]);
+        } else {
+            out.extend((0..w).map(|x| (bytes[row + x / 2] >> if x % 2 == 0 { 4 } else { 0 }) & 15));
+        }
+    }
+    Ok(out)
+}
+
+#[test]
+fn bmp_indices_keep_palette_ids_and_row_order() {
+    let mut bmp = vec![0; 54];
+    bmp[..2].copy_from_slice(b"BM");
+    bmp[10] = 54;
+    bmp[14] = 40;
+    bmp[18] = 3;
+    bmp[22] = 2;
+    bmp[26] = 1;
+    bmp[28] = 4;
+    bmp.extend([0x45, 0x6f, 0, 0, 0x12, 0x3f, 0, 0]);
+    assert_eq!(bmp_indices(&bmp, [3, 2]).unwrap(), [1, 2, 3, 4, 5, 6]);
+    bmp[22..26].copy_from_slice(&(-2i32).to_le_bytes());
+    bmp[28] = 8;
+    assert_eq!(bmp_indices(&bmp, [3, 2]).unwrap(), [0x45, 0x6f, 0, 0x12, 0x3f, 0]);
+    bmp.pop();
+    assert!(bmp_indices(&bmp, [3, 2]).is_err());
+    assert!(bmp_indices(&bmp, [0, 2]).is_err());
+}

@@ -78,6 +78,7 @@ ENGINES = {
     "whale": ["Whale"],
     "willplus": ["ADV Player HD", "AdvHD"],
     "wolf": ["Wolf RPG Editor"],
+    "yaneurao": ["Yaneurao"],
     "yuka": ["Yuka System"],
     "yuris": ["YU-RIS"],
     "director": ["Macromedia Director"],

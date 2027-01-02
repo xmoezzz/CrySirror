@@ -105,6 +105,8 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_marble::register(&mut registry)?;
     #[cfg(any(console_engine = "all", console_engine = "saisys"))]
     crysirror_saisys::register(&mut registry)?;
+    #[cfg(any(console_engine = "all", console_engine = "yaneurao"))]
+    crysirror_yaneurao::register(&mut registry)?;
     #[cfg(any(console_engine = "all", console_engine = "adv98v"))]
     crysirror_adv98v::register(&mut registry)?;
     #[cfg(any(console_engine = "all", console_engine = "azsystem"))]

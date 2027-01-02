@@ -621,6 +621,31 @@
       ]
     },
     {
+      "adapter": "yaneurao",
+      "config": [
+        {
+          "doc": "",
+          "name": "script",
+          "rust_type": "String"
+        },
+        {
+          "doc": "",
+          "name": "executable",
+          "rust_type": "String"
+        },
+        {
+          "doc": "",
+          "name": "system",
+          "rust_type": "Option<String>"
+        },
+        {
+          "doc": "",
+          "name": "movie",
+          "rust_type": "Option<String>"
+        }
+      ]
+    },
+    {
       "adapter": "adv98v",
       "config": [
         {
@@ -33149,7 +33174,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "408697b1220d5201",
+  "fingerprint": "83355b9d9edddf70",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

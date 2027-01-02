@@ -1589,6 +1589,7 @@ pub fn generate() -> api_doc::ApiDocs {
             ("lightvn", config("crates/crysirror-lightvn/src/lib.rs")),
             ("marble", config("crates/crysirror-marble/src/lib.rs")),
             ("saisys", config("crates/crysirror-saisys/src/lib.rs")),
+            ("yaneurao", config("crates/crysirror-yaneurao/src/lib.rs")),
             ("adv98v", config("crates/crysirror-adv98v/src/adapter.rs")),
             ("azsystem", config("crates/crysirror-azsystem/src/lib.rs")),
             ("pajamas", config("crates/crysirror-adv-machines/src/lib.rs")),

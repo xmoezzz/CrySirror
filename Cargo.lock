@@ -3618,6 +3618,7 @@ dependencies = [
  "crysirror-whale",
  "crysirror-willplus",
  "crysirror-wolf",
+ "crysirror-yaneurao",
  "crysirror-yuka",
  "crysirror-yuris",
  "crysirror-yuuki",
@@ -5331,6 +5332,22 @@ dependencies = [
 [[package]]
 name = "crysirror-x86"
 version = "0.2.0"
+
+[[package]]
+name = "crysirror-yaneurao"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-image",
+ "crysirror-resource",
+ "crysirror-runtime",
+ "crysirror-tasks",
+ "encoding_rs",
+ "log",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "crysirror-yuka"

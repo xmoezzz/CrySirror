@@ -1264,3 +1264,15 @@ fn png16_strips_low_bytes_instead_of_rounding() {
         &[0, 255, 1, 171, 255, 127, 128, 1],
     );
 }
+
+#[test]
+fn yane_uncompressed_bgra() {
+    for magic in [b"epf\0", b"yga\0"] {
+        let mut b = magic.to_vec();
+        for n in [2u32, 1, 0, 8, 8] {
+            b.extend(n.to_le_bytes());
+        }
+        b.extend([10, 20, 30, 40, 50, 60, 70, 80]);
+        check("yumemiru/epf", "x.yga", &b, PIX);
+    }
+}

@@ -110,6 +110,7 @@ compatibility ratings.
 | [Visual Novel Maker](engines/vnm.md) | `vnm` |
 | [Whale](engines/whale.md) | `whale` |
 | [WillPlus / AdvHD](engines/willplus.md) | `willplus` |
+| [Yaneurao](engines/yaneurao.md) | `yaneurao` |
 | [Yuka System](engines/yuka.md) | `yuka` |
 | [YU-RIS / ERIS](engines/yuris.md) | `yuris` |
 | [Yuuki!Novel](engines/yuuki.md) | `yuuki` |

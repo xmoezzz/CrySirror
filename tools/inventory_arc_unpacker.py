@@ -125,7 +125,7 @@ def validate_image_registration(ports, root: Path = ROOT):
 
 
 
-def load_resource_ports(path: Path = RESOURCE_MANIFEST, *, expected_count=193):
+def load_resource_ports(path: Path = RESOURCE_MANIFEST, *, expected_count=196):
     document = json.loads(path.read_text())
     if document.get("schema") != 1 or document.get("upstream_pin") != PIN:
         raise ValueError("resource support manifest schema or pin differs")

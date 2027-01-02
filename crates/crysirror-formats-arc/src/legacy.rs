@@ -117,7 +117,7 @@ impl ArchiveFormat for Legacy {
         let archive = finish(self.id, source, context, rows)?;
         Ok(if encrypted_malie {
             e::malie::wrap(archive, context)
-        } else if matches!(self.id, "yuris/ypf" | "yuris/ypf-exe" | "yuka-script/ykc" | "azsystem/arc" | "azsystem/arc2" | "tmrhiro/pac" | "tmrhiro/mus" | "comicmaker/icm95" | "comicmaker/cm3" | "eagls/pak" | "ivory/mbl" | "lcscript/lst") {
+        } else if matches!(self.id, "yuris/ypf" | "yuris/ypf-exe" | "yuka-script/ykc" | "azsystem/arc" | "azsystem/arc2" | "tmrhiro/pac" | "tmrhiro/mus" | "comicmaker/icm95" | "comicmaker/cm3" | "eagls/pak" | "ivory/mbl" | "lcscript/lst" | "yumemiru/dat" | "yaneurao/sda") {
             b::folded_names(archive)
         } else {
             archive

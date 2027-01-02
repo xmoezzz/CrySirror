@@ -3196,7 +3196,7 @@
         "src/images_b/util.rs"
       ],
       "variants": [
-        "version1 byte LZSS BGRA32"
+        "YGA and EPF BGRA32, raw or byte LZSS"
       ],
       "limits": [
         "Only listed native variants are implemented; malformed, truncated or unsupported layouts fail.",

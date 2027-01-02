@@ -8,26 +8,26 @@
   },
   "review_date": "2026-10-26",
   "summary": {
-    "registered_resource_decoders": 194,
+    "registered_resource_decoders": 196,
     "registered_upstream_decoders_all_kinds": 289,
     "registered_image_decoders_documented_separately": 96,
     "kind_counts": {
-      "archive": 153,
+      "archive": 155,
       "audio": 16,
       "file": 25
     },
     "status_counts": {
-      "ported": 179,
-      "partial": 15
+      "ported": 182,
+      "partial": 14
     },
     "registered_archive_groups": {
       "reused": 5,
       "a": 9,
       "b": 10,
-      "c": 24,
+      "c": 25,
       "d": 11,
       "e": 35,
-      "f": 37,
+      "f": 38,
       "g": 8,
       "h": 11,
       "i": 2,
@@ -5188,19 +5188,43 @@
       }
     },
     {
+      "id": "yaneurao/sda",
+      "kind": "archive",
+      "status": "ported",
+      "registration_group": "c",
+      "entrypoint": "yaneurao::sda",
+      "implementation": [
+        "src/legacy/c/yaneurao.rs"
+      ],
+      "variants": [
+        "SQDARC directory groups and stored files"
+      ],
+      "limits": [
+        "Stored files only. Group, index, path and member limits apply."
+      ],
+      "evidence": {
+        "ordinary_tests": [
+          "tests/legacy_archives.rs::sqdarc_group_paths_and_extension"
+        ],
+        "external_corpus_tests": [],
+        "behavior_scope": "Synthetic SQDARC directory and filename fixture."
+      }
+    },
+    {
       "id": "yumemiru/dat",
       "kind": "archive",
       "status": "ported",
       "registration_group": "c",
       "entrypoint": "yumemiru_dat",
       "implementation": [
-        "src/legacy/c.rs"
+        "src/legacy/c.rs",
+        "src/legacy/c/yaneurao.rs"
       ],
       "variants": [
-        "yanepkDx and PackDat3 indexes, stored members"
+        "yanepack stored members, yanepkEx and yanepkDx stored or LZSS members, PackDat3 stored members"
       ],
       "limits": [
-        "Compressed members unsupported by pinned reader fail visibly",
+        "Compressed PackDat3 members fail visibly",
         "Shared entry/index/count/resident budgets and canonical capability paths apply; unknown native layouts fail."
       ],
       "evidence": {

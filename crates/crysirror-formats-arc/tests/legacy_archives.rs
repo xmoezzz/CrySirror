@@ -1214,3 +1214,54 @@ fn ykc_external_reference() {
         ]
     );
 }
+
+#[test]
+fn yane_pack_index_widths_and_backreferences() {
+    let plain = cat(&[
+        b"yanepack",
+        &le(1),
+        &fixed(b"BG\\A.bmp", 32),
+        &le(52),
+        &le(3),
+        b"ABC",
+    ]);
+    assert_eq!(
+        extract("yumemiru/dat", plain, true),
+        vec![("BG/A.bmp".into(), b"ABC".to_vec())]
+    );
+    for (magic, width) in [(b"yanepkEx", 32), (b"yanepkDx", 256)] {
+        let packed = cat(&[
+            magic,
+            &le(1),
+            &fixed(b"image", width),
+            &le(width as u32 + 24),
+            &le(9),
+            &le(6),
+            &[7, 65, 66, 67, 0xee, 0xf3],
+        ]);
+        assert_eq!(
+            extract("yumemiru/dat", packed, true),
+            vec![("image".into(), b"ABCABCABC".to_vec())]
+        );
+    }
+}
+
+#[test]
+fn sqdarc_group_paths_and_extension() {
+    let archive = cat(&[
+        &fixed(b"SQDARC", 16),
+        &le(1),
+        &le(44),
+        &le(1),
+        &fixed(b"bg", 10),
+        &fixed(b".bmp", 6),
+        &fixed(b"sky.tmp", 40),
+        &le(92),
+        &le(3),
+        b"sky",
+    ]);
+    assert_eq!(
+        extract("yaneurao/sda", archive, true),
+        vec![("bg/sky.bmp".into(), b"sky".to_vec())]
+    );
+}
