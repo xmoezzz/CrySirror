@@ -56,18 +56,22 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     let (Some(exe), Some(ini)) = (find(names, "malie.exe"), find(names, "malie.ini")) else {
         return Ok(None);
     };
-    if find(names, "data1.dat").is_none() {
+    // Smaller releases have one `data.dat`.
+    if find(names, "data1.dat").is_none() && find(names, "data.dat").is_none() {
         return Ok(None);
     }
     let root = dir.canonicalize()?;
     let bytes = crysirror_resource::read_all(reader(&root, exe)?.as_ref(), 16 * 1024 * 1024)?;
-    let material = crysirror_malie::material::archive_key(&bytes)?;
+    let (encryption, material) = crysirror_malie::material::archive_key(&bytes)?;
     let mut cx = DecodeContext::new(ClientId(1));
     cx.limits.max_entries = 200_000;
     let keys = Arc::new(MemoryKeyProvider::default());
     keys.insert(ClientId(1), "malie-game", material)?;
     cx.keys = keys;
-    let params = json!({"encryption":"cfi","key_id":"malie-game","data_alignment":4096});
+    let mut params = json!({"encryption":encryption,"key_id":"malie-game"});
+    if encryption == "cfi" {
+        params["data_alignment"] = json!(4096);
+    }
     cx.parameters.insert("malie/libp".into(), params.clone());
     let bytes = crysirror_resource::read_all(reader(&root, ini)?.as_ref(), 1024 * 1024)?;
     let text = encoding_rs::SHIFT_JIS.decode(&bytes).0.into_owned();

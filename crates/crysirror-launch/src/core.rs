@@ -429,7 +429,7 @@ pub fn prepare_resources(mut rt: Runtime, plan: &Plan, cancelled: impl Fn() -> b
             let config:crysirror_malie::adapter::Config=serde_json::from_value(state.runtime.project.clients[0].config.clone())?;
             let storage=state.runtime.host.storage(client)?;
             let source=storage.open_read(&VfsPath::new(Mount::Asset,&config.executable)?)?;
-            let material=crysirror_malie::material::archive_key(&crysirror_resource::read_all(source.as_ref(),16*1024*1024)?)?;
+            let material=crysirror_malie::material::archive_key(&crysirror_resource::read_all(source.as_ref(),16*1024*1024)?)?.1;
             let keys=std::sync::Arc::new(crysirror_resource::MemoryKeyProvider::default());
             keys.insert(client,"malie-game",material)?;
             state.resources.keys=keys;
