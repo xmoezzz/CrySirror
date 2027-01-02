@@ -912,11 +912,15 @@ impl CanvasSystem {
                     );
                     let [ma, mb, mc, md, tx, ty] = *matrix;
                     let sx = (ma * ma + mb * mb).sqrt();
-                    ensure!(sx > 1e-6, "degenerate canvas transform");
                     let (cos, sin) = (ma / sx, mb / sx);
                     let sy = -mc * sin + md * cos;
+                    // A zoom animation can start at scale 0. The image then
+                    // covers no pixel.
+                    if sx <= 1e-6 || sy.abs() <= 1e-6 {
+                        continue;
+                    }
                     ensure!(
-                        sy.abs() > 1e-6 && (mc * cos + md * sin).abs() <= 1e-4 * (1. + sy.abs()),
+                        (mc * cos + md * sin).abs() <= 1e-4 * (1. + sy.abs()),
                         "skewed canvas transform copy is not supported"
                     );
                     let rotate = mb.atan2(ma);

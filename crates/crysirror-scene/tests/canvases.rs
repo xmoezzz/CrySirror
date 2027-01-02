@@ -359,6 +359,29 @@ fn partial_replace_keeps_old_content_only_outside_the_region() {
 }
 
 #[test]
+fn transform_copy_with_scale_zero_draws_nothing() {
+    let (mut c, mut l) = setup();
+    let before = l.frame([10, 10]).unwrap().len();
+    for matrix in [[0., 0., 0., 0., 5., 5.], [2., 0., 0., 0., 5., 5.]] {
+        c.apply_batch(
+            ClientId(1),
+            &[C::TransformCopy {
+                atop: None,
+                source: 1,
+                destination: 2,
+                rect: [0., 0., 4., 2.],
+                matrix,
+                replace: false,
+                clip: None, opacity: 255,
+            }],
+            &mut l,
+        )
+        .unwrap();
+    }
+    assert_eq!(l.frame([10, 10]).unwrap().len(), before);
+}
+
+#[test]
 fn transform_copy_rotates_and_scales_onto_exact_bounds() {
     let (mut c, mut l) = setup();
     // Source cell 0,0 4x2 rotated 90°: (x, y) -> (-y + 2, x), then placed at (3, 1).
