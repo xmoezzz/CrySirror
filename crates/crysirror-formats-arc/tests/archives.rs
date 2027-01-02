@@ -480,6 +480,7 @@ fn explicit_registration_lists_only_implemented_decoders() {
         "majiro/arc",
         "nscripter/nsa",
         "nscripter/sar",
+        "tyrano/package",
         "whale/dat",
     ];
     expected.extend(crysirror_formats_arc::legacy_archive_ids());
