@@ -112,6 +112,17 @@ impl Drawing {
         }
         Ok(pieces.len())
     }
+    pub fn replace_page(
+        &mut self,
+        id: ClientId,
+        h: &mut dyn HostServices,
+        previous: &mut Self,
+    ) -> Result<()> {
+        previous.finish(id, h)?;
+        self.restore_resources(id, h)?;
+        self.shown = previous.shown;
+        self.present(id, h)
+    }
     fn present(&mut self, id: ClientId, h: &mut dyn HostServices) -> Result<()> {
         let mut ops = vec![];
         if let Some(count) = self.pan.take() {

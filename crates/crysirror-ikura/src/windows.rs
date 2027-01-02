@@ -55,6 +55,29 @@ pub(crate) struct MessageInfo {
     color: Option<[u8; 4]>,
 }
 impl Windows {
+    // Modern 21 supplies the skin, menu, hit plane, click marker, auto and
+    // skip sheets in order. Classic 12/14 choice icons are independent.
+    pub fn toolbar(&self) -> Option<&[String]> {
+        let w = self.channels.get(&0)?;
+        (w.visible
+            && !w.hidden
+            && w.style == 5
+            && w.backgrounds.len() == 6
+            && !w.text.is_empty()
+            && !self.channels.values().any(|w| w.selection.is_some()))
+        .then_some(&w.backgrounds)
+    }
+    pub fn history(&self) -> &[String] {
+        &self.history[self.history.len().saturating_sub(100)..]
+    }
+    pub fn display(&mut self, id: ClientId, h: &mut dyn HostServices, show: bool) -> Result<()> {
+        for (&key, w) in &mut self.channels {
+            if w.visible && !w.hidden {
+                w.publish(id, h, key, show)?;
+            }
+        }
+        Ok(())
+    }
     pub fn status(&self) -> u8 {
         let mut status = 0;
         for w in self.channels.values().filter(|w| w.visible) {

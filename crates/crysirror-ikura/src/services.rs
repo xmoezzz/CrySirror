@@ -26,8 +26,8 @@ pub(crate) struct Services {
     settings: BTreeMap<u32, u32>,
     menu: menu::Options,
     save: Vec<Vec<i32>>,
-    text_focus: bool,
-    menu_focus: bool,
+    pub text_focus: bool,
+    pub menu_focus: bool,
     movie: Option<(String, [i32; 4], bool)>,
 }
 

@@ -8,6 +8,8 @@ pub(crate) struct Sound {
     gains: BTreeMap<u8, u8>,
     tracks: Option<[i32; 2]>,
     music: Option<(String, bool)>,
+    #[serde(default)]
+    playing_music: Option<(String, bool)>,
     voice: Option<String>,
     effects: BTreeMap<i32, String>,
     speakers: BTreeMap<i32, Vec<String>>,
@@ -50,6 +52,19 @@ impl Sound {
             &self.speakers,
         )?);
         Ok(())
+    }
+    pub fn resume_music(
+        &self,
+        h: &mut dyn HostServices,
+        audio: &mut PreparedAudioChannels,
+    ) -> Result<()> {
+        if let Some((name, repeat)) = &self.playing_music {
+            self.play(h, audio, 0, name, *repeat, 0, PcmBus::Music)?;
+        }
+        Ok(())
+    }
+    pub fn has_voice_options(&self) -> bool {
+        self.groups.is_some()
     }
     pub fn open_options(&mut self) -> bool {
         if let Some(group) = self.groups.as_mut() {
@@ -188,7 +203,9 @@ impl Sound {
                 };
                 if root.open_asset(&VfsPath::new(Mount::Asset, &path)?).is_ok() {
                     self.missing_cd = None;
-                    return self.play(h, audio, 0, &path, repeat, fade, PcmBus::Music);
+                    self.play(h, audio, 0, &path, repeat, fade, PcmBus::Music)?;
+                    self.playing_music = Some((path, repeat));
+                    return Ok(());
                 }
             }
         }
@@ -214,14 +231,17 @@ impl Sound {
                 let fade = vm.value(a)?;
                 let (name, repeat) = self.music.as_ref().context("no BGM selected")?;
                 self.play(h, audio, 0, name, *repeat, fade, PcmBus::Music)?;
+                self.playing_music = self.music.clone();
             }
             0x72 | 0x92 => {
                 let fade = vm.value(a)?;
                 audio.stop(h, 0, fade.max(0) as f32)?;
+                self.playing_music = None;
             }
             0x73 => {
                 audio.stop(h, 0, 0.)?;
                 self.music = None;
+                self.playing_music = None;
             }
             0x74 => {
                 let n = wave(&a.name()?);

@@ -6,6 +6,7 @@ mod dialogs;
 mod drawing;
 mod machine;
 mod menu;
+mod message_ui;
 mod regions;
 mod script;
 mod services;
@@ -74,6 +75,7 @@ impl VmFactory for Factory {
                 halted: false,
                 until: 0,
                 click: false,
+                ui: Default::default(),
             },
             entry: config.entry,
             pool: TaskPool::new("ikura", 1, 2)?,
@@ -99,6 +101,8 @@ struct State {
     halted: bool,
     until: u64,
     click: bool,
+    #[serde(default)]
+    ui: message_ui::Controls,
 }
 struct Player {
     id: ClientId,
@@ -110,6 +114,34 @@ struct Player {
     program: Option<(String, Script)>,
 }
 impl Player {
+    fn decode_snapshot(&self, bytes: &[u8]) -> crysirror_core::Result<State> {
+        if bytes.len() > 24 << 20 {
+            return Err(Error::CorruptSnapshot);
+        }
+        let (entry, state): (String, State) =
+            serde_json::from_slice(bytes).map_err(|_| Error::CorruptSnapshot)?;
+        if entry != self.entry
+            || !state.ui.checked()
+            || (state.ui.active && (!state.click || state.services.windows.toolbar().is_none()))
+            || !state.services.drawing.checked()
+            || !state.services.sound.checked()
+            || !state.vm.checked()
+            || check_member(&state.vm.script).is_err()
+        {
+            return Err(Error::CorruptSnapshot);
+        }
+        Ok(state)
+    }
+    fn install_snapshot(&mut self, mut state: State) {
+        state
+            .services
+            .dialogs
+            .retire(&mut self.state.services.dialogs);
+        self.state = state;
+        self.loading = None;
+        self.program = None;
+        self.audio = PreparedAudioChannels::new(self.id);
+    }
     fn load(&mut self, h: &mut dyn HostServices) -> Result<bool> {
         if self
             .program
@@ -146,6 +178,12 @@ impl Player {
     ) -> Result<VmYield> {
         if self.state.halted {
             return Ok(VmYield::Halted);
+        }
+        // A skip-cancelling click can arrive between the message opcode
+        // and CLK, or while a transition is still playing.
+        if self.state.ui.interrupt(input, self.state.down) {
+            self.state.down = input.buttons_down;
+            return Ok(VmYield::BudgetExhausted);
         }
         if let Some(err) = self.audio.poll(h)?.first() {
             bail!("audio preparation: {err:?}");
@@ -213,7 +251,14 @@ impl Player {
             return Ok(VmYield::BudgetExhausted);
         }
         let advance = keys & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) != 0;
-        if self.state.click && !advance {
+        if self.state.click && self.state.ui.active {
+            if !self.load(h)? {
+                return Ok(VmYield::BudgetExhausted);
+            }
+            if let Some(wait) = self.poll_message(h, input, keys)? {
+                return Ok(wait);
+            }
+        } else if self.state.click && !advance {
             return Ok(VmYield::WaitForInput);
         }
         self.state.click = false;
@@ -240,6 +285,9 @@ impl Player {
             let state = &mut self.state;
             let pc = state.vm.pc;
             let op = s.fetch(pc)?;
+            if matches!(op.code, 0x16 | 0x18 | 0x85) {
+                state.ui.stop();
+            }
             if op.code == 0 {
                 state.halted = true;
                 state.services.drawing.collect(self.id, h)?;
@@ -282,7 +330,15 @@ impl Player {
                 .with_context(|| format!("ISF at {pc:#x}, opcode {:#04x}", op.code))?
             {
                 match y {
-                    VmYield::WaitForInput => state.click = true,
+                    VmYield::WaitForInput => {
+                        state.click = true;
+                        if s.modern && state.services.windows.toolbar().is_some() {
+                            state
+                                .ui
+                                .begin(self.id, h, &self.pool, &state.services, now)?;
+                            return Ok(VmYield::BudgetExhausted);
+                        }
+                    }
                     VmYield::WaitUntil(t) => state.until = t,
                     VmYield::Halted => state.halted = true,
                     VmYield::BudgetExhausted => {}
@@ -302,7 +358,8 @@ impl VmAdapter for Player {
     }
     fn preparation_pending(&self) -> bool {
         !self.state.halted
-            && (self.state.services.drawing.inverting()
+            && (self.state.ui.pending()
+                || self.state.services.drawing.inverting()
                 || self.state.services.capture.pending()
                 || self.state.services.animation.pending()
                 || self.state.services.regions.pending()
@@ -334,27 +391,8 @@ impl VmAdapter for Player {
         serde_json::to_vec(&(&self.entry, &self.state)).map_err(|_| Error::CorruptSnapshot)
     }
     fn restore(&mut self, bytes: &[u8]) -> crysirror_core::Result<()> {
-        if bytes.len() > 24 << 20 {
-            return Err(Error::CorruptSnapshot);
-        }
-        let (entry, mut state): (String, State) =
-            serde_json::from_slice(bytes).map_err(|_| Error::CorruptSnapshot)?;
-        if entry != self.entry
-            || !state.services.drawing.checked()
-            || !state.services.sound.checked()
-            || !state.vm.checked()
-            || check_member(&state.vm.script).is_err()
-        {
-            return Err(Error::CorruptSnapshot);
-        }
-        state
-            .services
-            .dialogs
-            .retire(&mut self.state.services.dialogs);
-        self.state = state;
-        self.loading = None;
-        self.program = None;
-        self.audio = PreparedAudioChannels::new(self.id);
+        let state = self.decode_snapshot(bytes)?;
+        self.install_snapshot(state);
         Ok(())
     }
     fn diagnostics(&self) -> Vec<u8> {

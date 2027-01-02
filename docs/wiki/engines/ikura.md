@@ -60,7 +60,7 @@ CrySirror pairs the game executable with a `.suf` file of the same name that sta
 | [SANATORIUM](https://vndb.org/v8331) | ⚪ Unknown |
 | [Secret Wives' Club](https://vndb.org/v138) | ⚪ Unknown |
 | [Senpai ga Fiancee!?](https://vndb.org/v1351) | ⚪ Unknown |
-| [Snow Sakura](https://vndb.org/v71) | ⚪ Unknown |
+| [Snow Sakura](https://vndb.org/v71) (2003 Japanese Windows edition) | 🟡 In-game |
 | [Suzuri-sensei to 26-ko no Ecchi na Oppai](https://vndb.org/v6990) | ⚪ Unknown |
 | [Tenshi no Scanty](https://vndb.org/v6689) | ⚪ Unknown |
 | [The Sagara Family](https://vndb.org/v46) | ⚪ Unknown |
@@ -73,6 +73,11 @@ CrySirror pairs the game executable with a `.suf` file of the same name that sta
 | [You &amp; I](https://vndb.org/v6260) | ⚪ Unknown |
 | [Yume Nikki &#126;Tooi Sora no Shita de&#126;](https://vndb.org/v14480) | ⚪ Unknown |
 | [Zatsuon Ryouiki](https://vndb.org/v9173) | ⚪ Unknown |
+
+## Known limitations
+
+Snow Sakura uses CrySirror save slots. Original Windows saves are incompatible.
+The dialogue options cover automatic advance speed and voice switches.
 
 ## References
 

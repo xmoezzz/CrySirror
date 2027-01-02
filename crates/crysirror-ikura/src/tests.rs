@@ -29,6 +29,16 @@ impl ClientStorage for Files {
         Ok(())
     }
     fn list(&self, m: Mount, dir: &str) -> Io<Vec<String>> {
+        if m == Mount::Save && dir.is_empty() {
+            return Ok(self
+                .items
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|p| p.mount() == Mount::Save)
+                .map(|p| p.relative().to_string())
+                .collect());
+        }
         if dir == "ikura-extra" {
             return Ok(vec!["X.GGD".into()]);
         }
@@ -176,6 +186,9 @@ impl HostServices for Host {
         self.gains.extend_from_slice(audio);
         Ok(())
     }
+    fn audio_playing(&self, _: ClientId, _: u32) -> Io<bool> {
+        Ok(false)
+    }
     fn audio_info(
         &self,
         _: ClientId,
@@ -279,6 +292,7 @@ fn player(script: Script) -> Player {
             halted: false,
             until: 0,
             click: false,
+            ui: Default::default(),
         },
     }
 }
@@ -1134,5 +1148,219 @@ fn menu_wait_repolls_from_the_record_start_for_both_header_sizes() {
             p.tick(&mut h, InputFrame::default(), 16).unwrap(),
             VmYield::Halted
         );
+    }
+}
+
+mod message_controls {
+    use super::*;
+
+    fn click(x: i32, y: i32) -> InputFrame {
+        InputFrame {
+            pointer_x: x,
+            pointer_y: y,
+            buttons_pressed: buttons::MOUSE_LEFT,
+            ..Default::default()
+        }
+    }
+    fn key(buttons_pressed: u64) -> InputFrame {
+        InputFrame {
+            buttons_pressed,
+            ..Default::default()
+        }
+    }
+    fn settle(p: &mut Player, h: &mut Host) -> Result<()> {
+        let start = std::time::Instant::now();
+        while p.preparation_pending() {
+            ensure!(start.elapsed().as_secs() < 4, "message job timed out");
+            p.tick(h, InputFrame::default(), 64)?;
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
+        Ok(())
+    }
+    fn start() -> Result<(Player, Host)> {
+        let mut host = Host::default();
+        let mut data = b"YUKI\x08\0\0\0\x95\x97\0\0".to_vec();
+        let mut rect = vec![0];
+        for x in [0i32, 368, 640, 112] {
+            rect.extend(x.to_le_bytes())
+        }
+        rect.push(5);
+        let records: &[(u8, &[u8])] = &[
+            (0x53, &[0, 0, 0, 0, 10, 20, 30]),
+            (0xf4, &[1]),
+            (0xf5, &[1]),
+            (0x20, &rect),
+            (0x21, b"\0\0W.GG3\0M.GG3\0CMD_S.GGD\0P.GG3\0A.GG3\0S.GG3\0"),
+            (0xa5, &4000u32.to_le_bytes()),
+            (0x27, &[0, 20, 0, 0, 0]),
+            (0x2b, b"\0\x03\xff\x15\0\0"),
+            (0x8d, &[]),
+            (0x2b, b"\0\x03\xff\x16\0\0"),
+            (0x8d, &[]),
+            (0, &[]),
+        ];
+        for &(code, args) in records {
+            data.extend([code, (args.len() + 2) as u8]);
+            data.extend_from_slice(args)
+        }
+        let mut p = player(Script::parse(data)?);
+        // Synthetic indexed map with deliberately shifted click bounds.
+        let mut image = vec![0xcd, 0xca, 0xc9, 0xb8, 40, 0, 0, 0];
+        image.extend(640u32.to_le_bytes());
+        image.extend(480u32.to_le_bytes());
+        image.resize(24, 0);
+        image.extend((640u32 * 480).to_le_bytes());
+        image.resize(44 + 1028, 0);
+        let mut labels = vec![255; 640 * 480];
+        for i in 0..7 {
+            let (x, y, w, height) = match i {
+                0..=3 => (500, 200 + i * 40, 120, 40),
+                4 => (500, 360, 120, 32),
+                _ => (372 + (i - 5) * 64, 360, 64, 32),
+            };
+            for row in y..y + height {
+                labels[row * 640 + x..row * 640 + x + w].fill(i as u8)
+            }
+        }
+        for group in labels.chunks_exact(8) {
+            image.push(255);
+            image.extend(group)
+        }
+        host.fs
+            .items
+            .lock()
+            .unwrap()
+            .insert(VfsPath::new(Mount::Asset, "ikura-ggd/CMD_S.GGD")?, image);
+        p.tick(&mut host, InputFrame::default(), 64)?;
+        p.tick(&mut host, InputFrame::default(), 64)?;
+        settle(&mut p, &mut host)?;
+        assert!(p.state.click && p.state.ui.active);
+        Ok((p, host))
+    }
+    #[test]
+    fn mask_drives_buttons_and_modal_clicks_do_not_advance() -> Result<()> {
+        let (mut p, mut h) = start()?;
+        let pc = p.state.vm.pc;
+        assert_eq!(
+            h.layers.last().unwrap()["layers"].as_array().unwrap().len(),
+            3
+        );
+        p.tick(&mut h, click(510, 363), 64)?;
+        let commands = &h.layers.last().unwrap()["layers"];
+        assert_eq!(commands[0]["layer"]["paint"]["asset"], "ikura-ggd/CMD.GG3");
+        assert_eq!(
+            commands[3]["layer"]["source_crop"],
+            json!([120, 120, 120, 40])
+        );
+        p.tick(&mut h, click(510, 342), 64)?;
+        assert!(h.layers.last().unwrap().to_string().contains("LOG"));
+        p.tick(&mut h, key(buttons::ESCAPE), 64)?;
+        p.tick(&mut h, key(buttons::SPACE), 64)?;
+        assert!(
+            h.layers.last().unwrap()["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|op| op["op"] == "remove")
+        );
+        p.tick(&mut h, key(buttons::MOUSE_RIGHT), 64)?;
+        assert_eq!(p.state.vm.pc, pc);
+        p.tick(&mut h, click(510, 363), 64)?;
+        p.tick(&mut h, click(510, 306), 64)?;
+        assert!(h.layers.last().unwrap().to_string().contains("OPTIONS"));
+        p.tick(&mut h, click(200, 172), 64)?;
+        p.tick(&mut h, key(buttons::ESCAPE), 64)?;
+        p.tick(&mut h, click(456, 366), 64)?;
+        h.now = 2999;
+        p.tick(&mut h, InputFrame::default(), 64)?;
+        assert_eq!(p.state.vm.pc, pc);
+        h.now = 3000;
+        p.tick(&mut h, InputFrame::default(), 64)?;
+        assert!(p.state.vm.pc > pc);
+        Ok(())
+    }
+    #[test]
+    fn skip_can_be_cancelled_between_text_and_wait() -> Result<()> {
+        let (mut p, mut h) = start()?;
+        p.tick(&mut h, click(380, 377), 64)?;
+        p.tick(&mut h, InputFrame::default(), 64)?;
+        assert!(!p.state.click);
+        p.tick(&mut h, click(380, 377), 64)?;
+        for _ in 0..5 {
+            p.tick(&mut h, InputFrame::default(), 64)?;
+        }
+        assert!(p.state.click && !p.state.halted);
+        Ok(())
+    }
+    #[test]
+    fn quick_slots_rotate_and_invalid_data_leaves_the_current_line_intact() -> Result<()> {
+        let (mut p, mut h) = start()?;
+        let pc = p.state.vm.pc;
+        for i in 0..11 {
+            p.state.vm.set(17, i);
+            p.tick(&mut h, key(buttons::F5), 64)?;
+            settle(&mut p, &mut h)?;
+        }
+        let files = h.fs.list(Mount::Save, "")?;
+        assert_eq!(
+            files
+                .iter()
+                .filter(|n| n.starts_with("ikura-slot-"))
+                .count(),
+            10
+        );
+        assert_eq!(
+            h.fs.read(&VfsPath::new(Mount::Save, "ikura-quick.idx")?)?,
+            [50]
+        );
+        p.state.vm.set(17, -1);
+        p.tick(&mut h, key(buttons::F7), 64)?;
+        settle(&mut p, &mut h)?;
+        assert_eq!(p.state.vm.get(17), 10);
+        h.fs.write_atomic(
+            &VfsPath::new(Mount::Save, "ikura-slot-50.json")?,
+            b"invalid",
+        )?;
+        p.tick(&mut h, key(buttons::F7), 64)?;
+        settle(&mut p, &mut h)?;
+        assert_eq!(p.state.vm.pc, pc);
+        assert!(
+            p.state.click
+                && h.layers
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("Invalid save")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn slots_resume_the_saved_wait_and_allow_advancing_again() -> Result<()> {
+        for quick in [false, true] {
+            let (mut p, mut h) = start()?;
+            let pc = p.state.vm.pc;
+            for saving in [true, false] {
+                if quick {
+                    p.tick(
+                        &mut h,
+                        key(if saving { buttons::F5 } else { buttons::F7 }),
+                        64,
+                    )?;
+                } else {
+                    p.tick(&mut h, click(510, 363), 64)?;
+                    p.tick(&mut h, click(510, if saving { 215 } else { 255 }), 64)?;
+                    settle(&mut p, &mut h)?;
+                    p.tick(&mut h, click(120, 105), 64)?;
+                }
+                settle(&mut p, &mut h)?;
+                assert_eq!(p.state.vm.pc, pc);
+                assert!(p.state.click);
+                p.tick(&mut h, key(buttons::ENTER), 64)?;
+                p.tick(&mut h, InputFrame::default(), 64)?;
+                assert!(p.state.vm.pc > pc);
+            }
+        }
+        Ok(())
     }
 }

@@ -74,12 +74,25 @@ Only selector 7 with fields 5 and 2 and matching D7 groups is accepted.
 `E6` exposes these groups as voice switches. Checkpoints retain the
 selected row, tentative switches and panel visibility. Cancelling a restored
 panel removes its layers and preserves the last confirmed switches.
-The other original settings
-and native save/load selectors have no corresponding panel yet. The `62` pan handles
+
+The YUKI style 5 message window uses the six assets registered by `21`.
+At a dialogue wait the adapter reads the indexed menu mask on a worker.
+Its seven rectangular labels place the command rows and the MENU, SKIP
+and AUTO buttons. Right-click, Escape or Space toggles the window when
+no panel is open. LOG shows up to 100 recent messages. OPT. sets the
+automatic advance interval and opens the registered voice switches.
+
+SAVE and LOAD use five pages of ten CrySirror slots. F5 rotates through
+ten quick slots and F7 loads the latest one. LOAD also exposes the Quick
+page. Loading restores the dialogue wait, script and visible pages.
+Background music starts again from the beginning. The original Windows
+save format and the full Windows settings dialog remain unsupported.
+
+The `62` pan handles
 full-screen mode 1. The `8A` interaction map uses raw 256G palette indices.
 Its planes load on workers and rebuild from asset references after restore.
 The classic window skin uses a stretched image for resizable frames.
-The icon atlas includes resting and focused states. The history counter
+The icon atlas includes resting and focused states. The classic history counter
 configuration is retained without a native history viewer. Stretch mode
 1 keeps destination layers beneath transparent pixels and does not apply
 the original black colour key. The `58` page fill uses solid colour for zero mode. Nonzero modes
