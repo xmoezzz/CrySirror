@@ -5961,7 +5961,7 @@ dependencies = [
 [[package]]
 name = "eluna_rs"
 version = "0.1.1"
-source = "git+https://github.com/xmoezzz/siglus_rs#db56ecd667a9db6ad6b7ae225552de617fa9802b"
+source = "git+https://github.com/xmoezzz/siglus_rs#9a36a1225071a0e0c27175d94d58dbc0c14c8351"
 dependencies = [
  "flate2",
  "lz4_flex",
@@ -6755,7 +6755,7 @@ dependencies = [
 [[package]]
 name = "game-network"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/siglus_rs#db56ecd667a9db6ad6b7ae225552de617fa9802b"
+source = "git+https://github.com/xmoezzz/siglus_rs#9a36a1225071a0e0c27175d94d58dbc0c14c8351"
 dependencies = [
  "anyhow",
  "percent-encoding",
@@ -8995,7 +8995,7 @@ dependencies = [
 [[package]]
 name = "na_mpeg2_decoder"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/siglus_rs#db56ecd667a9db6ad6b7ae225552de617fa9802b"
+source = "git+https://github.com/xmoezzz/siglus_rs#9a36a1225071a0e0c27175d94d58dbc0c14c8351"
 dependencies = [
  "bytemuck",
  "byteorder",
@@ -13090,7 +13090,7 @@ dependencies = [
 [[package]]
 name = "siglus_assets"
 version = "0.1.1"
-source = "git+https://github.com/xmoezzz/siglus_rs#db56ecd667a9db6ad6b7ae225552de617fa9802b"
+source = "git+https://github.com/xmoezzz/siglus_rs#9a36a1225071a0e0c27175d94d58dbc0c14c8351"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -13105,7 +13105,7 @@ dependencies = [
 [[package]]
 name = "siglus_key_recovery"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/siglus_rs#db56ecd667a9db6ad6b7ae225552de617fa9802b"
+source = "git+https://github.com/xmoezzz/siglus_rs#9a36a1225071a0e0c27175d94d58dbc0c14c8351"
 dependencies = [
  "siglus_assets",
 ]
@@ -13113,7 +13113,7 @@ dependencies = [
 [[package]]
 name = "siglus_omv_decoder"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/siglus_rs#db56ecd667a9db6ad6b7ae225552de617fa9802b"
+source = "git+https://github.com/xmoezzz/siglus_rs#9a36a1225071a0e0c27175d94d58dbc0c14c8351"
 dependencies = [
  "anyhow",
  "lewton",
@@ -13124,7 +13124,7 @@ dependencies = [
 [[package]]
 name = "siglus_scene_vm"
 version = "1.1.0"
-source = "git+https://github.com/xmoezzz/siglus_rs#db56ecd667a9db6ad6b7ae225552de617fa9802b"
+source = "git+https://github.com/xmoezzz/siglus_rs#9a36a1225071a0e0c27175d94d58dbc0c14c8351"
 dependencies = [
  "ab_glyph",
  "android_logger 0.14.1",
@@ -14233,7 +14233,7 @@ dependencies = [
 [[package]]
 name = "theora-rs"
 version = "0.1.0"
-source = "git+https://github.com/xmoezzz/siglus_rs#db56ecd667a9db6ad6b7ae225552de617fa9802b"
+source = "git+https://github.com/xmoezzz/siglus_rs#9a36a1225071a0e0c27175d94d58dbc0c14c8351"
 
 [[package]]
 name = "thin-vec"
@@ -16520,7 +16520,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 [[package]]
 name = "wmv-decoder"
 version = "0.2.0"
-source = "git+https://github.com/xmoezzz/siglus_rs#db56ecd667a9db6ad6b7ae225552de617fa9802b"
+source = "git+https://github.com/xmoezzz/siglus_rs#9a36a1225071a0e0c27175d94d58dbc0c14c8351"
 dependencies = [
  "byteorder",
  "log",
