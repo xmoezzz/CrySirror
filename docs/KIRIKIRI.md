@@ -9,7 +9,7 @@
 Keep XP3 archives, patches, the game's executable and companion files in their
 original layout. CrySirror reads them in place and starts the original TJS/KAG
 scripts. Supported resource protection includes HXV4 and supported cxdec-family
-filters; additional game-specific filters may require their accompanying files.
+filters; other filters run from the plug-in that the game ships with them.
 For HXV4 installations the main archive supplies the executable's bootstrap.
 Indexed sibling XP3 archives are available by container name. The game's
 compound-storage script chooses which archives to activate and in what order.

@@ -3218,6 +3218,7 @@ dependencies = [
  "crysirror-image",
  "crysirror-resource",
  "crysirror-tasks",
+ "crysirror-x86",
  "encoding_rs",
  "flate2",
  "image 0.24.9",

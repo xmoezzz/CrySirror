@@ -12,6 +12,7 @@ crysirror-core.workspace = true
 crysirror-resource.workspace = true
 crysirror-image.workspace = true
 crysirror-audio.workspace = true
+crysirror-x86.workspace = true
 image.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ruzstd = "0.8.3"

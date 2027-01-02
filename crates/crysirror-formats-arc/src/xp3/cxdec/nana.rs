@@ -333,7 +333,7 @@ pub(in crate::xp3) fn open(
     let archive = CxArchive {
         base,
         protected,
-        engine: Some(Arc::new(engine)),
+        engine: Some(Arc::new(Filter::Cxdec(engine))),
         embedded: BTreeMap::new(),
         report: serde_json::json!({"special":"dls:", "content":{"generator":"cabbage","source":"Nana profile"}}),
     };

@@ -887,6 +887,10 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&st
                             }
                             plan.project["clients"][0]["config"]["plugin_shells"] = json!(shells);
                         }
+                        let filters = archive.filter_modules(dir, &tpm);
+                        if !prmi && !filters.is_empty() {
+                            plan.project["clients"][0]["config"]["plugin_shells"] = json!(filters);
+                        }
                         if let Some(language) = language {
                             plan.project["clients"][0]["config"]["arguments"]["-langid"] = json!(language);
                             plan.project["clients"][0]["config"]["locale"] = json!("zh-CN");
@@ -1253,6 +1257,39 @@ mod krkr_probe {
             }))
     }
 
+    /// A module that links the whole engine library names every function; it
+    /// is the filter when its data restores the checksums of the archive.
+    fn restores_the_archive(metadata: &Value, module: &str) -> bool {
+        let filter = &metadata["cxdec"];
+        filter["special"].is_null()
+            && filter["content"]["source"].as_str().is_some_and(|source| source.contains(module))
+    }
+
+    /// Plug-ins that only set the XP3 extraction callback. A plug-in asks the
+    /// program for each function by its full signature text, so these texts
+    /// name everything that it can use. The archive reader already does the
+    /// work of the callback, and an empty registration can stand in for it.
+    pub(super) fn sets_only_the_filter(module: &[u8]) -> bool {
+        const FILTER: &[u8] = b"TVPSetXP3ArchiveExtractionFilter(";
+        const HARMLESS: [&[u8]; 4] = [
+            b"TVPThrowPluginUnboundFunctionError(", b"TVPThrowExceptionMessage(",
+            b"TVPAddLog(", b"TVPAddImportantLog(",
+        ];
+        let mut filter = false;
+        for text in module.split(|&b| !(0x20..0x7f).contains(&b)) {
+            // `result class::name(arguments)`; plain functions have no class.
+            let Some(open) = text.iter().position(|&b| b == b'(') else { continue };
+            let Some(colons) = text[..open].windows(2).rposition(|w| w == b"::") else { continue };
+            let name = &text[colons + 2..=open];
+            if name == FILTER {
+                filter = true;
+            } else if !HARMLESS.contains(&name) {
+                return false;
+            }
+        }
+        filter
+    }
+
     fn reported_prmi_modules(metadata: &Value) -> impl Iterator<Item = &str> {
         let filter = &metadata["adler_xor"];
         filter["modules"].as_array().into_iter().flatten()
@@ -1263,6 +1300,18 @@ mod krkr_probe {
     }
 
     impl Opened {
+        pub(super) fn filter_modules(&self, dir: &SourcePath, modules: &[String]) -> Vec<String> {
+            let metadata = self.archive.entries().iter()
+                .map(|entry| self.archive.entry_metadata(entry.id))
+                .find(|metadata| metadata["cxdec"].is_object())
+                .unwrap_or_default();
+            modules.iter().filter(|module| {
+                restores_the_archive(&metadata, module)
+                    || read_bounded(dir, module, 4 * 1024 * 1024)
+                        .is_ok_and(|bytes| sets_only_the_filter(&bytes))
+            }).filter_map(|module| Some(module.rsplit('/').next()?.to_owned())).collect()
+        }
+
         pub(super) fn has_prmi_filter(&self, dir: &SourcePath) -> bool {
             let Some(metadata) = self.archive.entries().iter().find_map(|entry| {
                 let metadata = self.archive.entry_metadata(entry.id);
@@ -1275,6 +1324,24 @@ mod krkr_probe {
                     crysirror_resource::checksum::sha256(&bytes) == PRMI_FILTER_SHA256
                 }))
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn filter_plugins_are_known_by_the_functions_that_they_ask_for() {
+        let filter = b"\0void ::TVPSetXP3ArchiveExtractionFilter(tTVPXP3ArchiveExtractionFilter)\0\
+            void ::TVPThrowExceptionMessage(const tjs_char *)\0 Type Descriptor'\0".to_vec();
+        assert!(sets_only_the_filter(&filter));
+        let content = |special: Value| json!({"cxdec": {"special": special, "content": {
+            "source": "mask_offset=plugin/game.tpm control=plugin/game.tpm dispatch=game.exe"}}});
+        assert!(restores_the_archive(&content(Value::Null), "plugin/game.tpm"));
+        assert!(!restores_the_archive(&content(Value::Null), "plugin/other.tpm"));
+        assert!(!restores_the_archive(&content(json!({"records": 3})), "plugin/game.tpm"));
+        assert!(!sets_only_the_filter(b"\0void ::TVPAddLog(const ttstr &)\0"));
+        let more = [&filter[..], b"iTJSDispatch2 * ::TVPGetScriptDispatch()\0"].concat();
+        assert!(!sets_only_the_filter(&more));
+        let member = [&filter[..], b"void tTJSString::operator =(const tjs_char *)\0"].concat();
+        assert!(!sets_only_the_filter(&member));
     }
 
     #[cfg(test)]

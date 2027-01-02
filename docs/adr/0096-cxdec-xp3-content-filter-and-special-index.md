@@ -14,7 +14,7 @@ derivation and Special name records/tokens. They are adapted into the shared
 NOTICE-MIT there; file hashes in `crates/crysirror-formats-arc/audit/cxdec-source-audit.json`). Not imported:
 Unicorn/x86 initialization snapshots, SteamStub unwrapping, tjs2dec symbolic
 execution, CLI, GPU code, published per-title parameter tables or control-block
-binaries. No game module code runs; no title value is embedded.
+binaries. CXDEC runs no game module code; no title value is embedded.
 
 ## Resource profile
 
@@ -43,6 +43,16 @@ startup callback still accepts the single verified string and completes
 without an external wait. The format reader checks the supplied startup input
 against the mounted archive profile before publishing that callback contract
 (`crates/crysirror-formats-arc/src/xp3/cxdec/nana_profile.rs`).
+
+## Filters of other families
+
+Many plug-ins register a small filter of their own with
+`TVPSetXP3ArchiveExtractionFilter`. When no CXDEC parameter set restores the
+samples, `program.rs` loads the modules one by one, calls `V2Link` on the
+shared `crysirror-x86` interpreter and keeps the registered function. The
+function sees only the memory of its module, a stack, a bounded heap and the
+filter record. It is accepted when it restores the checksums of sampled
+entries, and each entry is checked again when it is opened.
 
 ## Unsupported
 

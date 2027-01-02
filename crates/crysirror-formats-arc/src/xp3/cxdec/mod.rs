@@ -3,20 +3,23 @@
 //! Parameters are recovered at open time from the caller's explicit,
 //! capability-relative companion modules (`kirikiri/xp3.cxdec_modules`, the
 //! game's EXE/DLL/TPM) and, for the Special index, from the archive's own
-//! startup script. No module code runs and no per-title value is embedded.
+//! startup script. CXDEC runs no module code; no per-title value is embedded.
 //! A profile is accepted only after it restores real entries' `adlr`; every
 //! protected entry is checksum-verified again before it is published.
+//! Filters of other families run from the same modules (`program.rs`).
 //! Unknown/unsupported layouts fail visibly.
 mod engine;
 pub(super) mod nana;
 mod nana_profile;
 pub(super) mod pe;
+mod program;
 mod recover;
 mod special;
 use super::*;
 use crate::common::{EntryPlan, ParsedArchive};
 use anyhow::bail;
 use engine::CxdecEngine;
+use program::{Key, ProgramFilter};
 use recover::ModuleFacts;
 use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
@@ -107,7 +110,7 @@ pub(super) fn open(
         facts.extend(analyzed(name, &bytes).iter().cloned());
     }
     ensure!(
-        !facts.is_empty(),
+        !facts.is_empty() || specials.is_empty(),
         "no CXDEC generator evidence in the supplied modules"
     );
     let mut derived = None;
@@ -135,7 +138,11 @@ pub(super) fn open(
         }
         _ => bail!("multiple XP3 indirect Special descriptors"),
     }
-    let protected = adler_xor::take_protected(&mut base);
+    let mut protected = adler_xor::take_protected(&mut base);
+    let unflagged = protected.is_empty();
+    if unflagged {
+        protected = changed_without_flag(&base, ctx)?;
+    }
     let mut candidates = match &derived {
         Some(d) => {
             let c = recover::coherent_candidates(&facts, &d.control_block, (d.mask, d.offset));
@@ -157,13 +164,29 @@ pub(super) fn open(
     if recovered_nana {
         candidates.retain(|(profile, _)| matches!(profile.generator, engine::GeneratorKind::Cabbage { .. }) && profile.prefix8.is_none());
     }
-    let (engine, validated_samples) = select(candidates, &base, &protected, ctx)?;
+    let (engine, validated_samples) = match select(candidates, &base, &protected, ctx) {
+        Ok(selected) => selected,
+        Err(error) => match select_program(&module_names, &base, &protected, ctx)? {
+            Some(selected) => selected,
+            None if unflagged => {
+                protected.clear();
+                (None, 0)
+            }
+            None if facts.is_empty() => {
+                bail!("no CXDEC generator evidence in the supplied modules")
+            }
+            None => return Err(error),
+        },
+    };
     if recovered_nana && validated_samples == 0 {
         ensure!(base.entries.iter().filter(|entry| protected.contains(&entry.id))
             .all(|entry| entry.size <= SAMPLE_BYTES),
             "Nana protected entries exceed the content validation sample limit");
     }
     let engine_report = engine.as_ref().map(|(e, src)| {
+        let Filter::Cxdec(e) = e else {
+            return serde_json::json!({"generator": "program", "source": src, "validated_samples": validated_samples});
+        };
         let p = e.profile();
         serde_json::json!({"generator": match p.generator {
             engine::GeneratorKind::Classic => "classic",
@@ -468,13 +491,30 @@ fn samples(
     Ok(out)
 }
 
+/// The engine gives every block to the extraction filter. The flag of an entry
+/// only tells an archive viewer to refuse it, so a packer can leave it out. The
+/// checksums of the smallest entries then show that the content was changed.
+fn changed_without_flag(base: &ParsedArchive, ctx: &DecodeContext) -> Result<BTreeSet<u32>> {
+    const SAMPLES: usize = 4;
+    let mut entries: Vec<_> = base.entries.iter()
+        .filter(|e| e.size > 0 && base.xp3(e.id).is_some())
+        .collect();
+    entries.sort_by_key(|e| (e.size, e.id));
+    entries.truncate(SAMPLES);
+    Ok(if samples(base, &entries, ctx)?.is_empty() {
+        BTreeSet::new()
+    } else {
+        base.entries.iter().filter(|e| base.xp3(e.id).is_some()).map(|e| e.id).collect()
+    })
+}
+
 /// Accept exactly one behaviourally distinct candidate restoring every sample.
 fn select(
     candidates: Vec<(engine::CxdecProfile, String)>,
     base: &ParsedArchive,
     protected: &BTreeSet<u32>,
     ctx: &DecodeContext,
-) -> Result<(Option<(CxdecEngine, String)>, usize)> {
+) -> Result<(Option<(Filter, String)>, usize)> {
     let mut entries: Vec<_> = base.entries.iter()
         .filter(|e| protected.contains(&e.id) && e.size > 0)
         .collect();
@@ -529,7 +569,10 @@ fn select(
             "CXDEC: no recovered parameter set restores the archive checksums ({} samples)",
             samples.len()
         ),
-        1 => Ok((passing.into_iter().next(), short_samples + boundary_samples)),
+        1 => Ok((
+            passing.pop().map(|(e, source)| (Filter::Cxdec(e), source)),
+            short_samples + boundary_samples,
+        )),
         n => bail!("CXDEC: {n} distinct parameter sets validate; refusing to guess"),
     }
 }
@@ -595,10 +638,71 @@ fn check_boundary_samples(
     Ok(validated)
 }
 
+enum Filter {
+    Cxdec(CxdecEngine),
+    Program(ProgramFilter),
+}
+impl Filter {
+    /// A shortcut for one entry. Only its checksum shows that it is right.
+    fn key(&self, hash: u32, size: u64) -> Option<Key> {
+        match self {
+            Self::Cxdec(_) => None,
+            Self::Program(p) => p.key(hash, size),
+        }
+    }
+    fn apply(&self, key: Option<&Key>, at: u64, hash: u32, data: &mut [u8]) -> Result<()> {
+        match (self, key) {
+            (_, Some(key)) => {
+                key.apply(at, data);
+                Ok(())
+            }
+            (Self::Cxdec(e), None) => e.apply(at, hash, data),
+            (Self::Program(p), None) => p.run(at, hash, data),
+        }
+    }
+}
+
+/// The filter function of one of the modules, if it restores the samples. An
+/// archive without a small entry has no sample; every entry is still checked
+/// when it is opened.
+fn select_program(
+    modules: &[&str],
+    base: &ParsedArchive,
+    protected: &BTreeSet<u32>,
+    ctx: &DecodeContext,
+) -> Result<Option<(Option<(Filter, String)>, usize)>> {
+    const PROGRAM_SAMPLES: usize = 8;
+    const PROGRAM_SAMPLE_BYTES: u64 = 4 * 1024 * 1024;
+    let mut entries: Vec<_> = base.entries.iter()
+        .filter(|e| protected.contains(&e.id) && e.size > 0 && e.size <= PROGRAM_SAMPLE_BYTES)
+        .collect();
+    entries.sort_by_key(|e| (e.size, e.id));
+    let samples = samples(base, &entries, ctx)?;
+    for &name in modules {
+        let filter = match ProgramFilter::load(&read_module(ctx, name)?) {
+            Ok(Some(filter)) => filter,
+            Ok(None) => continue,
+            Err(error) => {
+                log::debug!("{name}: {error:#}");
+                continue;
+            }
+        };
+        let tests = &samples[..samples.len().min(PROGRAM_SAMPLES)];
+        let restored = tests.iter().all(|s| {
+            let mut data = s.data.clone();
+            filter.run(0, s.hash, &mut data).is_ok() && adler32(&data) == s.hash
+        });
+        if restored {
+            return Ok(Some((Some((Filter::Program(filter), name.to_owned())), tests.len())));
+        }
+    }
+    Ok(None)
+}
+
 struct CxArchive {
     base: ParsedArchive,
     protected: BTreeSet<u32>,
-    engine: Option<Arc<CxdecEngine>>,
+    engine: Option<Arc<Filter>>,
     /// Derived, labelled resources (the validated bootstrap profile).
     embedded: BTreeMap<u32, Arc<[u8]>>,
     /// `cxdec` facts shared by every protected entry.
@@ -635,42 +739,52 @@ impl CxArchive {
             .context("CXDEC entry id")?;
         let hash = self.base.xp3(id).context("XP3 adlr absent")?.adler32;
         // Verify before publication; already-plain protected entries pass raw.
-        let (mut original, mut decoded) = (Adler::default(), Adler::default());
-        let mut chunk = vec![0; 65536];
-        let mut at = 0u64;
-        while at < e.size {
-            ctx.check_cancelled()?;
-            let n = (e.size - at).min(chunk.len() as u64) as usize;
-            crysirror_resource::read_exact_at(raw.as_ref(), at, &mut chunk[..n])?;
-            original.update(&chunk[..n]);
-            if let Some(engine) = &self.engine {
-                engine.apply(at, hash, &mut chunk[..n])?;
-                decoded.update(&chunk[..n]);
+        let checksums = |key: Option<&Key>| -> Result<[u32; 2]> {
+            let (mut original, mut decoded) = (Adler::default(), Adler::default());
+            let mut chunk = vec![0; 65536];
+            let mut at = 0u64;
+            while at < e.size {
+                ctx.check_cancelled()?;
+                let n = (e.size - at).min(chunk.len() as u64) as usize;
+                crysirror_resource::read_exact_at(raw.as_ref(), at, &mut chunk[..n])?;
+                original.update(&chunk[..n]);
+                if let Some(engine) = &self.engine {
+                    engine.apply(key, at, hash, &mut chunk[..n])?;
+                    decoded.update(&chunk[..n]);
+                }
+                at += n as u64;
             }
-            at += n as u64;
-        }
-        if original.finish() == hash {
+            Ok([original.finish(), decoded.finish()])
+        };
+        let mut key = self.engine.as_ref().and_then(|engine| engine.key(hash, e.size));
+        let [original, mut decoded] = checksums(key.as_ref())?;
+        if original == hash {
             return Ok((raw, false));
+        }
+        if decoded != hash && key.take().is_some() {
+            [_, decoded] = checksums(None)?;
         }
         let engine = self
             .engine
             .clone()
             .context("CXDEC protected entry without a validated content profile")?;
         ensure!(
-            decoded.finish() == hash,
+            decoded == hash,
             "CXDEC decoded entry checksum mismatch: {}",
             e.path
         );
         Ok((Arc::new(FilterReader {
             source: raw,
             engine,
+            key,
             hash,
         }), true))
     }
 }
 struct FilterReader {
     source: Arc<dyn AssetReader>,
-    engine: Arc<CxdecEngine>,
+    engine: Arc<Filter>,
+    key: Option<Key>,
     hash: u32,
 }
 impl AssetReader for FilterReader {
@@ -683,7 +797,7 @@ impl AssetReader for FilterReader {
             return Err(crysirror_core::Error::Invalid("CXDEC reader count"));
         }
         self.engine
-            .apply(at, self.hash, &mut out[..n])
+            .apply(self.key.as_ref(), at, self.hash, &mut out[..n])
             .map_err(|_| crysirror_core::Error::Invalid("CXDEC 32-bit entry offset"))?;
         Ok(n)
     }
@@ -1234,5 +1348,45 @@ pub(in crate::xp3) mod tests {
         );
         let startup = read_all(base.open(0, &ctx).unwrap().as_ref(), 1 << 20).unwrap();
         assert_eq!(startup, script);
+    }
+
+    #[test]
+    fn a_filter_outside_the_cxdec_family_runs_from_the_module() {
+        let module = program::tests::plugin();
+        let filter = ProgramFilter::load(&module).unwrap().unwrap();
+        let files: Vec<_> = plaintexts()
+            .into_iter()
+            .map(|(name, mut data)| {
+                let hash = adler32(&data);
+                let encrypted = name != "plain.txt";
+                if encrypted {
+                    filter.run(0, hash, &mut data).unwrap();
+                }
+                (name, data, hash, encrypted)
+            })
+            .collect();
+        let ctx = context(module);
+        let data = xp3_archive(&files);
+        let archive = Xp3.open(Arc::new(MemoryAssetReader(data.into())), &ctx).unwrap();
+        for (e, (_, plain)) in archive.entries().iter().zip(plaintexts()) {
+            let reader = archive.open(e.id, &ctx).unwrap();
+            assert_eq!(read_all(reader.as_ref(), 1 << 20).unwrap(), plain, "{}", e.path);
+        }
+        assert_eq!(archive.entry_metadata(1)["cxdec"]["content"]["generator"], "program");
+        // The engine filters an entry that has no protection flag too.
+        let unflagged: Vec<_> = files.into_iter().map(|(n, d, h, _)| (n, d, h, false)).collect();
+        let data = xp3_archive(&unflagged);
+        let archive = Xp3.open(Arc::new(MemoryAssetReader(data.into())), &ctx).unwrap();
+        for (e, (_, plain)) in archive.entries().iter().zip(plaintexts()) {
+            let reader = archive.open(e.id, &ctx).unwrap();
+            assert_eq!(read_all(reader.as_ref(), 1 << 20).unwrap(), plain, "{}", e.path);
+        }
+        // A filter that does not restore the entries is refused.
+        let wrong: Vec<_> = plaintexts()
+            .into_iter()
+            .map(|(name, data)| (name, data.iter().map(|b| !b).collect(), adler32(&data), true))
+            .collect();
+        let data = xp3_archive(&wrong);
+        assert!(Xp3.open(Arc::new(MemoryAssetReader(data.into())), &ctx).is_err());
     }
 }
