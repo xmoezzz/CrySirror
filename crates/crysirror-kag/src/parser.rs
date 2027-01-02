@@ -2954,6 +2954,7 @@ fn parse_tag_content(
         base_offset,
         pos: 0,
         mark_bare: extended,
+        ends_with_line: origin == TagOrigin::CommandLine,
     };
     if extended && content.trim_start().starts_with('&') {
         return Ok(Tag::new(
@@ -3020,6 +3021,8 @@ struct AttributeParser<'a> {
     base_offset: usize,
     pos: usize,
     mark_bare: bool,
+    /// An `@` command: the end of its line also closes a quoted value.
+    ends_with_line: bool,
 }
 
 impl AttributeParser<'_> {
@@ -3148,6 +3151,9 @@ impl AttributeParser<'_> {
             value.push(ch);
         }
 
+        if self.ends_with_line {
+            return Ok(value);
+        }
         Err(self.error_here("unterminated quoted attribute value"))
     }
 
@@ -3473,6 +3479,24 @@ mod tests {
             }
         };
         assert_eq!(lit(&eval, "exp"), Some("a[0]=']'"));
+    }
+
+    #[test]
+    fn the_line_end_closes_a_quoted_value_of_a_line_command() {
+        let mut parser = KagParser::new();
+        parser
+            .load_scenario_text("first.ks", "@freeimage page=back layer=\"6\n@wait time=10")
+            .unwrap();
+        let tag = next(&mut parser);
+        assert_eq!(lit(&tag, "page"), Some("back"));
+        assert_eq!(lit(&tag, "layer"), Some("6"));
+        assert_eq!(next(&mut parser).tagname, "wait");
+
+        let mut parser = KagParser::new();
+        let bracket = parser
+            .load_scenario_text("first.ks", "[freeimage layer=\"6]")
+            .and_then(|_| parser.next_tag());
+        assert!(bracket.is_err());
     }
 
     #[test]
