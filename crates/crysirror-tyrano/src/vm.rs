@@ -143,6 +143,8 @@ pub struct Vm {
     pub restart: bool,
     /// Tags scripts defined (`tyrano.plugin.kag.tag.x`).
     pub js_tags: std::collections::BTreeSet<String>,
+    /// What `sync_stat` last gave to the scripts.
+    shown_stat: (J, J),
     /// `setTimeout`/`setInterval` ids → (callback, repeat ms).
     pub js_timers: BTreeMap<u64, (u64, Option<u64>)>,
     pub local_storage: Option<J>,
@@ -206,6 +208,7 @@ impl Vm {
             tmp_style: String::new(),
             restart: false,
             js_tags: Default::default(),
+            shown_stat: Default::default(),
             js_timers: BTreeMap::new(),
             local_storage: None,
             js: Js::new()?,
@@ -339,6 +342,22 @@ impl Vm {
     }
 
     /// The scenario's tags as `ftag.array_tag` (`{name, pm, line}`).
+    /// Show scripts the state of the engine (`kag.stat`) before they run.
+    pub(crate) fn sync_stat(&mut self) {
+        let stat = &self.stat;
+        let state = json!({
+            "is_strong_stop": stat.is_strong_stop, "is_stop": stat.is_stop, "is_skip": stat.is_skip, "is_auto": stat.is_auto,
+            "is_hide_message": stat.is_hide_message, "enable_keyconfig": stat.enable_keyconfig,
+            "skip_link": stat.skip_link.to_string(), "current_layer": stat.current_layer, "current_page": stat.current_page,
+            "locate": {"x": stat.locate.0, "y": stat.locate.1},
+        });
+        let font = json!({"face": self.text.font.face});
+        if self.shown_stat != (state.clone(), font.clone()) {
+            let _ = self.js.merge_stat(&state, &font);
+            self.shown_stat = (state, font);
+        }
+    }
+
     fn sync_array_tag(&mut self) {
         let tags: Vec<J> = self
             .scenario
@@ -620,6 +639,7 @@ impl Vm {
         if self.js_tags.contains(&name) {
             let pm = self.convert_entity(raw);
             self.sync_array_tag();
+            self.sync_stat();
             if let Err(e) = self.lend(|js| js.run_tag(&name, &pm)) {
                 self.error(format!("[{name}] (script tag): {e}"));
                 self.next();
@@ -990,6 +1010,22 @@ impl Vm {
                 self.local_storage = Some(d.clone());
                 self.saves.push((crate::adapter::LOCAL_STORAGE.into(), serde_json::to_vec(d)?));
             }
+            "event_layer" => {
+                if d["on"].as_bool() == Some(true) {
+                    self.stage_show_event_layer();
+                } else {
+                    self.stage_hide_event_layer();
+                }
+            }
+            "message_layers" => {
+                if d["on"].as_bool() == Some(true) {
+                    self.show_message_layers();
+                } else {
+                    self.hide_message_layers();
+                }
+            }
+            "back_title" => self.restart = true,
+            "push_log" => self.push_log(d["text"].as_str().unwrap_or(""), d["join"].as_bool() == Some(true)),
             "stop_flag" => {
                 let on = d["on"].as_bool() == Some(true);
                 if d["weak"].as_bool() == Some(true) {

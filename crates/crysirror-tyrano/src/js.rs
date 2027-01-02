@@ -67,6 +67,11 @@ var TYRANO = { kag: {} };
             __tyrano_tag("jump", pm);
         },
     };
+    // The pages of the system screens and the key actions: plug-ins replace
+    // entries and add their own.
+    kag.stat.sysview = {};
+    ["save", "load", "backlog", "menu"].forEach(function (n) { kag.stat.sysview[n] = "./tyrano/html/" + n + ".html"; });
+    kag.key_mouse = { util: {} };
     kag.menu = {};
     kag.layer = {};
     ["doSave", "loadGame", "showMenu", "displaySave", "displayLoad", "displayLog", "setQuickSave", "loadQuickSave", "doSetAutoSave", "loadAutoSave", "hideMenu", "resetSaveData"].forEach(function (n) {
@@ -126,12 +131,19 @@ fn arg(args: &[JsValue], i: usize) -> JsValue {
     args.get(i).cloned().unwrap_or_default()
 }
 
+/// What `JSON.stringify` keeps. The direct conversion fails for a whole object
+/// when one of its members is a function.
 fn to_json(v: &JsValue, ctx: &mut Context) -> J {
-    v.to_json(ctx).ok().flatten().unwrap_or(J::Null)
+    let json = ctx.intrinsics().objects().json();
+    json.get(JsString::from("stringify"), ctx)
+        .ok()
+        .and_then(|f| f.as_callable()?.call(&json.into(), std::slice::from_ref(v), ctx).ok())
+        .and_then(|text| serde_json::from_str(&text.as_string()?.to_std_string_escaped()).ok())
+        .unwrap_or(J::Null)
 }
 
 /// `pm` of a `startTag` call: own enumerable properties as strings.
-fn pm_pairs(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<(String, String)>> {
+pub(crate) fn pm_pairs(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<(String, String)>> {
     let mut out = Vec::new();
     if let Some(o) = v.as_object() {
         for k in o.own_property_keys(ctx)? {
@@ -272,6 +284,13 @@ impl Js {
     pub fn set_json(&mut self, path: &str, value: &J) -> Result<()> {
         let src = format!("{path} = {};", serde_json::to_string(value)?);
         self.ctx.eval(Source::from_bytes(src.as_bytes())).map_err(|e| anyhow!("{path}: {e}"))?;
+        Ok(())
+    }
+
+    /// Replace members of `kag.stat` and of its `font`.
+    pub fn merge_stat(&mut self, state: &J, font: &J) -> Result<()> {
+        let src = format!("Object.assign(TYRANO.kag.stat, {state}); Object.assign(TYRANO.kag.stat.font, {font});");
+        self.ctx.eval(Source::from_bytes(src.as_bytes())).map_err(|e| anyhow!("kag.stat: {e}"))?;
         Ok(())
     }
 
@@ -425,5 +444,9 @@ f.again = again;").unwrap();
         assert_eq!(Js::take_requests(), [Request::Tag("jump".into(), vec![("target".into(), "*x".into())]), Request::Log("hi 1".into())]);
         assert!(js.eval_script("undefined_fn()").is_err());
         assert_eq!(js.get_json("TYRANO.kag.variable.sf"), serde_json::json!({"b": "x"}));
+        // A function in the variables does not lose the others.
+        js.eval_script("sf.wide = function (s) { return s; }; sf.list = [1, {c: null}];").unwrap();
+        assert_eq!(js.get_json("TYRANO.kag.variable.sf"), serde_json::json!({"b": "x", "list": [1, {"c": null}]}));
+        js.eval_global("TYRANO.kag.stat.sysview.backlog = 'a.html'; TYRANO.kag.key_mouse.extra = function () {};", "t.js").unwrap();
     }
 }

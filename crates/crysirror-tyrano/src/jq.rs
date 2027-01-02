@@ -246,6 +246,37 @@ fn css_get(dom: &Dom, n: Id, key: &str) -> String {
 
 /// `.html()` of a subtree (text with `<br>`; enough for scripts that
 /// read back what they wrote).
+/// `outerHTML`: the element with its id, classes, data and plain style.
+fn outer_html_of(dom: &Dom, n: Id) -> String {
+    let node = dom.node(n);
+    if let Kind::Img(src) = &node.kind {
+        return format!("<img src=\"{src}\">");
+    }
+    let escape = |v: &str| v.replace('&', "&amp;").replace('"', "&quot;");
+    let mut out = format!("<{}", crysirror_html::style::tag_of(node));
+    if !node.classes.is_empty() {
+        out.push_str(&format!(" class=\"{}\"", escape(&node.classes.join(" "))));
+    }
+    for (k, v) in node.attrs.iter().filter(|(k, _)| matches!(k.as_str(), "id" | "data" | "title") || k.starts_with("data-")) {
+        out.push_str(&format!(" {k}=\"{}\"", escape(v)));
+    }
+    let st = &node.style;
+    let mut style = String::new();
+    for (k, v) in [("left", st.left), ("top", st.top), ("width", st.width), ("height", st.height), ("font-size", st.font.size)] {
+        if let Some(v) = v {
+            style.push_str(&format!("{k}:{v}px;"));
+        }
+    }
+    if let Some(face) = &st.font.face {
+        style.push_str(&format!("font-family:{face};"));
+    }
+    if !style.is_empty() {
+        out.push_str(&format!(" style=\"{}\"", escape(&style)));
+    }
+    let tag = crysirror_html::style::tag_of(node);
+    format!("{out}>{}</{tag}>", html_of(dom, n))
+}
+
 fn html_of(dom: &Dom, n: Id) -> String {
     let mut out = String::new();
     for c in &dom.node(n).children {
@@ -254,11 +285,7 @@ fn html_of(dom: &Dom, n: Id) -> String {
             Kind::Br => out.push_str("<br>"),
             Kind::Ruby { base, rt } => out.push_str(&format!("<ruby>{base}<rt>{rt}</rt></ruby>")),
             Kind::Img(src) => out.push_str(&format!("<img src=\"{src}\">")),
-            _ => {
-                let tag = crysirror_html::style::tag_of(dom.node(*c)).to_string();
-                let cls = dom.node(*c).classes.join(" ");
-                out.push_str(&format!("<{tag} class=\"{cls}\">{}</{tag}>", html_of(dom, *c)));
-            }
+            _ => out.push_str(&outer_html_of(dom, *c)),
         }
     }
     out
@@ -320,6 +347,7 @@ pub fn register(ctx: &mut Context) -> anyhow::Result<()> {
                         "hasClass" => node.has_class(&key).into(),
                         "text" => d.text(n).into(),
                         "html" => html_of(d, n).into(),
+                        "outerHTML" => outer_html_of(d, n).into(),
                         "tag" => crysirror_html::style::tag_of(node).to_uppercase().into(),
                         "parent" => node.parent.map_or(serde_json::Value::Null, |p| (p as u64).into()),
                         "children" => node.children.iter().filter(|c| !matches!(d.node(**c).kind, Kind::Text { .. })).map(|c| serde_json::Value::from(*c as u64)).collect::<Vec<_>>().into(),
@@ -330,6 +358,20 @@ pub fn register(ctx: &mut Context) -> anyhow::Result<()> {
                 })
                 .unwrap_or(serde_json::Value::Null);
                 JsValue::from_json(&v, ctx)
+            }),
+        ),
+        (
+            "__dom_action",
+            N::from_fn_ptr(|_, a, ctx| {
+                let (Some(n), tag) = (id(a, 0), s(a, 1, ctx)?) else { return Ok(JsValue::undefined()) };
+                let pm = crate::js::pm_pairs(&arg(a, 2), ctx)?.into_iter().collect();
+                with_dom(|d| {
+                    if d.alive(n) {
+                        d.add_class(n, "event-setting-element");
+                        d.node_mut(n).action = Some(Action::Tag { tag, pm });
+                    }
+                });
+                Ok(JsValue::undefined())
             }),
         ),
         (
@@ -648,6 +690,7 @@ const JQUERY: &str = r##"
     fn.detach = function () { return this.each(function () { __dom_remove(this.__id, "detach"); }); };
     fn.empty = function () { return this.each(function () { __dom_remove(this.__id, "empty"); }); };
     fn.clone = function () { var r = []; this.each(function () { r.push(__dom_clone(this.__id)); }); return new JQ(r); };
+    fn.outerHTML = function () { return this.length ? __dom_get(this[0].__id, "outerHTML") : ""; };
     fn.html = function (v) { if (v === undefined) return this.length ? __dom_get(this[0].__id, "html") : undefined; if (v instanceof JQ) { this.empty(); return this.append(v); } return this.each(function () { __dom_set(this.__id, "html", "", String(v)); }); };
     fn.text = function (v) { if (v === undefined) { var t = ""; this.each(function () { t += __dom_get(this.__id, "text"); }); return t; } return this.each(function () { __dom_set(this.__id, "text", "", String(v)); }); };
     fn.updatePText = function (v) { return this.html(v); };
@@ -743,8 +786,34 @@ const JQUERY: &str = r##"
     $.getNowTime = function (f) { return $.formatDate(new Date(), f || "hh:mm:ss"); };
     $.templates = function (t) { return { render: function (d) { return __template(t, d || {}); } }; };
     $.loadText = function (path, cb) { var t = __read_text(path); if (t == null) throw new Error("$.loadText: " + path + " not found"); if (cb) cb(t); return t; };
-    $.getJSON = function (path, cb) { var t = $.loadText(path); var j = JSON.parse(t); if (cb) cb(j); return j; };
-    $.ajax = function (o) { var t = __read_text(o.url); if (t == null) { if (o.error) o.error(); return; } if (o.success) o.success(o.dataType === "json" ? JSON.parse(t) : t); };
+    // Requests read the game's own files. As in jQuery the callbacks run after
+    // the calling script, unless it asks for a synchronous request.
+    var ajaxDefaults = {};
+    $.ajaxSetup = function (o) { $.extend(ajaxDefaults, o); };
+    $.ajax = function (url, o) {
+        o = $.extend({}, ajaxDefaults, typeof url === "string" ? $.extend({}, o, { url: url }) : url);
+        var data = __read_text(String(o.url)), ok = data != null;
+        var xhr = { readyState: 4, status: ok ? 200 : 404, responseText: ok ? data : "" };
+        var state = ok ? "success" : "error";
+        if (ok && o.dataType === "json") { try { data = JSON.parse(data); } catch (e) { ok = false; state = "parsererror"; } }
+        var waiting = [], sent = false;
+        var call = function (f) { if (ok) f.call(o.context || o, data, state, xhr); else f.call(o.context || o, xhr, state, ""); };
+        var on = function (when, f) { if (when && typeof f === "function") { if (sent) call(f); else waiting.push(f); } return xhr; };
+        xhr.done = function (f) { return on(ok, f); };
+        xhr.fail = function (f) { return on(!ok, f); };
+        xhr.always = function (f) { return on(true, f); };
+        xhr.then = function (f, g) { return on(true, ok ? f : g); };
+        xhr.done(o.success).fail(o.error);
+        if (typeof o.complete === "function") on(true, function () { o.complete.call(this, xhr, state); });
+        var send = function () { sent = true; waiting.forEach(call); };
+        if (o.async === false) send(); else global.setTimeout(send, 0);
+        return xhr;
+    };
+    $.get = function (url, data, f, type) {
+        if (typeof data === "function") { type = type || f; f = data; }
+        return $.ajax({ url: url, success: f, dataType: type });
+    };
+    $.getJSON = function (url, data, f) { return $.get(url, data, f, "json"); };
     $.getStorage = function (k) { return global.localStorage.getItem(k); };
     $.setStorage = function (k, v) { global.localStorage.setItem(k, JSON.stringify(v)); };
     $.removeStorage = function (k) { global.localStorage.removeItem(k); };
@@ -766,7 +835,7 @@ const JQUERY: &str = r##"
         clear: function () { store = {}; __tyrano_request("storage", store); },
     };
     global.__tyrano_set_storage = function (s) { store = s || {}; };
-    global.document.getElementById = function (i) { var r = __dom_select("#" + i, []); return r.length ? el(r[0]) : null; };
+    global.document.getElementById = function (i) { var r = __dom_select(i === "tyrano_base" ? ".tyrano_base" : "#" + i, []); return r.length ? el(r[0]) : null; };
     global.document.querySelector = function (s) { var r = __dom_select(s, []); return r.length ? el(r[0]) : null; };
     global.document.querySelectorAll = function (s) { return __dom_select(s, []).map(el); };
     global.document.createElement = function (t) { return el(__dom_create(t)); };
@@ -787,6 +856,9 @@ var __builtin_start = function (pm) { __tyrano_tag(pm._tag, pm); };
 function __tyrano_register_builtins(defs) {
     Object.keys(defs).forEach(function (n) {
         var t = { pm: defs[n].pm, vital: defs[n].vital, start: __builtin_start };
+        // A script that replaces `start` builds its own element and gives it
+        // to the `setEvent` of the tag.
+        if (["button", "glink", "clickable"].indexOf(n) >= 0) t.setEvent = function (j, pm) { j.each(function () { __dom_action(this.__id, n, pm); }); };
         tyrano.plugin.kag.tag[n] = t;
         var m = object(t);
         m.kag = TYRANO.kag;
@@ -837,6 +909,18 @@ TYRANO.kag.weaklyStop = function () { __tyrano_request("stop_flag", { weak: true
 TYRANO.kag.cancelWeakStop = function () { __tyrano_request("stop_flag", { weak: true, on: false }); };
 TYRANO.kag.stronglyStop = function () { __tyrano_request("stop_flag", { weak: false, on: true }); };
 TYRANO.kag.cancelStrongStop = function () { __tyrano_request("stop_flag", { weak: false, on: false }); };
+TYRANO.kag.event = { addEventElement: function () {} };
+TYRANO.kag.setElmCursor = function (j, cursor) { j.css("cursor", cursor); };
+TYRANO.kag.makeFocusable = TYRANO.kag.makeUnfocusable = function () {};
+TYRANO.kag.backTitle = function () { __tyrano_request("back_title", {}); };
+TYRANO.kag.menu.screenFull = function () {};
+TYRANO.kag.layer.showEventLayer = function () { __tyrano_request("event_layer", { on: true }); };
+TYRANO.kag.layer.hideEventLayer = function () { __tyrano_request("event_layer", { on: false }); };
+TYRANO.kag.layer.showMessageLayers = function () { __tyrano_request("message_layers", { on: true }); };
+TYRANO.kag.layer.hideMessageLayers = function () { __tyrano_request("message_layers", { on: false }); };
+Object.defineProperty(TYRANO.kag.layer, "layer_event", { get: function () { return $(".layer_event_click"); } });
+Object.defineProperty(TYRANO.kag.layer, "layer_free", { get: function () { return $(".layer_free"); } });
+TYRANO.kag.pushBackLog = function (text, type) { __tyrano_request("push_log", { text: String(text), join: type === "join" }); };
 TYRANO.kag.trigger = function () {};
 TYRANO.kag.on = function () {};
 TYRANO.kag.off = function () {};

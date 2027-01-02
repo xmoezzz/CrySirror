@@ -875,6 +875,7 @@ impl Vm {
 
     /// Dispatch a DOM event to the page's jQuery handlers.
     fn js_event(&mut self, id: Id, ev: &str, x: f32, y: f32) -> bool {
+        self.sync_stat();
         let r = self.lend(|js| js.fire(id, ev, x, y));
         let _ = self.requests();
         match r {

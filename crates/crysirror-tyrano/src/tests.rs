@@ -96,6 +96,108 @@ fn macros_conditions_and_variables() {
 }
 
 #[test]
+fn plugin_requests_read_the_games_files_after_the_calling_script() {
+    let script = r#"[iscript]
+f.log = "";
+$.get("./data/others/a.css", function (t) { f.log += "get:" + t + later + ";"; });
+$.ajax("data/others/../others/a.css").done(function (t) { f.log += "done:" + t + ";"; }).fail(function () { f.log += "?"; });
+$.ajax("data/image/none.png").done(function () { f.log += "?"; }).fail(function (x) { f.log += "fail:" + x.status + ";"; });
+$.ajax({ url: "data/others/b.json", dataType: "json", success: function (o) { f.log += "json:" + o.n + ";"; }, complete: function (x, s) { f.log += s + ";"; } });
+$.ajax({ url: "data/others/a.css", async: false, success: function () { f.log += "now;"; } });
+$.getJSON("data/others/b.json", function (o) { f.log += "getJSON:" + o.n; });
+var later = "!";
+[endscript]
+[s]
+"#;
+    let mut vm = vm("6.00", &[("data/scenario/first.ks", script), ("data/others/a.css", "x"), ("data/others/b.json", "{\"n\": 4}")]);
+    run(&mut vm, 200);
+    assert_eq!(vm.emb_string("f.log"), "now;get:x!;done:x;fail:404;json:4;success;getJSON:4");
+    assert_eq!(vm.errors, 0);
+}
+
+#[test]
+fn a_script_can_replace_the_start_of_glink() {
+    let script = r#"[iscript]
+tyrano.plugin.kag.tag.glink.start = function (pm) {
+    var j = $("<div class='glink_button'>" + pm.text + "</div>");
+    j.css("position", "absolute");
+    j.css("width", pm.width + "px");
+    j.css("height", "50px");
+    j.css("font-family", this.kag.stat.font.face);
+    j.css("left", this.kag.stat.locate.x + "px");
+    j.css("top", "20px");
+    this.kag.event.addEventElement({ tag: "glink", j_target: j, pm: pm });
+    this.setEvent(j, pm);
+    var layer = this.kag.layer.getFreeLayer();
+    layer.append(j);
+    layer.show();
+    this.kag.ftag.nextOrder();
+};
+[endscript]
+[locate x=30 y=40]
+[glink text="A" width="100" target="*next"]
+[s]
+*next
+[eval exp="f.ok = 1"]
+[s]
+"#;
+    let mut vm = vm("5.00", &[("data/scenario/first.ks", script)]);
+    run(&mut vm, 200);
+    assert_eq!(vm.errors, 0);
+    assert_eq!(vm.emb_string("f.ok"), "undefined");
+    vm.draw();
+    vm.pointer(60., 40., true, false).unwrap();
+    vm.pointer(60., 40., false, true).unwrap();
+    run(&mut vm, 400);
+    assert_eq!(vm.emb_string("f.ok"), "1");
+}
+
+#[test]
+fn a_script_button_sees_the_state_of_the_engine() {
+    let script = r#"[iscript]
+var j = $("<div>A</div>");
+j.css({ position: "absolute", left: "10px", top: "10px", width: "100px", height: "50px" });
+TYRANO.kag.setElmCursor(j, "pointer");
+j.click(function () {
+    f.seen = TYRANO.kag.stat.is_strong_stop + ":" + TYRANO.kag.stat.current_layer + ":" + TYRANO.kag.layer.layer_event.css("display");
+    TYRANO.kag.layer.showEventLayer();
+});
+TYRANO.kag.layer.getFreeLayer().append(j).show();
+[endscript]
+[s]
+"#;
+    let mut vm = vm("6.00", &[("data/scenario/first.ks", script)]);
+    run(&mut vm, 200);
+    assert!(!vm.event_layer_shown());
+    vm.draw();
+    vm.pointer(40., 30., true, false).unwrap();
+    vm.pointer(40., 30., false, true).unwrap();
+    assert_eq!(vm.emb_string("f.seen"), "true:message0:none");
+    assert!(vm.event_layer_shown());
+    assert_eq!(vm.errors, 0);
+}
+
+#[test]
+fn scripts_keep_elements_as_html_text() {
+    let script = r#"[iscript]
+var j = $("<div></div>").addClass("line").css("font-family", "Serif").attr("data", "T1");
+j.append($("<p></p>").addClass("word").text("A"));
+f.html = j.outerHTML();
+f.again = $(f.html).find(".word").text() + $(f.html).attr("data");
+TYRANO.kag.pushBackLog(f.html);
+f.base = document.getElementById("tyrano_base") !== null;
+[endscript]
+[s]
+"#;
+    let mut vm = vm("6.00", &[("data/scenario/first.ks", script)]);
+    run(&mut vm, 100);
+    assert_eq!(vm.errors, 0);
+    assert_eq!(vm.emb_string("f.html"), "<div class=\"line\" data=\"T1\" style=\"font-family:Serif;\"><p class=\"word\">A</p></div>");
+    assert_eq!(vm.emb_string("f.again + f.base"), "AT1true");
+    assert!(vm.emb_string("tf.system.backlog.join()").contains("class=\"word\""));
+}
+
+#[test]
 fn text_waits_for_clicks_and_pages() {
     let mut vm = vm("6.00", &[("data/scenario/first.ks", "Hello[p]World[l][r]Again[s]\n")]);
     run(&mut vm, 200);
