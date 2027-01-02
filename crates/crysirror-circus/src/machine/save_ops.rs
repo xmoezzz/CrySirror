@@ -122,8 +122,8 @@ impl Machine {
     ) -> Result<Option<CommandResult>> {
         if matches!(i.opcode, 0x1c | 0x1d) || (i.opcode == 0x18 && matches!(a[0], 0 | 4 | 24)) {
             ensure!(
-                program.profile == Profile::Dc4PlusHarmony,
-                "Circus original slot ABI is verified only for DC4PH profile0xabb6"
+                matches!(program.profile, Profile::Adv32A6b9 | Profile::Dc4PlusHarmony),
+                "Circus original slot ABI is verified only for profiles 0xa6b9 and 0xabb6"
             );
         }
         let complete = |next| {
