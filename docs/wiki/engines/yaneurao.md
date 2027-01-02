@@ -2,7 +2,7 @@
 
 ## Engine detection
 
-CrySirror checks the `SCR` header in `scr.scd`, the Windows executable and the title menu images in `data.dat`. A YanePack archive alone does not identify this script engine.
+CrySirror checks the game executable and the script format. It looks for `scr.scd` and `data.dat` for SCR, numbered scripts in `sc.dat` for Wish, or HTML scenarios in `scn.dat` with `cfg.dat` and the `interface` folder for Furimuite Cool Eye's.
 
 ## Game compatibility
 
@@ -16,7 +16,7 @@ CrySirror checks the `SCR` header in `scr.scd`, the Windows executable and the t
 | [Cosplay Saimin Choukyou Circle](https://vndb.org/v52411) (Package Edition, Windows, 2008) | ⚪ Unknown |
 | [Datsu! To-Love-Ru Jan](https://vndb.org/v4203) (Package Edition, Windows, 2008) | ⚪ Unknown |
 | [Datsu! To-Love-Ru Jan](https://vndb.org/v4203) (Download Edition, Windows, 2008) | ⚪ Unknown |
-| [Furimuite Cool Eye's](https://vndb.org/v3561) (Windows, 2001) | ⚪ Unknown |
+| [Furimuite Cool Eye's](https://vndb.org/v3561) (Windows, 2001) | 🟡 In-game |
 | [Hataraku Otona no Ren'ai Jijou 2](https://vndb.org/v21913) (Windows, 2018) | ⚪ Unknown |
 | [Itsuka Furu Yuki](https://vndb.org/v1682) (Trial Edition, Windows, 2004) | ⚪ Unknown |
 | [Itsuka Furu Yuki](https://vndb.org/v1682) (Disc edition, Windows, 2004) | 🟢 Playable |
@@ -54,7 +54,7 @@ CrySirror checks the `SCR` header in `scr.scd`, the Windows executable and the t
 | [Toraware no Seikishi Riisha](https://vndb.org/v46605) (Download Edition, Windows, 2010) | ⚪ Unknown |
 | [Touhou Jochuugeki](https://vndb.org/v4186) (Package Edition, Windows, 2006) | ⚪ Unknown |
 | [Touhou Jochuugeki](https://vndb.org/v4186) (Download Edition, Windows, 2007) | ⚪ Unknown |
-| [Wish ~Owari Yuku Sekai de~](https://vndb.org/v14876) (Windows, 2002) | ⚪ Unknown |
+| [Wish ~Owari Yuku Sekai de~](https://vndb.org/v14876) (Windows, 2002) | 🟡 In-game |
 
 ## References
 

@@ -20,6 +20,7 @@ fn folders(engine: &str) -> &'static [&'static str] {
         "eagls" => &["cg", "wave", "script", "movie"],
         "marble" | "lcscript" => &[],
         "ikura" => &["cdda"],
+        "yaneurao" => &["grp", "interface", "cfg", "snd"],
         "unity" | "amanatsu" => &[
             "abdata",
             "lib",
@@ -410,6 +411,10 @@ fn native_file(engine: &str, path: &str, ext: &str) -> bool {
     match engine {
         "marble" => ext == "mbl" && path.starts_with("mg_"),
         "hsp" => ext == "dpm",
+        "yaneurao" => ext == "dat"
+            && (matches!(path, "scn.dat" | "cfg.dat" | "sc.dat" | "gr.dat" | "v.dat")
+                || path.starts_with("grp/") || path.starts_with("interface/")
+                || path.starts_with("cfg/")),
         "ikura" => matches!(path, "data" | "isf" | "ggd" | "voice" | "se" | "wmsc"),
         "lightvn" => ext == "vndat" && path.starts_with("data/"),
         "eagls" => ext == "pak" && path.contains('/'),

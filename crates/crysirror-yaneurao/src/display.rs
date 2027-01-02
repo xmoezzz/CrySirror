@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
-fn image(id: u32, path: &str, rect: [i32; 4]) -> Value {
+pub(super) fn image(id: u32, path: &str, rect: [i32; 4]) -> Value {
     json!({"op":"put","layer":{"id":id,"order":[id,0],"rect":rect,"paint":{"kind":"image","asset":path}}})
 }
-fn text(id: u32, line: &str, rect: [i32; 4], size: u16) -> Value {
+pub(super) fn text(id: u32, line: &str, rect: [i32; 4], size: u16) -> Value {
     json!({"op":"put","layer":{"id":id,"order":[id,0],"rect":rect,"paint":{"kind":"text","text":line,"font":"default","size":size,"color":[255,255,255,255]}}})
 }
-fn solid(id: u32, rect: [i32; 4], color: [u8; 4]) -> Value {
+pub(super) fn solid(id: u32, rect: [i32; 4], color: [u8; 4]) -> Value {
     json!({"op":"put","layer":{"id":id,"order":[id,0],"rect":rect,"paint":{"kind":"solid","color":color}}})
 }
 pub(super) fn choice_y(n: usize) -> i32 {
@@ -199,17 +199,7 @@ impl Player {
                     let left = if large { 40 } else { 62 };
                     let y = if large { 32 } else { 366 };
                     let width = if large { 560 } else { 530 };
-                    let mut line = String::new();
-                    let mut cells = 0;
-                    for c in s.text.chars() {
-                        let len = if c.is_ascii() { 1 } else { 2 };
-                        if cells + len > width * 2 / size {
-                            line.push('\n');
-                            cells = 0;
-                        }
-                        cells = if c == '\n' { 0 } else { cells + len };
-                        line.push(c);
-                    }
+                    let line = wrap(&s.text, width, size);
                     ops.push(text(
                         11,
                         &line,
@@ -296,4 +286,19 @@ impl Player {
         self.state.painted = next;
         Ok(())
     }
+}
+
+pub(super) fn wrap(message: &str, width: i32, size: i32) -> String {
+    let mut line = String::new();
+    let mut cells = 0;
+    for c in message.chars() {
+        let len = if c.is_ascii() { 1 } else { 2 };
+        if cells + len > width * 2 / size {
+            line.push('\n');
+            cells = 0;
+        }
+        cells = if c == '\n' { 0 } else { cells + len };
+        line.push(c);
+    }
+    line
 }

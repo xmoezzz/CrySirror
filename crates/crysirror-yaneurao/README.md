@@ -9,6 +9,38 @@ This profile is for the 2004 Windows executable with SCR scenarios. Other
 YaneSDK applications can use the same containers with unrelated scripts.
 See [the original dispatch](../../docs/native-api/yaneurao.md).
 
+## Earlier Windows installations
+
+Run `crysirror play GAME` on the installation folder. Choose Start with
+Enter or the left mouse button. Advance with Enter, Space or left click,
+hold Ctrl to skip, right click to hide the message box and press Esc to
+return to the title. Use Up, Down and Enter or click a choice.
+
+- *Wish* uses numbered `sc/scr%d.scd` members in `sc.dat`. Each starts with
+  a 16-bit payload length and a 16-bit value of 4. It lacks the SCR header
+  and label table used by the 2004 reader. The adapter runs branches,
+  choices, graphics, sound effects and voices. Optional local CD audio uses
+  names such as `CDDA/Track02.wav` (WAV, Ogg or FLAC). Day changes and
+  ending sequences use simplified transitions. A missing portrait is
+  reported and left blank.
+
+  The second title row opens Load and the third opens Options. In a message,
+  use SAVE or F5, LOAD or F9, and Env. for auto advance, message style
+  and effects. The right-hand controls review history, advance text, hide the
+  panel and toggle fast-forward. Save and Load use 30 numbered `.sav`
+  records. Saving an occupied slot requires a second click. Installed slots
+  are read-only and the client's save mount takes precedence. Thumbnail
+  files and system-wide unlocks are not written.
+- *Furimuite Cool Eye's* uses CP932 HTML files in `scn.dat` and separate
+  interface and graphics banks. Its executable handles custom tags such as
+  `NamePlate`, `FaceMark`, `StandCharaIn` and `BGCG`. The adapter follows
+  fixed common events by calendar date. The panel game, character-specific
+  conditions and ending selection are not yet connected. The title uses
+  Start and Quit. The message panel blinks the configured wait prompt.
+
+Runtime snapshots preserve the scenario position. Both early profiles
+lack galleries. Furimuite lacks original save slots and settings menus.
+
 ## Playing the Windows disc edition
 
 Open the installed folder containing `it.exe`, `scr.scd`, `data.dat`,

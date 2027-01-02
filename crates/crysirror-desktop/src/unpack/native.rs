@@ -104,6 +104,9 @@ impl Source {
                 cancel,
             )));
         }
+        if self.engine == "yaneurao" {
+            return Ok(Some(direct::mount(self, &direct::registry()?, path, "yumemiru/dat", cancel)?));
+        }
         let file = self.reader(path)?;
         let len = file.len()?;
         let ext = extension(path);

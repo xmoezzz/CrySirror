@@ -13,6 +13,7 @@ pub struct Config {
 }
 
 mod display;
+mod early;
 mod run;
 mod save;
 use anyhow::{Context, Result, bail, ensure};
@@ -41,6 +42,9 @@ impl VmFactory for Factory {
             "SCR programs come from the mounted game"
         );
         let cfg: Config = serde_json::from_value(spec.config.clone())?;
+        if cfg.script.eq_ignore_ascii_case("sc.dat") || cfg.script.eq_ignore_ascii_case("scn.dat") {
+            return early::create(id, cfg);
+        }
         ensure!(
             cfg.script.eq_ignore_ascii_case("scr.scd")
                 && !cfg.executable.contains(['/', '\\'])

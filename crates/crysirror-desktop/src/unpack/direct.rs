@@ -94,7 +94,7 @@ pub(super) fn fallback(
     if let Some(report) = err.downcast_ref::<crate::detect::RecognitionOnly>()
         && matches!(
             report.engine,
-            "ikura" | "lightvn" | "bruns" | "marble" | "saisys" | "eagls" | "lcscript"
+            "yaneurao" | "ikura" | "lightvn" | "bruns" | "marble" | "saisys" | "eagls" | "lcscript"
         )
     {
         return source(dir, state, report.engine)?.scan(cancel);
