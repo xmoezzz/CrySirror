@@ -64,11 +64,16 @@ fn key(hash: u32) -> [u8; 31] {
         byte
     })
 }
-fn apply(key: &[u8; 31], offset: u64, bytes: &mut [u8]) {
+/// One build of the filter has a 32-byte buffer. Its last byte is the first one
+/// again, because 31 rotations by 8 bits restore the 31-bit state.
+fn repeated(key: [u8; 31], period: usize) -> Vec<u8> {
+    key.into_iter().cycle().take(period).collect()
+}
+fn apply(key: &[u8], offset: u64, bytes: &mut [u8]) {
     // Reduce first: adding a byte index to a caller-supplied u64 must not wrap.
-    let start = (offset % 31) as usize;
+    let start = (offset % key.len() as u64) as usize;
     for (i, b) in bytes.iter_mut().enumerate() {
-        *b ^= key[(start + i % 31) % 31];
+        *b ^= key[(start + i % key.len()) % key.len()];
     }
 }
 pub(super) fn open(mut base: ParsedArchive, ctx: &DecodeContext) -> Result<Box<dyn Archive>> {
@@ -98,7 +103,7 @@ pub(super) fn open(mut base: ParsedArchive, ctx: &DecodeContext) -> Result<Box<d
     );
     let protected = take_protected(&mut base);
     let report = serde_json::json!({"period":31,"modules":recognized});
-    let archive = AdlerArchive { base, protected, report, mado_seed: None };
+    let archive = AdlerArchive { base, protected, report, mado: None };
     // Prove the selected family restores actual protected data before the
     // archive is accepted. Each subsequent open independently checks adlr.
     let sample = archive
@@ -123,7 +128,8 @@ pub(super) fn take_protected(base: &mut ParsedArchive) -> BTreeSet<u32> {
     ids
 }
 struct AdlerArchive {
-    mado_seed: Option<u32>,
+    /// Seed and period of a MadoCrypt archive.
+    mado: Option<(u32, usize)>,
     base: ParsedArchive,
     protected: BTreeSet<u32>,
     /// `adler_xor` facts shared by every protected entry.
@@ -151,16 +157,17 @@ impl Archive for AdlerArchive {
             .get(id as usize)
             .context("rotating XOR entry id")?;
         let hash = self.base.xp3(id).context("XP3 adlr absent")?.adler32;
-        let key = key(hash ^ self.mado_seed.unwrap_or(0));
+        let (seed, period) = self.mado.unwrap_or((0, 31));
+        let key = repeated(key(hash ^ seed), period);
         let (original, decoded) = checksums(raw.as_ref(), entry.size, &key, ctx)?;
-        if self.mado_seed.is_some() && original == hash {
+        if self.mado.is_some() && original == hash {
             return Ok(raw);
         }
         ensure!(decoded == hash, "rotating Adler XOR decoded entry checksum mismatch: {}", entry.path);
         Ok(Arc::new(FilterReader { source: raw, key }))
     }
 }
-fn checksums(raw: &dyn AssetReader, size: u64, key: &[u8; 31], ctx: &DecodeContext) -> Result<(u32, u32)> {
+fn checksums(raw: &dyn AssetReader, size: u64, key: &[u8], ctx: &DecodeContext) -> Result<(u32, u32)> {
     let (mut original, mut decoded) = (Adler::default(), Adler::default());
     let mut offset = 0;
     let mut chunk = vec![0; 65536];
@@ -177,7 +184,7 @@ fn checksums(raw: &dyn AssetReader, size: u64, key: &[u8; 31], ctx: &DecodeConte
 }
 struct FilterReader {
     source: Arc<dyn AssetReader>,
-    key: [u8; 31],
+    key: Vec<u8>,
 }
 impl AssetReader for FilterReader {
     fn len(&self) -> crysirror_core::Result<u64> {
