@@ -200,6 +200,10 @@ def render(slug, text, games, titles, files):
             curated[game] = status
 
     source = set().union(*(games[name] for name in ENGINES.get(slug, ())))
+    # The Windows release of Hataraku Otona no Ren'ai Jijou 2 has the
+    # CucumberEngine window class and ARC resource layout.
+    if slug == "yaneurao":
+        source.discard("v21913")
     for vid in source - covered:
         if not re.fullmatch(r"v[0-9]+", vid) or not titles.get(vid, "").strip():
             raise ValueError(f"Invalid VNDB record for {slug}")

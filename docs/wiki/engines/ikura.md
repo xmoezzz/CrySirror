@@ -10,6 +10,8 @@ CrySirror pairs the game executable with a `.suf` file of the same name that sta
 
 | Game and edition | Status |
 | --- | --- |
+| [Family Project &#126;Kazoku Keikaku&#126;](https://vndb.org/v155) (2001 Japanese Windows edition) | 🟢 Playable |
+| [Snow Sakura](https://vndb.org/v71) (2003 Japanese Windows edition) | 🟢 Playable |
 | [Akiba de Ocha Shiyo!](https://vndb.org/v9960) | ⚪ Unknown |
 | [Ameiro no Kisetsu](https://vndb.org/v6148) | ⚪ Unknown |
 | [Angel Crisis](https://vndb.org/v4496) | ⚪ Unknown |
@@ -20,7 +22,6 @@ CrySirror pairs the game executable with a `.suf` file of the same name that sta
 | [Crescendo](https://vndb.org/v29) | ⚪ Unknown |
 | [Do You Like Horny Bunnies?](https://vndb.org/v133) | ⚪ Unknown |
 | [Do You Like Horny Bunnies? 2](https://vndb.org/v134) | ⚪ Unknown |
-| [Family Project &#126;Kazoku Keikaku&#126;](https://vndb.org/v155) (2001 Japanese Windows edition) | 🟡 In-game |
 | [Figures of Happiness](https://vndb.org/v54) | ⚪ Unknown |
 | [Gakuen Ren'ai Chuuihou](https://vndb.org/v9816) | ⚪ Unknown |
 | [Hadaka Apron Gakuen](https://vndb.org/v2721) | ⚪ Unknown |
@@ -60,7 +61,6 @@ CrySirror pairs the game executable with a `.suf` file of the same name that sta
 | [SANATORIUM](https://vndb.org/v8331) | ⚪ Unknown |
 | [Secret Wives' Club](https://vndb.org/v138) | ⚪ Unknown |
 | [Senpai ga Fiancee!?](https://vndb.org/v1351) | ⚪ Unknown |
-| [Snow Sakura](https://vndb.org/v71) (2003 Japanese Windows edition) | 🟡 In-game |
 | [Suzuri-sensei to 26-ko no Ecchi na Oppai](https://vndb.org/v6990) | ⚪ Unknown |
 | [Tenshi no Scanty](https://vndb.org/v6689) | ⚪ Unknown |
 | [The Sagara Family](https://vndb.org/v46) | ⚪ Unknown |
@@ -74,12 +74,8 @@ CrySirror pairs the game executable with a `.suf` file of the same name that sta
 | [Yume Nikki &#126;Tooi Sora no Shita de&#126;](https://vndb.org/v14480) | ⚪ Unknown |
 | [Zatsuon Ryouiki](https://vndb.org/v9173) | ⚪ Unknown |
 
-## Known limitations
-
-Family Project and Snow Sakura use CrySirror save slots. Original Windows saves are incompatible.
-In Family Project, right-click to open the menu. Properties controls automatic advance and audio levels.
-HELP shows a short controls guide. Snow Sakura offers automatic advance and voice switches.
-
 ## References
+
+[Ikura GDL controls and saves](../../../crates/crysirror-ikura/README.md)
 
 [Ikura GDL guide](../../../crates/crysirror-launch/docs/novel.md)

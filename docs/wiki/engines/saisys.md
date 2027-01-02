@@ -10,6 +10,7 @@ CrySirror recognizes `SaiSys.exe` by its name and Windows executable header. For
 
 | Game and edition | Status |
 | --- | --- |
+| [Clever Magic](https://vndb.org/v2174) (Windows, 2000) | 🟢 Playable |
 | [Angel Knight](https://vndb.org/v3509) | ⚪ Unknown |
 | [Aoi no Kokuin &#126;BLUE TEMPEST&#126;](https://vndb.org/v3503) | ⚪ Unknown |
 | [Ayakashi Ren'ai Kitan &#126;Kami-sama no Dashikata&#126;](https://vndb.org/v3466) | ⚪ Unknown |
@@ -17,7 +18,6 @@ CrySirror recognizes `SaiSys.exe` by its name and Windows executable header. For
 | [Celestine &#126;Hikari to Kage to Uchuu Kaizoku&#126;](https://vndb.org/v3483) | ⚪ Unknown |
 | [Chijoku Kaigishitsu &#126;Onna Buchou ga Chi ni Ochiru Toki&#126;](https://vndb.org/v2144) | ⚪ Unknown |
 | [Chijoku Kakeizu](https://vndb.org/v13877) | ⚪ Unknown |
-| [Clever Magic](https://vndb.org/v2174) | ⚪ Unknown |
 | [Dokidoki Onii-chan](https://vndb.org/v3937) | ⚪ Unknown |
 | [Dorei Hisho no Shima](https://vndb.org/v8159) | ⚪ Unknown |
 | [Dual Colors](https://vndb.org/v3559) | ⚪ Unknown |

@@ -10,6 +10,8 @@ CrySirror reads `InitialScript` from `BasketNovel` settings in `Config/settings.
 
 | Game and edition | Status |
 | --- | --- |
+| [Princess Paradise](https://vndb.org/v37415) | 🟢 Playable |
+| [Putrika 1st.cut:The Reason She Must Perish](https://vndb.org/v49261) | 🟢 Playable |
 | [02：00 Underworld -Akai Taiyou to Aoi Tsuki --](https://vndb.org/v65217) | ⚪ Unknown |
 | [02:00 Underworld -Fukushuu no Kyouen-](https://vndb.org/v39892) | ⚪ Unknown |
 | [02:00 Underworld -Mouja no Koe o Kiku Mono-](https://vndb.org/v39891) | ⚪ Unknown |
@@ -96,8 +98,6 @@ CrySirror reads `InitialScript` from `BasketNovel` settings in `Config/settings.
 | [Oashisu Kansatsu Nisshi ～ Himitsu no Joushi Hen ～](https://vndb.org/v65219) | ⚪ Unknown |
 | [Only You and Me](https://vndb.org/v57479) | ⚪ Unknown |
 | [PLAY OF WIRE](https://vndb.org/v52960) | ⚪ Unknown |
-| [Princess Paradise](https://vndb.org/v37415) | ⚪ Unknown |
-| [Putrika 1st.cut:The Reason She Must Perish](https://vndb.org/v49261) | ⚪ Unknown |
 | [Putrika 2nd.cut:For the Exquisite Attire](https://vndb.org/v57718) | ⚪ Unknown |
 | [ReIn ∞ Alter](https://vndb.org/v30055) | ⚪ Unknown |
 | [running into/from oblivion](https://vndb.org/v67296) | ⚪ Unknown |

@@ -10,6 +10,8 @@ CrySirror looks for `mg_gra.mbl` and a Windows executable, often named `EXE.DAT`
 
 | Game and edition | Status |
 | --- | --- |
+| [Ore wa Kanojo o Shinjiteru! &#126;Enkyori Ren'ai no Susume&#126;](https://vndb.org/v495) | 🟢 Playable |
+| [Wanko to Kurasou](https://vndb.org/v812) | 🟢 Playable |
 | [Amai Seikatsu -Saikou no Gibo to Saikou no Gishimai-](https://vndb.org/v2206) | ⚪ Unknown |
 | [Assault Angel Canon](https://vndb.org/v2439) | ⚪ Unknown |
 | [Cafe AQUA](https://vndb.org/v2090) | ⚪ Unknown |
@@ -46,7 +48,6 @@ CrySirror looks for `mg_gra.mbl` and a Windows executable, often named `EXE.DAT`
 | [Ohime-sama wa Tokkun Chuu!! 2 Uketsugareshi Seinaru Majutsu](https://vndb.org/v8050) | ⚪ Unknown |
 | [Onna Kyoushi Yuuko "Watashi, Mou... Kono Kyoushitsu kara Nukedasenai no...?"](https://vndb.org/v4448) | ⚪ Unknown |
 | [Onsoku Hishou Sonic Mercedes &#126;Futago Heroine Choukyou Shirei!&#126;](https://vndb.org/v6743) | ⚪ Unknown |
-| [Ore wa Kanojo o Shinjiteru! &#126;Enkyori Ren'ai no Susume&#126;](https://vndb.org/v495) | ⚪ Unknown |
 | [Osawagase! Kaitou Cure Flowne](https://vndb.org/v4531) | ⚪ Unknown |
 | [Osawagase! Kaitou Cure Flowne 2](https://vndb.org/v6097) | ⚪ Unknown |
 | [Oshaburi Announcer "Sonna ni Nomasaretara... H Shitaku Nacchau"](https://vndb.org/v6771) | ⚪ Unknown |
@@ -70,7 +71,6 @@ CrySirror looks for `mg_gra.mbl` and a Windows executable, often named `EXE.DAT`
 | [Tsundere Twins Suieibu &#126;Otona no Lesson Shite Kudasai&#126;](https://vndb.org/v5496) | ⚪ Unknown |
 | [Tsurutsuru Nurse "Hazukashii...... Konna no Dare ni mo Miserarenai......"](https://vndb.org/v2592) | ⚪ Unknown |
 | [Tsuyudaku Kanojo](https://vndb.org/v1685) | ⚪ Unknown |
-| [Wanko to Kurasou](https://vndb.org/v812) | ⚪ Unknown |
 | [Yoimachi-hime &#126;Taishou Inwai Kyuuketsuki-tan&#126;](https://vndb.org/v2756) | ⚪ Unknown |
 | [Yome Gurui &#126;Gifu to no Himitsu no Kankei&#126;](https://vndb.org/v7209) | ⚪ Unknown |
 | [Zaiakukan "Onegai... Konna Sugata Minaide"](https://vndb.org/v5889) | ⚪ Unknown |

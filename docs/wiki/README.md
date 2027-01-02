@@ -58,6 +58,7 @@ compatibility ratings.
 | [Circus](engines/circus.md) | `circus` |
 | [CMVS / CVNS](engines/cmvs.md) | `cmvs` |
 | [Comic Maker](engines/comicmaker.md) | `comicmaker` |
+| [CucumberEngine](engines/cucumber.md) | `cucumber` |
 | [Cyberworks](engines/cyberworks.md) | `cyberworks` |
 | [EAGLS](engines/eagls.md) | `eagls` |
 | [EntisGLS / Entis GDS 1](engines/entisgls.md) | `entisgls`, `entisgds` |

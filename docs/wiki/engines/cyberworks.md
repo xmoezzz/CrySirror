@@ -10,13 +10,14 @@ CrySirror looks for a startup script of type `a0` in paired files such as `Arc01
 
 | Game and edition | Status |
 | --- | --- |
+| [Chou no Yume](https://vndb.org/v2165) | 🟢 Playable |
+| [Grand Guignol no Yoru](https://vndb.org/v22042) | 🟢 Playable |
 | [Abunai Kankei](https://vndb.org/v2819) | ⚪ Unknown |
 | [Aneboku &#126;Onee-chan wa Bijin 3 Shimai&#126;](https://vndb.org/v3887) | ⚪ Unknown |
 | [Aniyome Kyouka-san to Sono Haha Chikako-san &#126;Bijin Tsuma to Bijukubo to Issho&#126;](https://vndb.org/v18803) | ⚪ Unknown |
 | [Aniyome wa Ijippari](https://vndb.org/v2480) | ⚪ Unknown |
 | [Aru Kazoku no Kankeizu](https://vndb.org/v9977) | ⚪ Unknown |
 | [Choumajuu! &#126;Seieki Juuten Dungeon Kouryaku&#126;](https://vndb.org/v7045) | ⚪ Unknown |
-| [Chou no Yume](https://vndb.org/v2165) | ⚪ Unknown |
 | [Cosplay Ecchi &#126;Layer Kana no Yuuutsu&#126;](https://vndb.org/v14627) | ⚪ Unknown |
 | [Datsubo Kan](https://vndb.org/v10261) | ⚪ Unknown |
 | [Ecchi Kara Koi o Hiite mo, Tomodachi ni Sae Narenai.](https://vndb.org/v12302) | ⚪ Unknown |
@@ -30,7 +31,6 @@ CrySirror looks for a startup script of type `a0` in paired files such as `Arc01
 | [Gibo no Toiki &#126;Haitokushin ni Tadayou Haha no Iroka&#126;](https://vndb.org/v2495) | ⚪ Unknown |
 | [Gohoushi ★ Princess](https://vndb.org/v1222) | ⚪ Unknown |
 | [Gokkun♪ Vampire ☆ Princess](https://vndb.org/v18109) | ⚪ Unknown |
-| [Grand Guignol no Yoru](https://vndb.org/v22042) | ⚪ Unknown |
 | [Hako no Naka no Chijou](https://vndb.org/v10480) | ⚪ Unknown |
 | [Hako no Naka no Jouji](https://vndb.org/v5221) | ⚪ Unknown |
 | [Hanamaru!](https://vndb.org/v4582) | ⚪ Unknown |

@@ -16,6 +16,7 @@ CrySirror looks for the startup script `ipl._bp` in the game files or in an ARC 
 | [Animal☆Panic](https://vndb.org/v26513) | 🟢 Playable |
 | [Arcana Alchemia](https://vndb.org/v37808) | 🟢 Playable |
 | [DOKA-ICHA!! LOVEPICAL-POPPY!](https://vndb.org/v53208) | 🟢 Playable |
+| [Fureraba &#126;Friend to Lover&#126;](https://vndb.org/v11856) (HD Edition, Windows) | 🟢 Playable |
 | [H2O -FOOTPRINTS IN THE SAND-](https://vndb.org/v473) | 🟢 Playable |
 | [Hanairo Heptagram](https://vndb.org/v10415) | 🟢 Playable |
 | [Hanairo Heptagram](https://vndb.org/v10415) (web trial) | 🟢 Playable |
@@ -24,9 +25,12 @@ CrySirror looks for the startup script `ipl._bp` in the game files or in an ARC 
 | [HimaNatsu: Of Churches, Sunflowers, and Long Summers](https://vndb.org/v10557) | 🟢 Playable |
 | [Home Sweet Homecoming](https://vndb.org/v24935) | 🟢 Playable |
 | [Houkago Cinderella](https://vndb.org/v28283) | 🟢 Playable |
+| [Houkago Cinderella 2](https://vndb.org/v36131) | 🟢 Playable |
 | [Houkago Cinderella Mini Fandisk &#126;Anata to Kaeru Saigo no Gekoudou&#126;](https://vndb.org/v32868) | 🟢 Playable |
 | [Itsuka, Todoku, Ano Sora ni.](https://vndb.org/v23) | 🟢 Playable |
+| [Kao no nai Tsuki -Matsuyoi no Soutsubaki-](https://vndb.org/v50076) (Download Edition, Windows, 2025) | 🟢 Playable |
 | [Kira Kira](https://vndb.org/v414) | 🟢 Playable |
+| [Lamb](https://vndb.org/v10031) (Windows, 2003) | 🟢 Playable |
 | [LipTrip &#126;My Boss Is My Heat Suppressant?!&#126;](https://vndb.org/v44200) | 🟢 Playable |
 | [LOVEPICAL-POPPY!](https://vndb.org/v48420) | 🟢 Playable |
 | [Madohi Shiroki no Kamikakushi](https://vndb.org/v29921) | 🟢 Playable |
@@ -75,7 +79,6 @@ CrySirror looks for the startup script `ipl._bp` in the game files or in an ARC 
 | [Fault!!](https://vndb.org/v1648) | ⚪ Unknown |
 | [Fluorite Memories &#126;Itsuka Kitto, Yakusoku no Basho de&#126;](https://vndb.org/v6652) | ⚪ Unknown |
 | [FORTUNE ARTERIAL](https://vndb.org/v87) | ⚪ Unknown |
-| [Fureraba &#126;Friend to Lover&#126;](https://vndb.org/v11856) | ⚪ Unknown |
 | [Gaku ☆ Ou -It's Heartful Days!!-](https://vndb.org/v10609) | ⚪ Unknown |
 | [Gaku ☆ Ou -The Royal Seven Stars-](https://vndb.org/v7772) | ⚪ Unknown |
 | [Go! Go! Nippon! &#126;My First Trip to Japan&#126;](https://vndb.org/v7316) | ⚪ Unknown |
@@ -88,13 +91,11 @@ CrySirror looks for the startup script `ipl._bp` in the game files or in an ARC 
 | [Heaven's Cage](https://vndb.org/v1355) | ⚪ Unknown |
 | [Higurashi When They Cry - Answer Arcs](https://vndb.org/v68) | ⚪ Unknown |
 | [Higurashi When They Cry - Question Arcs](https://vndb.org/v67) | ⚪ Unknown |
-| [Houkago Cinderella 2](https://vndb.org/v36131) | ⚪ Unknown |
 | [Houkago Saimin Club 2](https://vndb.org/v11778) | ⚪ Unknown |
 | [Ima Sugu Onii-chan ni Imouto da tte Iitai!](https://vndb.org/v7766) | ⚪ Unknown |
 | [Jewelry Hearts Academia -We will wing wonder world-](https://vndb.org/v33175) | ⚪ Unknown |
 | [Jewelry Nights Arcadia -The ends of the world-](https://vndb.org/v50416) | ⚪ Unknown |
 | [Kanojo &#42; Step](https://vndb.org/v19347) | ⚪ Unknown |
-| [Kao no nai Tsuki -Matsuyoi no Soutsubaki-](https://vndb.org/v50076) | ⚪ Unknown |
 | [KIRA☆KIRA CURTAIN CALL](https://vndb.org/v2123) | ⚪ Unknown |
 | [KoiAma: Spoil Me Sweet](https://vndb.org/v39649) | ⚪ Unknown |
 | [Koi to Mahou no Tea Party -mofmof wonderful days-](https://vndb.org/v61373) | ⚪ Unknown |

@@ -12,6 +12,7 @@ CrySirror looks for Majiro archives and the startup files `majiro.env` and `star
 | --- | --- |
 | [Guardians of Daybreak](https://vndb.org/v629) | 🟢 Playable |
 | [Scarlett](https://vndb.org/v1023) | 🟢 Playable |
+| [Yukiiro &#126;Sora ni Rokka no Sumu Machi&#126;](https://vndb.org/v8499) (Windows, 1.00) | 🟢 Playable |
 | [120 En no Haru](https://vndb.org/v2585) | ⚪ Unknown |
 | [Ai ♂ Mai ♀ Misuto](https://vndb.org/v12131) | ⚪ Unknown |
 | [Airebo &#126;IDOL☆REVOLUTION&#126;](https://vndb.org/v1031) | ⚪ Unknown |
@@ -170,7 +171,6 @@ CrySirror looks for Majiro archives and the startup files `majiro.env` and `star
 | [White Chokotto Fandisc](https://vndb.org/v7327) | ⚪ Unknown |
 | [White &#126;Setsunasa no Kakera&#126;](https://vndb.org/v927) | ⚪ Unknown |
 | [Winter Polaris](https://vndb.org/v24209) | ⚪ Unknown |
-| [Yukiiro &#126;Sora ni Rokka no Sumu Machi&#126;](https://vndb.org/v8499) | ⚪ Unknown |
 | [Yume Miru Kusuri - A Drug That Makes You Dream](https://vndb.org/v44) | ⚪ Unknown |
 | [Zannen na Ore-tachi no Seishun Jijou.](https://vndb.org/v15485) | ⚪ Unknown |
 

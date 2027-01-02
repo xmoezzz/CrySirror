@@ -10,6 +10,9 @@ CrySirror checks for `script.dat` and `arc0.dat` and opens the scripts inside. T
 
 | Game and edition | Status |
 | --- | --- |
+| [The Princess, the Stray Cat, and Matters of the Heart](https://vndb.org/v18148) | 🟢 Playable |
+| [Tsujidou-san no Jun'ai Road](https://vndb.org/v9879) | 🟢 Playable |
+| [Waga Himegimi ni Eikan o](https://vndb.org/v29057) | 🟢 Playable |
 | [Anekouji Naoko to Gin'iro no Shinigami](https://vndb.org/v16066) | ⚪ Unknown |
 | [Destiny Star Girlfriend](https://vndb.org/v22880) | ⚪ Unknown |
 | [Destiny Star Girlfriend 2](https://vndb.org/v23290) | ⚪ Unknown |
@@ -19,11 +22,8 @@ CrySirror checks for `script.dat` and `arc0.dat` and opens the scripts inside. T
 | [Minato Carnival FD](https://vndb.org/v21122) | ⚪ Unknown |
 | [Shakadou-san no Jun'ai Road](https://vndb.org/v12791) | ⚪ Unknown |
 | [Shukusei no Girlfriend - Fujiko Hen](https://vndb.org/v28289) | ⚪ Unknown |
-| [The Princess, the Stray Cat, and Matters of the Heart](https://vndb.org/v18148) | ⚪ Unknown |
 | [The Princess, the Stray Cat, and Matters of the Heart 2](https://vndb.org/v19841) | ⚪ Unknown |
-| [Tsujidou-san no Jun'ai Road](https://vndb.org/v9879) | ⚪ Unknown |
 | [Tsujidou-san no Virgin Road](https://vndb.org/v12283) | ⚪ Unknown |
-| [Waga Himegimi ni Eikan o](https://vndb.org/v29057) | ⚪ Unknown |
 | [Waga Himegimi ni Eikan o: Shogun no Yuuwaku](https://vndb.org/v32165) | ⚪ Unknown |
 | [Worst☆Contact &#126;Shinigami Kanojo to Uchuujin&#126;](https://vndb.org/v7673) | ⚪ Unknown |
 | [Yuuki Yuuna wa Yuusha de Aru](https://vndb.org/v16448) | ⚪ Unknown |

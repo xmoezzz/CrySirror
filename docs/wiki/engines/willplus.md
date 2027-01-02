@@ -10,6 +10,7 @@ CrySirror checks for `AdvHD.exe` and reads the accompanying ARC indexes to locat
 
 | Game and edition | Status |
 | --- | --- |
+| [Yadorishi Otome no Chikai to Mahou](https://vndb.org/v55281) | 🟢 Playable |
 | [Adventure of a Lifetime](https://vndb.org/v22304) | ⚪ Unknown |
 | [Ano Hi no Tabibito, Fureau Mirai](https://vndb.org/v28034) | ⚪ Unknown |
 | [A Sky Full of Stars](https://vndb.org/v16560) | ⚪ Unknown |
@@ -75,7 +76,6 @@ CrySirror checks for `AdvHD.exe` and reads the accompanying ARC indexes to locat
 | [Toriko no Shirabe -refrain- if](https://vndb.org/v26890) | ⚪ Unknown |
 | [Toriko no Tsubasa &#126;Butaiura de Midara ni Odoru Marionette&#126;](https://vndb.org/v34544) | ⚪ Unknown |
 | [Tsukiakari ni Modaeru Harame](https://vndb.org/v20105) | ⚪ Unknown |
-| [Yadorishi Otome no Chikai to Mahou](https://vndb.org/v55281) | ⚪ Unknown |
 | [Yukinoshita Hotaru no Koharubiyori &#126;Onee-chan to no Himitsu Dousei&#126;](https://vndb.org/v47136) | ⚪ Unknown |
 | [Yunohana](https://vndb.org/v16) | ⚪ Unknown |
 | [Yuukan Madam Club](https://vndb.org/v60662) | ⚪ Unknown |

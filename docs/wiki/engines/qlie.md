@@ -13,6 +13,7 @@ CrySirror checks the FilePack archives in the game folder or `GameData` for star
 | [Beauty Kaleidoscope 2.5: The Girl You Were Once](https://vndb.org/v14240) | 🟢 Playable |
 | [Bishoujo Mangekyou: A Girl's Cursed Legend](https://vndb.org/v8038) | 🟢 Playable |
 | [Bishoujo Mangekyou -Kami ga Tsukuritamouta Shoujo-tachi-](https://vndb.org/v14365) | 🟢 Playable |
+| [Bishoujo Mangekyou -Kotowari to Meikyuu no Shoujo-](https://vndb.org/v27057) | 🟢 Playable |
 | [1/7 no Mahoutsukai](https://vndb.org/v15438) | ⚪ Unknown |
 | [Akizora ni Mau Confetti](https://vndb.org/v4136) | ⚪ Unknown |
 | [Amanatsu Adolescence](https://vndb.org/v20339) | ⚪ Unknown |
@@ -20,7 +21,6 @@ CrySirror checks the FilePack archives in the game folder or `GameData` for star
 | [Annabel Maidgarden](https://vndb.org/v28030) | ⚪ Unknown |
 | [Bestie Walzer](https://vndb.org/v7791) | ⚪ Unknown |
 | [Bishoujo Mangekyou Ibun - Yuki Onna](https://vndb.org/v44184) | ⚪ Unknown |
-| [Bishoujo Mangekyou -Kotowari to Meikyuu no Shoujo-](https://vndb.org/v27057) | ⚪ Unknown |
 | [Bishoujo Mangekyou -Tsumi to Batsu no Shoujo-](https://vndb.org/v19182) | ⚪ Unknown |
 | [Bishoujo Mangekyou -Wasurenagusa to Eien no Shoujo-](https://vndb.org/v11071) | ⚪ Unknown |
 | [Double Essence](https://vndb.org/v19351) | ⚪ Unknown |

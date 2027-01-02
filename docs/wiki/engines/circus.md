@@ -11,13 +11,13 @@ CrySirror checks the `Advdata` folder and the scenario archive for a supported a
 | Game and edition | Status |
 | --- | --- |
 | [Da Capo](https://vndb.org/v264) | 🟢 Playable |
+| [Da Capo 2](https://vndb.org/v266) (Plus Communication, Windows) | 🟢 Playable |
 | [Da Capo 3](https://vndb.org/v6438) | 🟢 Playable |
 | [D.C.4 &#126;Da Capo 4&#126;](https://vndb.org/v24351) (Plus Harmony) | 🟢 Playable |
 | [D.C. III &#126;Da Capo III&#126; With You](https://vndb.org/v17743) | 🟢 Playable |
 | [A.G.II.D.C. &#126;RPG Gakuen 2.0 Circus Shijou Saidai no Kiki!?&#126;](https://vndb.org/v4848) | ⚪ Unknown |
 | [Archimedes no Wasuremono](https://vndb.org/v320) | ⚪ Unknown |
 | [Aries](https://vndb.org/v313) | ⚪ Unknown |
-| [Da Capo 2](https://vndb.org/v266) | ⚪ Unknown |
 | [D.C. &#126;Da Capo&#126; Onsen Hen](https://vndb.org/v272) | ⚪ Unknown |
 | [D.C. &#126;Da Capo&#126; Seasons](https://vndb.org/v273) | ⚪ Unknown |
 | [D.C. Dream X'mas &#126;Da Capo&#126; Dream Christmas](https://vndb.org/v5409) | ⚪ Unknown |

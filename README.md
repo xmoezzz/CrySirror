@@ -69,9 +69,9 @@ Select an engine to check detection rules and game compatibility in the
 | [CMVS / CVNS](docs/wiki/engines/cmvs.md) | [LiveMaker](docs/wiki/engines/livemaker.md) | [RFVP / FAVORITE View Point](docs/wiki/engines/rfvp.md) | [WOLF RPG Editor](docs/wiki/engines/wolf.md) |
 | [Cocos2d](docs/wiki/engines/cocos2d.md) | [LUCA System](docs/wiki/engines/luca.md) | [RPG Maker 2000 / 2003](docs/wiki/engines/rpg2k.md) | [Yaneurao](docs/wiki/engines/yaneurao.md) |
 | [Comic Maker](docs/wiki/engines/comicmaker.md) | [Lucifen](docs/wiki/engines/lucifen.md) | [RPG Maker MV / MZ](docs/wiki/engines/rmmv.md) | [YU-RIS / ERIS](docs/wiki/engines/yuris.md) |
-| [Custom Maid 3D 2](docs/wiki/engines/cm3d2.md) | [Macromedia Director](docs/wiki/engines/director.md) | [RPG Maker XP / VX / VX Ace](docs/wiki/engines/rgss.md) | [Yuka System](docs/wiki/engines/yuka.md) |
-| [Custom Order Maid 3D 2](docs/wiki/engines/com3d2.md) | [MAGES.](docs/wiki/engines/mages.md) | [RScript](docs/wiki/engines/rscript.md) | [Yuuki!Novel](docs/wiki/engines/yuuki.md) |
-|  | [Majiro](docs/wiki/engines/majiro.md) |  |  |
+| [CucumberEngine](docs/wiki/engines/cucumber.md) | [Macromedia Director](docs/wiki/engines/director.md) | [RPG Maker XP / VX / VX Ace](docs/wiki/engines/rgss.md) | [Yuka System](docs/wiki/engines/yuka.md) |
+| [Custom Maid 3D 2](docs/wiki/engines/cm3d2.md) | [MAGES.](docs/wiki/engines/mages.md) | [RScript](docs/wiki/engines/rscript.md) | [Yuuki!Novel](docs/wiki/engines/yuuki.md) |
+| [Custom Order Maid 3D 2](docs/wiki/engines/com3d2.md) | [Majiro](docs/wiki/engines/majiro.md) |  |  |
 
 ## Launch a game
 

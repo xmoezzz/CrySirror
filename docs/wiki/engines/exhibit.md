@@ -10,13 +10,15 @@ CrySirror reads `ExHIBIT.ini` and checks the selected startup script and resourc
 
 | Game and edition | Status |
 | --- | --- |
-| [Fami☆Spi!! &#126;Familiar Spirits!!&#126;](https://vndb.org/v627) | 🟡 In-game |
+| [Endless Jade Sea -Midori no Umi-](https://vndb.org/v7238) | 🟢 Playable |
+| [Fami☆Spi!! &#126;Familiar Spirits!!&#126;](https://vndb.org/v627) | 🟢 Playable |
+| [Stray Sheep](https://vndb.org/v61288) (Volume 1) | 🟢 Playable |
+| [Stray Sheep](https://vndb.org/v61288) (Volume 2) | 🟢 Playable |
 | [Ane Ane Double Saimin 2 &#126;Kyonyuu Onna Joushi Chikan, Kyonyuu Hitozuma Netori, Kichiku Nakadashi de Haramasete Yaru!&#126;](https://vndb.org/v21583) | ⚪ Unknown |
 | [Bakuon no Sedai, Chinmoku no Sekai](https://vndb.org/v9795) | ⚪ Unknown |
 | [Bishoku Joshou &#126;Hentai Goshujin-sama no Shokushu na Nichijou&#126;](https://vndb.org/v8184) | ⚪ Unknown |
 | [Clear](https://vndb.org/v467) | ⚪ Unknown |
 | [Demon Busters &#126;Ecchi na Ecchi na Demon Taiji&#126;](https://vndb.org/v15492) | ⚪ Unknown |
-| [Endless Jade Sea -Midori no Umi-](https://vndb.org/v7238) | ⚪ Unknown |
 | [EVE &#126;new generation&#126;](https://vndb.org/v667) | ⚪ Unknown |
 | [Fuyu no Rondo](https://vndb.org/v1049) | ⚪ Unknown |
 | [Harukazedori ni, Tomarigi o. &#126;Futatsu no Omoi&#126;](https://vndb.org/v27999) | ⚪ Unknown |
@@ -47,8 +49,6 @@ CrySirror reads `ExHIBIT.ini` and checks the selected startup script and resourc
 | [Sei no Shoujo - Bishoujo Gakuen 3 -](https://vndb.org/v27656) | ⚪ Unknown |
 | [Sora-iro no Organ](https://vndb.org/v962) | ⚪ Unknown |
 | [Sora o Tobu, 3tsu no Houhou.](https://vndb.org/v764) | ⚪ Unknown |
-| [Stray Sheep](https://vndb.org/v61288) (Volume 1) | ⚪ Unknown |
-| [Stray Sheep](https://vndb.org/v61288) (Volume 2) | ⚪ Unknown |
 | [Succubus Sessions: Mami Mamiya’s Sweet Slice of Hell](https://vndb.org/v33130) | ⚪ Unknown |
 | [Summer's Ark 1](https://vndb.org/v49542) | ⚪ Unknown |
 | [Summer's Ark 2](https://vndb.org/v49543) | ⚪ Unknown |

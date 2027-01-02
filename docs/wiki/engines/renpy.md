@@ -10,8 +10,8 @@ CrySirror checks the Ren’Py runtime and the scripts and archives in the `game`
 
 | Game and edition | Status |
 | --- | --- |
+| [Doki Doki Literature Club!](https://vndb.org/v21905) (Ren’Py 6.99.12.4) | 🟢 Playable |
 | Beskonechnaya Osen | ⚪ Unknown |
-| [Doki Doki Literature Club!](https://vndb.org/v21905) (Ren’Py 6.99.12.4) | ⚪ Unknown |
 | Ren'Py Tutorial | ⚪ Unknown |
 
 ## References

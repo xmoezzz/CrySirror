@@ -10,6 +10,7 @@ CrySirror checks for `libscr.dll` and `umut.dll` and validates set 0 in `scene/b
 
 | Game and edition | Status |
 | --- | --- |
+| [Dual Phase &#126; Haramase Oyako](https://vndb.org/v8295) (Windows, 52OKZ100) | 🟢 Playable |
 | [Amber Breaker](https://vndb.org/v8486) | ⚪ Unknown |
 | [Anakoi &#126;Koukousei Ren'ai Hakusho&#126;](https://vndb.org/v12477) | ⚪ Unknown |
 | [Bakunyuu Midarazuma no Kokuhaku &#126; Ima, Anata no Oku-san Nani Shiteiru ka Shittemasu ka?](https://vndb.org/v11055) | ⚪ Unknown |
@@ -18,7 +19,6 @@ CrySirror checks for `libscr.dll` and `umut.dll` and validates set 0 in `scene/b
 | [Chaos na Karada W &#126;Futanari Ninshin Jikken](https://vndb.org/v8636) | ⚪ Unknown |
 | [Dobyurururuu!!! Sanane ga Kiru! Shasei Dorei Shin-kun no Junan! "Onee-chan-tachi Yamete! Kore Ijou Dashitara Boku wa Mou..." Gekokujou mo Aru yo?](https://vndb.org/v6114) | ⚪ Unknown |
 | [Double Phase - The Asou Twins - Anal and Pussy Enlargement](https://vndb.org/v1439) | ⚪ Unknown |
-| [Dual Phase &#126; Haramase Oyako](https://vndb.org/v8295) | ⚪ Unknown |
 | [Dual Phase &#126; Netorareru Hanayome to Kegasareta Wedding Dress](https://vndb.org/v7915) | ⚪ Unknown |
 | [Dustmania Grotesque](https://vndb.org/v3030) | ⚪ Unknown |
 | [Fumi ni Jirareta Junketsu Otome no Hanazono &#126;Hanatsumibito Rakka&#126;](https://vndb.org/v7919) | ⚪ Unknown |

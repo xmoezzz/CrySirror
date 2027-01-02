@@ -110,6 +110,7 @@ CrySirror checks for a `.yne` file with the `YuukiNovel WorkFile` signature (rev
 | [Seishinkai Katsuki Yuu no Karte](https://vndb.org/v71145) | ⚪ Unknown |
 | [Setsunasa ni Hanataba o](https://vndb.org/v19175) | ⚪ Unknown |
 | [Shimai de Okashite](https://vndb.org/v39490) | ⚪ Unknown |
+| [Shi no Reien](https://vndb.org/v9776) | ⚪ Unknown |
 | [Shio Koi &#126;Kimi to Koi Suru Ichinichi&#126;](https://vndb.org/v39678) | ⚪ Unknown |
 | [……Shitain Desho?](https://vndb.org/v48117) | ⚪ Unknown |
 | [Shoujo Kankin - Inu - Haramase Rankou - Shussan](https://vndb.org/v39551) | ⚪ Unknown |

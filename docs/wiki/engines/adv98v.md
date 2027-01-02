@@ -10,8 +10,8 @@ CrySirror looks for `ADV98V/ADV98V.INI` and `ADV98V/ADV98V.OVL` in a game folder
 
 | Game and edition | Status |
 | --- | --- |
-| [Kurutta Kajitsu](https://vndb.org/v4075) (PC-98) | 🟡 In-game |
-| [Travel Junction](https://vndb.org/v9133) (PC-98) | 🟡 In-game |
+| [Crazed Fruit](https://vndb.org/v4075) (PC-98) | 🟢 Playable |
+| [Travel★Junction](https://vndb.org/v9133) (PC-98) | 🟢 Playable |
 
 ## References
 

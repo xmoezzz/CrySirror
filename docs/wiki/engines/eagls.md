@@ -10,16 +10,16 @@ CrySirror looks for `EAGLS.INI` and `EAGLS.dll`. It reads the script folder and 
 
 | Game and edition | Status |
 | --- | --- |
+| [Cha&#126;nge! &#126;Ano Ko ni Natte Kunkun Peropero&#126;](https://vndb.org/v14934) | 🟢 Playable |
+| [Henshi&#126;n!!! &#126;Pantsu ni Natte Kunkun Peropero&#126;](https://vndb.org/v6472) | 🟢 Playable |
 | [110 &#126;Sanfujinka Shikeishuu Byouin Jack&#126;](https://vndb.org/v13981) | ⚪ Unknown |
 | [Ane to Boin](https://vndb.org/v964) | ⚪ Unknown |
 | [Ane to Princess wa Kirawaretakunai. -Ore no Lovecom 18 Kin Flag, Mata Shite mo Kanri Dekizu-](https://vndb.org/v17058) | ⚪ Unknown |
-| [Cha&#126;nge! &#126;Ano Ko ni Natte Kunkun Peropero&#126;](https://vndb.org/v14934) | ⚪ Unknown |
 | [Class Zen'in Maji de Yuri?! &#126;Watashi-tachi no Lez Oppai wa Anata no Mono Joshi Zen'in Shiofuki Keikaku&#126;](https://vndb.org/v12404) | ⚪ Unknown |
 | [Doutei na Joshi-tachi to Boku &#126;Moshi Kari ni Man ga Ichi, Boku ga Ecchi ni Kyoumi Shinshin na Douteippoi Joshi Bakari Iru Sekai ni Itta to Shitara&#126;](https://vndb.org/v7026) | ⚪ Unknown |
 | [Futago no Haha Seihonnou](https://vndb.org/v2406) | ⚪ Unknown |
 | [Grimo ☆ Love &#126;Houkago no Witch&#126;](https://vndb.org/v18752) | ⚪ Unknown |
 | [Henshi&#126;n!](https://vndb.org/v1339) | ⚪ Unknown |
-| [Henshi&#126;n!!! &#126;Pantsu ni Natte Kunkun Peropero&#126;](https://vndb.org/v6472) | ⚪ Unknown |
 | [Honoo no Haramase Motto! Hatsuiku! Shintai Sokutei 2](https://vndb.org/v16243) | ⚪ Unknown |
 | [Honoo no Haramase Oppai ★ Ero Appli Gakuen](https://vndb.org/v19345) | ⚪ Unknown |
 | [Honoo no Haramase Oppai Shintai Sokutei &#126;Osananajimi Joshikousei Shintai Sokutei de Zen'in Nakadashi Paradise!&#126;](https://vndb.org/v3113) | ⚪ Unknown |

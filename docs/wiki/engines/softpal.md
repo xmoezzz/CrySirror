@@ -10,6 +10,7 @@ CrySirror checks the SoftPAL archive or script layout using files such as `archi
 
 | Game and edition | Status |
 | --- | --- |
+| [Koi x Shin Ai Kanojo](https://vndb.org/v17516) (Windows, Simplified Chinese patch 2.0) | 🟢 Playable |
 | [Aina](https://vndb.org/v10124) | ⚪ Unknown |
 | [Akatsuki Yureru Koi Akari](https://vndb.org/v28712) | ⚪ Unknown |
 | [Alice♥Parade &#126;Futari no Alice to Fushigi no Otome-tachi&#126;](https://vndb.org/v840) | ⚪ Unknown |
@@ -40,7 +41,6 @@ CrySirror checks the SoftPAL archive or script layout using files such as `archi
 | [Kizuna Kirameku Koi Iroha](https://vndb.org/v21465) | ⚪ Unknown |
 | [Kizuna Kirameku Koi Iroha -Tsubaki Renka-](https://vndb.org/v23744) | ⚪ Unknown |
 | [Koboreochiru Shoujo-tachi &#126;Papakatsu JC Kairaku Ochi no Kiroku&#126;](https://vndb.org/v23249) | ⚪ Unknown |
-| [Koi x Shin Ai Kanojo](https://vndb.org/v17516) | ⚪ Unknown |
 | [Komokyun!! &#126;Heart ni Yureru Tamashii no Fandisc&#126;](https://vndb.org/v4264) | ⚪ Unknown |
 | [Komorebi ni Yureru Tamashii no Koe](https://vndb.org/v813) | ⚪ Unknown |
 | [Kuro Gyaruko-chan to Shippori Onsen Ryokou &#126;H Shimakuri Sanpaku Yokka no Tabi&#126;](https://vndb.org/v38513) | ⚪ Unknown |

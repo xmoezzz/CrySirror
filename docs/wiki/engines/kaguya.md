@@ -10,8 +10,8 @@ CrySirror opens `scr.arc` and checks for `start.scr` in a LIN2 archive or `ス�
 
 | Game and edition | Status |
 | --- | --- |
-| [Kyouin Gakuen](https://vndb.org/v4056) (Windows, 2001) | 🟡 In-game |
-| [Love×Holic &#126;Miwaku no Otome to Hakudaku Kankei&#126;](https://vndb.org/v22713) (Windows, 2018) | 🟡 In-game |
+| [Kyouin Gakuen](https://vndb.org/v4056) (Windows, 2001) | 🟢 Playable |
+| [Love×Holic &#126;Miwaku no Otome to Hakudaku Kankei&#126;](https://vndb.org/v22713) (Windows, 2018) | 🟢 Playable |
 | [AneDeath. &#126;Ane-jini Kakugo no "Otouto-shibori" na Natsu ga Kuru!&#126;](https://vndb.org/v3294) | ⚪ Unknown |
 | [Anejiru &#126;Shirakawa San Shimai ni Omakase&#126;](https://vndb.org/v258) | ⚪ Unknown |
 | [Anetomo](https://vndb.org/v36366) | ⚪ Unknown |

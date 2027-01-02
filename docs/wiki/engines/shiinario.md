@@ -11,8 +11,8 @@ CrySirror checks for `*.war` archives beside `RIO.INI`. Older releases may use a
 | Game and edition | Status |
 | --- | --- |
 | [Hana to Otome ni Shukufuku o](https://vndb.org/v1545) (Windows, Traditional Chinese edition) | 🟢 Playable |
-| [Sis△Camp](https://vndb.org/v28635) (Windows, 2020) | 🟢 Playable |
 | [Libra of the Vampire Princess](https://vndb.org/v17825) (Windows, 2015) | 🟢 Playable |
+| [Sis△Camp](https://vndb.org/v28635) (Windows, 2020) | 🟢 Playable |
 | [10 nin Yaru! &#126;Soshite Densetsu e&#126;](https://vndb.org/v9200) | ⚪ Unknown |
 | [Aneiro](https://vndb.org/v6590) | ⚪ Unknown |
 | [Ao no Juuai](https://vndb.org/v4048) | ⚪ Unknown |

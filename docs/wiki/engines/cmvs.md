@@ -13,6 +13,7 @@ CrySirror checks the CMVS or CVNS configuration and the matching game archives.
 | [Amatsutsumi](https://vndb.org/v18852) | 🟢 Playable |
 | [Kunado Chronicles](https://vndb.org/v32021) | 🟢 Playable |
 | [Majipuri -Wonder Cradle-](https://vndb.org/v187) | 🟢 Playable |
+| [Primitive Link](https://vndb.org/v658) (Windows, 2007) | 🟢 Playable |
 | [Akiiro Ouka &#126;Akiiro Renka Fandisc&#126;](https://vndb.org/v1210) | ⚪ Unknown |
 | [Akiiro Renka](https://vndb.org/v530) | ⚪ Unknown |
 | [Alto](https://vndb.org/v1209) | ⚪ Unknown |
@@ -29,7 +30,6 @@ CrySirror checks the CMVS or CVNS configuration and the matching game archives.
 | [Miharu - Alto Another Story](https://vndb.org/v1211) | ⚪ Unknown |
 | [Mirai Nostalgia](https://vndb.org/v6747) | ⚪ Unknown |
 | [Natsu ni Kanaderu Bokura no Uta](https://vndb.org/v2955) | ⚪ Unknown |
-| [Primitive Link](https://vndb.org/v658) (Windows, 2007) | ⚪ Unknown |
 | [Realive](https://vndb.org/v24725) | ⚪ Unknown |
 | [Seishun Fragile](https://vndb.org/v28304) | ⚪ Unknown |
 | [Shiawase Kazoku-bu](https://vndb.org/v9096) | ⚪ Unknown |
