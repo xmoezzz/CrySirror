@@ -20,7 +20,7 @@ CrySirror pairs the game executable with a `.suf` file of the same name that sta
 | [Crescendo](https://vndb.org/v29) | ⚪ Unknown |
 | [Do You Like Horny Bunnies?](https://vndb.org/v133) | ⚪ Unknown |
 | [Do You Like Horny Bunnies? 2](https://vndb.org/v134) | ⚪ Unknown |
-| [Family Project &#126;Kazoku Keikaku&#126;](https://vndb.org/v155) | ⚪ Unknown |
+| [Family Project &#126;Kazoku Keikaku&#126;](https://vndb.org/v155) (2001 Japanese Windows edition) | 🟡 In-game |
 | [Figures of Happiness](https://vndb.org/v54) | ⚪ Unknown |
 | [Gakuen Ren'ai Chuuihou](https://vndb.org/v9816) | ⚪ Unknown |
 | [Hadaka Apron Gakuen](https://vndb.org/v2721) | ⚪ Unknown |
@@ -76,8 +76,9 @@ CrySirror pairs the game executable with a `.suf` file of the same name that sta
 
 ## Known limitations
 
-Snow Sakura uses CrySirror save slots. Original Windows saves are incompatible.
-The dialogue options cover automatic advance speed and voice switches.
+Family Project and Snow Sakura use CrySirror save slots. Original Windows saves are incompatible.
+In Family Project, right-click to open the menu. Properties controls automatic advance and audio levels.
+HELP shows a short controls guide. Snow Sakura offers automatic advance and voice switches.
 
 ## References
 

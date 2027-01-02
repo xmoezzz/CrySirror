@@ -179,6 +179,10 @@ impl Player {
         if self.state.halted {
             return Ok(VmYield::Halted);
         }
+        if self.state.ui.consume_release(input) {
+            self.state.down = input.buttons_down;
+            return Ok(VmYield::BudgetExhausted);
+        }
         // A skip-cancelling click can arrive between the message opcode
         // and CLK, or while a transition is still playing.
         if self.state.ui.interrupt(input, self.state.down) {
@@ -187,6 +191,13 @@ impl Player {
         }
         if let Some(err) = self.audio.poll(h)?.first() {
             bail!("audio preparation: {err:?}");
+        }
+        if self.state.ui.paused() {
+            let keys = input.buttons_pressed | (input.buttons_down & !self.state.down);
+            self.state.down = input.buttons_down;
+            return Ok(self
+                .poll_message(h, input, keys)?
+                .unwrap_or(VmYield::BudgetExhausted));
         }
         if !self
             .state
@@ -250,7 +261,18 @@ impl Player {
         {
             return Ok(VmYield::BudgetExhausted);
         }
-        let advance = keys & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) != 0;
+        let classic = self
+            .program
+            .as_ref()
+            .is_some_and(|(name, s)| !s.modern && self.state.vm.is_current_member(name));
+        if classic && self.state.services.text_focus && keys & buttons::MOUSE_RIGHT != 0 {
+            self.state
+                .ui
+                .open_popup(self.id, h, &self.state.services, input)?;
+            return Ok(VmYield::BudgetExhausted);
+        }
+        let advance = keys & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) != 0
+            || (classic && self.state.click && self.state.ui.classic_advance(now));
         if self.state.click && self.state.ui.active {
             if !self.load(h)? {
                 return Ok(VmYield::BudgetExhausted);
@@ -285,7 +307,18 @@ impl Player {
             let state = &mut self.state;
             let pc = state.vm.pc;
             let op = s.fetch(pc)?;
-            if matches!(op.code, 0x16 | 0x18 | 0x85) {
+            if !s.modern && pc == 0 {
+                state.ui.mark_title(&state.vm);
+            }
+            let dialogue_poll = !s.modern
+                && op.code == 0x85
+                && state.services.text_focus
+                && state.services.windows.dialogue_visible()
+                && op.args.get(4) == Some(&1);
+            if dialogue_poll && state.ui.classic_auto_wait(now) {
+                return Ok(VmYield::WaitUntil(state.ui.next_auto()));
+            }
+            if matches!(op.code, 0x16 | 0x18) || op.code == 0x85 && !dialogue_poll {
                 state.ui.stop();
             }
             if op.code == 0 {
@@ -314,6 +347,16 @@ impl Player {
                     return Ok(VmYield::WaitUntil(state.until));
                 }
                 continue;
+            }
+            // Classic games poll for a single target from a script subroutine.
+            // Inject confirmation only into that poll, never into a choice.
+            let keys = if dialogue_poll && state.ui.classic_advance(now) {
+                keys | buttons::ENTER
+            } else {
+                keys
+            };
+            if !s.modern && matches!(op.code, 0x2b | 0x2c) {
+                state.ui.classic_line(&state.vm, pc, now);
             }
             if let Some(y) = state
                 .services

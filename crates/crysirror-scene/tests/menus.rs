@@ -191,3 +191,37 @@ fn native_bar_presentation_keeps_trees_radio_state_and_events_engine_owned() {
     ui.menus.set_native_bars(false);
     assert_eq!(ui.frame([640, 480]).unwrap().len(), 2);
 }
+
+#[test]
+fn second_context_click_dismisses_without_selecting() {
+    let mut ui = UiSystem::default();
+    let mut menu = menu();
+    menu.context = true;
+    ui.apply_batch(
+        ClientId(1),
+        &[
+            UiCommand::SetMenu { menu },
+            UiCommand::OpenMenu {
+                id: 1,
+                item: None,
+                position: Some([20., 20.]),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(ui.menus.context_open(1, 1), Some(true));
+    let (_, consumed) = ui
+        .tick(
+            InputFrame {
+                pointer_x: 25,
+                pointer_y: 25,
+                buttons_pressed: buttons::MOUSE_RIGHT,
+                ..Default::default()
+            },
+            [640, 480],
+        )
+        .unwrap();
+    assert!(consumed);
+    assert_eq!(ui.menus.context_open(1, 1), Some(false));
+    assert!(ui.events.is_empty());
+}

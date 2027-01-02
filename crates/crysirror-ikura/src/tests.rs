@@ -66,6 +66,7 @@ struct Host {
     retired: bool,
     name: String,
     ime: bool,
+    menu_selection: Option<u32>,
 }
 impl FileSystem for Host {
     fn read(&mut self, _: ClientId, p: &VfsPath) -> Io<Vec<u8>> {
@@ -86,6 +87,28 @@ impl ImageProcess for Shot {
     }
 }
 impl HostServices for Host {
+    fn query_engine(
+        &mut self,
+        client: ClientId,
+        query: crysirror_core::service::EngineQuery,
+    ) -> Io<Vec<u8>> {
+        use crysirror_core::service::EngineQuery;
+        let result = match query {
+            EngineQuery::ContextMenuOpen(_) => json!(self.menu_selection.is_none()),
+            EngineQuery::MenuEvents => {
+                let id = self.menu_selection.take().unwrap();
+                let bar = self
+                    .layers
+                    .iter()
+                    .rev()
+                    .find_map(|v| v["ui"][1]["id"].as_u64())
+                    .unwrap();
+                json!([{"kind":"menu_activate","widget":{"owner":client.0,"id":id},"menu_bar":bar}])
+            }
+            _ => return Err(Error::Unsupported("unexpected test query")),
+        };
+        Ok(serde_json::to_vec(&result).unwrap())
+    }
     fn upload_rgba(&mut self, _: ClientId, _: u32, w: u32, h: u32, b: &[u8]) -> Io<VfsPath> {
         assert_eq!([w, h], [1, 1]);
         self.patches.push(b.to_vec());
@@ -1361,6 +1384,144 @@ mod message_controls {
                 assert!(p.state.vm.pc > pc);
             }
         }
+        Ok(())
+    }
+
+    fn classic_start() -> Result<(Player, Host)> {
+        let mut rect = vec![0];
+        for x in [44i32, 320, 552, 152] {
+            rect.extend(x.to_le_bytes())
+        }
+        rect.push(5);
+        let mut p = fixture(&[
+            (0x53, &[0, 0, 0, 0, 10, 20, 30]),
+            (0xf4, &[1]),
+            (0xf5, &[1]),
+            (0x20, &rect),
+            (0xa5, &4000u32.to_le_bytes()),
+            (0x27, &[0, 20, 0, 0, 0]),
+            (0x2b, b"\0\x03\xff\x15\0\x02\0"),
+            (0x2b, b"\0\x03\xff\x16\0\x02\0"),
+            (0, &[]),
+        ]);
+        let mut h = Host::default();
+        assert_eq!(
+            p.tick(&mut h, InputFrame::default(), 32)?,
+            VmYield::WaitForInput
+        );
+        Ok((p, h))
+    }
+
+    fn popup(p: &mut Player, h: &mut Host, choice: u32) -> Result<()> {
+        p.tick(h, key(buttons::MOUSE_RIGHT), 32)?;
+        assert!(p.state.ui.paused());
+        h.menu_selection = Some(choice);
+        p.tick(h, InputFrame::default(), 32)?;
+        settle(p, h)
+    }
+
+    #[test]
+    fn classic_popup_honors_script_gates_and_freezes_timers() -> Result<()> {
+        let (mut p, mut h) = classic_start()?;
+        let pc = p.state.vm.pc;
+        p.state.services.text_focus = false;
+        p.tick(&mut h, key(buttons::MOUSE_RIGHT), 32)?;
+        assert!(!p.state.ui.paused());
+        p.state.services.text_focus = true;
+        p.state.services.menu_focus = false;
+        h.now = 80;
+        p.state.vm.counter = Some((50, 7));
+        p.state.vm.deadline = 180;
+        p.tick(
+            &mut h,
+            InputFrame {
+                pointer_x: 639,
+                pointer_y: 479,
+                ..key(buttons::MOUSE_RIGHT)
+            },
+            32,
+        )?;
+        let commands = &h.layers.last().unwrap()["ui"];
+        assert_eq!(commands[1]["position"], json!([420, 192]));
+        let items = &commands[0]["menu"]["items"];
+        assert_eq!(items[4]["label"], "SAVE");
+        assert_eq!(items[4]["enabled"], false);
+        assert_eq!(items[3]["enabled"], true);
+        h.now = 900;
+        p.tick(&mut h, InputFrame::default(), 32)?;
+        assert!(p.state.ui.paused());
+        p.tick(&mut h, key(buttons::MOUSE_RIGHT), 32)?;
+        assert!(!p.state.ui.paused());
+        assert_eq!(p.state.vm.pc, pc);
+        assert_eq!(p.state.vm.counter, Some((900, 37)));
+        assert_eq!(p.state.vm.deadline, 1000);
+        Ok(())
+    }
+
+    #[test]
+    fn classic_save_load_and_history_consume_input() -> Result<()> {
+        let (mut p, mut h) = classic_start()?;
+        let saved = p.state.vm.pc;
+        popup(&mut p, &mut h, 5)?;
+        p.tick(&mut h, click(95, 105), 32)?;
+        settle(&mut p, &mut h)?;
+        assert!(h.fs.exists(&VfsPath::new(Mount::Save, "ikura-classic-slot-00.json")?));
+        assert!(!p.state.ui.paused());
+        p.tick(&mut h, key(buttons::ENTER), 32)?;
+        assert_ne!(p.state.vm.pc, saved);
+        popup(&mut p, &mut h, 9)?;
+        assert!(h.layers.last().unwrap().to_string().contains("LOG"));
+        p.tick(&mut h, key(buttons::ESCAPE), 32)?;
+        popup(&mut p, &mut h, 4)?;
+        p.tick(&mut h, click(95, 105), 32)?;
+        settle(&mut p, &mut h)?;
+        assert_eq!(p.state.vm.pc, saved);
+        assert!(!p.state.ui.paused());
+        p.tick(&mut h, key(buttons::ENTER), 32)?;
+        assert_ne!(p.state.vm.pc, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn classic_skip_releases_and_read_skip_stops_at_new_record() -> Result<()> {
+        let (mut p, mut h) = classic_start()?;
+        popup(&mut p, &mut h, 6)?;
+        assert!(p.state.ui.classic_advance(1));
+        assert!(!p.state.ui.classic_advance(2));
+        assert!(p.state.ui.classic_advance(3));
+        p.state.ui.classic_line(&p.state.vm, 700, 4);
+        p.state.ui.classic_line(&p.state.vm, 700, 5);
+        popup(&mut p, &mut h, 7)?;
+        assert!(p.state.ui.classic_advance(6));
+        p.state.ui.classic_line(&p.state.vm, 701, 7);
+        assert!(!p.state.ui.classic_advance(8));
+        assert!(!p.state.ui.classic_advance(9));
+        Ok(())
+    }
+
+    #[test]
+    fn classic_auto_options_hide_and_exit() -> Result<()> {
+        let (mut p, mut h) = classic_start()?;
+        let pc = p.state.vm.pc;
+        popup(&mut p, &mut h, 2)?;
+        p.tick(&mut h, key(buttons::SPACE), 32)?;
+        popup(&mut p, &mut h, 3)?;
+        p.tick(&mut h, click(190, 169), 32)?;
+        p.tick(&mut h, click(190, 233), 32)?;
+        assert_eq!(h.gains.last(), Some(&(0, 0.)));
+        p.tick(&mut h, key(buttons::ESCAPE), 32)?;
+        popup(&mut p, &mut h, 8)?;
+        h.now = 2999;
+        p.tick(&mut h, InputFrame::default(), 32)?;
+        assert_eq!(p.state.vm.pc, pc);
+        h.now = 3000;
+        p.tick(&mut h, InputFrame::default(), 32)?;
+        assert_ne!(p.state.vm.pc, pc);
+        popup(&mut p, &mut h, 12)?;
+        p.tick(&mut h, key(buttons::ESCAPE), 32)?;
+        assert!(!p.state.halted);
+        popup(&mut p, &mut h, 12)?;
+        assert_eq!(p.tick(&mut h, click(200, 280), 32)?, VmYield::Halted);
         Ok(())
     }
 }

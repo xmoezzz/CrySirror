@@ -75,6 +75,16 @@ Only selector 7 with fields 5 and 2 and matching D7 groups is accepted.
 selected row, tentative switches and panel visibility. Cancelling a restored
 panel removes its layers and preserves the last confirmed switches.
 
+In the classic profile, right-click opens the shared context menu when
+`F4` permits it. `F5` controls the SAVE command. Opening the menu suspends
+ISF input polling and pauses the script counter. Resume preserves the
+remaining wait. The classic slot selector has five pages of ten slots
+and keeps its files separate from YUKI. Read skip tracks dialogue records
+by volume, script and offset for the session and merges them on slot load.
+Properties controls BGM, effects volume and automatic advance timing.
+HELP shows in-game instructions. Returning to the title uses the previously
+loaded TITLE.ISF member.
+
 The YUKI style 5 message window uses the six assets registered by `21`.
 At a dialogue wait the adapter reads the indexed menu mask on a worker.
 Its seven rectangular labels place the command rows and the MENU, SKIP
@@ -92,8 +102,7 @@ The `62` pan handles
 full-screen mode 1. The `8A` interaction map uses raw 256G palette indices.
 Its planes load on workers and rebuild from asset references after restore.
 The classic window skin uses a stretched image for resizable frames.
-The icon atlas includes resting and focused states. The classic history counter
-configuration is retained without a native history viewer. Stretch mode
+The icon atlas includes resting and focused states. The history panel uses shared text layers and does not reproduce the classic counter skin. Stretch mode
 1 keeps destination layers beneath transparent pixels and does not apply
 the original black colour key. The `58` page fill uses solid colour for zero mode. Nonzero modes
 capture the destination page and apply the shared RGB XOR operation to

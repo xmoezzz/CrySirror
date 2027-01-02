@@ -39,6 +39,24 @@ impl Machine {
             counter: None,
         }
     }
+    pub fn return_title(&mut self, path: &str) -> Result<()> {
+        let (volume, name) = path
+            .strip_prefix("ikura-")
+            .and_then(|s| s.split_once('/'))
+            .context("invalid title member")?;
+        ensure!(
+            Self::valid_bank(volume) && name.eq_ignore_ascii_case("TITLE.ISF"),
+            "invalid title script"
+        );
+        self.script = name.to_owned();
+        self.current_isf = volume.to_owned();
+        self.pc = 0;
+        self.deadline = 0;
+        self.counter = None;
+        self.calls.clear();
+        self.files.clear();
+        Ok(())
+    }
     pub fn is_current_member(&self, path: &str) -> bool {
         path.strip_prefix("ikura-").and_then(|s| s.split_once('/'))
             == Some((self.current_isf.as_str(), self.script.as_str()))

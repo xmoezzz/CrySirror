@@ -687,7 +687,13 @@ impl MenuSystem {
         self.down = down;
         let mut consumed = modal;
         let mut events = vec![];
-        if frame.buttons_pressed & buttons::ESCAPE != 0 && modal {
+        // The modal tree consumes the input frame before the script sees
+        // it. A second context click dismisses it without activating a row.
+        let dismiss_context = frame.buttons_pressed & buttons::MOUSE_RIGHT != 0
+            && self.clients.values().any(|bars| {
+                bars.values().any(|m| m.spec.context && m.spec.visible && m.position.is_some())
+            });
+        if modal && (frame.buttons_pressed & buttons::ESCAPE != 0 || dismiss_context) {
             self.reset_input();
             self.down = down;
             return Ok((events, true));

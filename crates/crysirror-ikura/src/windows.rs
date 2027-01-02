@@ -78,6 +78,15 @@ impl Windows {
         }
         Ok(())
     }
+    pub fn dialogue_visible(&self) -> bool {
+        self.channels
+            .values()
+            .any(|w| w.visible && !w.hidden && !w.text.is_empty())
+            && !self
+                .channels
+                .values()
+                .any(|w| w.selection.is_some() || w.visible && w.choice_count != 0)
+    }
     pub fn status(&self) -> u8 {
         let mut status = 0;
         for w in self.channels.values().filter(|w| w.visible) {

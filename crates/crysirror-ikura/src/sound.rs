@@ -53,6 +53,29 @@ impl Sound {
         )?);
         Ok(())
     }
+    pub fn gain(&self, key: u8) -> u8 {
+        self.gains.get(&key).copied().unwrap_or(100)
+    }
+    pub fn set_gain(
+        &mut self,
+        id: ClientId,
+        h: &mut dyn HostServices,
+        key: u8,
+        percent: u8,
+    ) -> Result<()> {
+        let range = match key {
+            0 => 1..2,
+            1 => 0..1,
+            2 => 2..34,
+            _ => bail!("invalid mixer gain selector {key}"),
+        };
+        let levels = range
+            .map(|channel| (channel, f32::from(percent) / 100.))
+            .collect::<Vec<_>>();
+        h.set_playback_gains(id, &levels, &[])?;
+        self.gains.insert(key, percent);
+        Ok(())
+    }
     pub fn resume_music(
         &self,
         h: &mut dyn HostServices,
@@ -325,17 +348,7 @@ impl Sound {
             0x9f => {
                 let key = a.byte()?;
                 let percent = vm.value(a)?.clamp(0, 100) as u8;
-                let range = match key {
-                    0 => 1..2,
-                    1 => 0..1,
-                    2 => 2..34,
-                    _ => bail!("invalid mixer gain selector {key}"),
-                };
-                let levels = range
-                    .map(|channel| (channel, f32::from(percent) / 100.))
-                    .collect::<Vec<_>>();
-                h.set_playback_gains(id, &levels, &[])?;
-                self.gains.insert(key, percent);
+                self.set_gain(id, h, key, percent)?;
             }
             0xda => {
                 let count = vm.value(a)?;

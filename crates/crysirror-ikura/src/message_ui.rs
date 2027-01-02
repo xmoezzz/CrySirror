@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! YUKI style 5. The third 21 member is a full-screen indexed hit plane.
+//! Shared message panels for classic GDL and YUKI. In YUKI style 5 the
+//! third 21 member is a full-screen indexed hit plane.
 //! The four command rows and three permanent controls use different atlases.
+mod classic;
 use super::*;
 use crysirror_core::region_map::contains_rect;
 use services::Services;
@@ -70,6 +72,9 @@ enum Panel {
     #[default]
     Closed,
     Commands,
+    Popup(u32),
+    Help,
+    Confirm(bool),
     Hidden,
     Log(usize),
     Options,
@@ -96,6 +101,8 @@ enum Ready {
 #[derive(Serialize, Deserialize, Default)]
 pub(super) struct Controls {
     pub active: bool,
+    #[serde(default)]
+    classic: classic::Classic,
     layout: Option<Layout>,
     mode: Mode,
     panel: Panel,
@@ -115,29 +122,34 @@ fn hit(r: Rect, input: InputFrame) -> bool {
         [input.pointer_x.into(), input.pointer_y.into()],
     )
 }
-fn slot(n: u8) -> Result<VfsPath> {
+fn slot(prefix: &str, n: u8) -> Result<VfsPath> {
     ensure!(n < 60, "invalid message slot");
-    Ok(VfsPath::new(
-        Mount::Save,
-        &format!("ikura-slot-{n:02}.json"),
-    )?)
+    Ok(VfsPath::new(Mount::Save, &format!("{prefix}{n:02}.json"))?)
 }
 enum Action {
     Stay,
     Next,
     Voices,
+    Gain(u8),
+    Title,
+    Quit,
     List,
     Save(Option<u8>),
     Load(Option<u8>),
 }
 
 impl Controls {
+    pub fn next_auto(&self) -> u64 {
+        self.due
+    }
     pub fn stop(&mut self) {
         self.mode = Mode::Manual;
+        self.classic.read_only = false;
     }
     pub fn interrupt(&mut self, input: InputFrame, down: u64) -> bool {
         let pressed = input.buttons_pressed | (input.buttons_down & !down);
         if !self.active
+            && (self.layout.is_some() || pressed & buttons::MOUSE_RIGHT == 0)
             && self.mode != Mode::Manual
             && pressed
                 & (buttons::MOUSE_LEFT
@@ -156,7 +168,12 @@ impl Controls {
         self.job.is_some()
     }
     pub fn checked(&self) -> bool {
-        self.shown <= 64
+        !(self.paused() && self.active)
+            && (!matches!(
+                self.panel,
+                Panel::Popup(_) | Panel::Confirm(_) | Panel::Help
+            ) || self.paused())
+            && self.shown <= 64
             && self.speed < 4
             && self.hover.is_none_or(|i| i < 7)
             && !matches!(
@@ -235,6 +252,14 @@ impl Controls {
         let menu = self.panel == Panel::Commands;
         self.hover = None;
         match self.panel {
+            Panel::Popup(_) => return Action::Stay,
+            Panel::Help => {
+                if cancel || space || keys & buttons::ENTER != 0 || click && hit(CLOSE, input) {
+                    self.panel = Panel::Closed
+                }
+                return Action::Stay;
+            }
+            Panel::Confirm(quit) => return self.confirm(input, keys, quit),
             Panel::Hidden => {
                 if cancel || space || click || keys & buttons::ENTER != 0 {
                     self.panel = Panel::Closed;
@@ -267,6 +292,10 @@ impl Controls {
                     self.panel = Panel::Closed
                 } else if click && hit(SPEED, input) {
                     self.speed = (self.speed + 1) % 4
+                } else if self.paused() && click && hit(classic::BGM, input) {
+                    return Action::Gain(1);
+                } else if self.paused() && click && hit(classic::SE, input) {
+                    return Action::Gain(2);
                 } else if click && hit(VOICES, input) && s.sound.has_voice_options() {
                     self.panel = Panel::Closed;
                     return Action::Voices;
@@ -282,7 +311,7 @@ impl Controls {
                     self.panel = Panel::Closed
                 } else if click {
                     for i in 0..=5 {
-                        if hit(tab(i), input) && (!save || i != 5) {
+                        if hit(tab(i), input) && (i != 5 || !save && !self.paused()) {
                             self.panel = Panel::Slots {
                                 save,
                                 page: i,
@@ -503,6 +532,8 @@ impl Controls {
                     ),
                 }
             }
+        }
+        if (self.active || self.paused()) && self.panel != Panel::Hidden {
             match self.panel {
                 Panel::Log(offset) => {
                     ops.solid([26, 20, 588, 440], [31, 34, 57, 248]);
@@ -530,7 +561,7 @@ impl Controls {
                         &format!("AUTO    {} s", self.interval() as f32 / 1000.),
                         false,
                     );
-                    if s.sound.has_voice_options() {
+                    if !self.paused() && s.sound.has_voice_options() {
                         ops.button(VOICES, "Voice settings", false)
                     }
                     ops.button(CLOSE, "Close", false);
@@ -542,7 +573,7 @@ impl Controls {
                 } => {
                     ops.solid([0, 0, 640, 480], [31, 34, 57, 251]);
                     ops.text([16, 16, 220, 32], if save { "SAVE" } else { "LOAD" }, 22);
-                    for i in 0..=if save { 4 } else { 5 } {
+                    for i in 0..=if save || self.paused() { 4 } else { 5 } {
                         let title = if i == 5 {
                             "Quick".into()
                         } else {
@@ -571,6 +602,9 @@ impl Controls {
                 }
                 _ => {}
             }
+            if self.paused() {
+                self.classic_panel(&mut ops, s);
+            }
             if !self.notice.is_empty() {
                 ops.solid([16, 14, 358, 34], [31, 34, 57, 244]);
                 ops.text([24, 20, 340, 24], &self.notice, 17);
@@ -589,10 +623,15 @@ impl Controls {
 }
 
 impl Player {
-    // Only a stable dialogue wait can be written. The slot never owns the
-    // selector, pending worker, pressed input or a live audio handle.
+    // Slot commands run at a YUKI wait or a suspended classic input loop.
+    // Restore never resumes the selector or its storage job.
     fn slot_task(&mut self, h: &mut dyn HostServices, action: Action) -> Result<()> {
         let fs = h.storage(self.id)?;
+        let prefix = if self.state.ui.paused() {
+            "ikura-classic-slot-"
+        } else {
+            "ikura-slot-"
+        };
         let writing = matches!(action, Action::Save(_));
         let data = if writing {
             let raw = self.snapshot()?;
@@ -608,7 +647,7 @@ impl Player {
                     let mut mask = 0u64;
                     for name in fs.list(Mount::Save, "")? {
                         if let Some(n) = name
-                            .strip_prefix("ikura-slot-")
+                            .strip_prefix(prefix)
                             .and_then(|s| s.strip_suffix(".json"))
                             .and_then(|s| s.parse::<u8>().ok())
                             .filter(|n| *n < 60)
@@ -639,7 +678,7 @@ impl Player {
                 };
                 if writing { 50 + (last - 49) % 10 } else { last }
             };
-            let path = slot(n)?;
+            let path = slot(prefix, n)?;
             if let Some(raw) = data {
                 cancel.check()?;
                 fs.write_atomic(&path, &raw)?;
@@ -664,13 +703,17 @@ impl Player {
             self.state.ui.notice = "Invalid save data".into();
             return self.state.ui.paint(self.id, h, &self.state.services);
         };
-        if !saved.ui.active || saved.halted || saved.ui.layout.is_none() {
+        if saved.halted
+            || saved.ui.paused() != self.state.ui.paused()
+            || (!saved.ui.paused() && (!saved.ui.active || saved.ui.layout.is_none()))
+        {
             self.state.ui.notice = "Invalid message slot".into();
             return self.state.ui.paint(self.id, h, &self.state.services);
         }
         let current = &mut self.state;
         let speed = current.ui.speed;
         current.ui.active = false;
+        current.ui.classic.paused = None;
         current.ui.paint(self.id, h, &current.services)?;
         current.services.windows.display(self.id, h, false)?;
         current.services.animation.release(self.id, h)?;
@@ -680,15 +723,25 @@ impl Player {
             .drawing
             .replace_page(self.id, h, &mut current.services.drawing)?;
         saved.services.windows.display(self.id, h, true)?;
-        saved.ui = Controls {
-            active: true,
-            layout: saved.ui.layout.take(),
-            speed,
-            ..Default::default()
-        };
+        if saved.ui.paused() {
+            saved.ui.resume(h.now_ms(), &mut saved.vm, &mut saved.until);
+            saved.ui.classic.merge_read(&mut current.ui.classic);
+            saved.ui.panel = Panel::Closed;
+            saved.ui.shown = 0;
+            saved.ui.notice.clear();
+            saved.ui.speed = speed;
+            saved.ui.stop();
+        } else {
+            saved.ui = Controls {
+                active: true,
+                layout: saved.ui.layout.take(),
+                speed,
+                ..Default::default()
+            };
+            saved.until = 0;
+            saved.vm.deadline = 0;
+        }
         saved.down = current.down;
-        saved.until = 0;
-        saved.vm.deadline = 0;
         // ISF programs are immutable. Keep the decoded member only when
         // both its archive and script match the saved call frame.
         let retained = self
@@ -722,19 +775,23 @@ impl Player {
             match res {
                 Ok(Some(Ready::Layout(layout))) => ui.layout = Some(layout),
                 Ok(Some(Ready::Slots(mask))) => ui.occupied = mask,
+                Ok(Some(Ready::Written)) if ui.paused() => {
+                    ui.resume(now, &mut self.state.vm, &mut self.state.until);
+                    return Ok(busy);
+                }
                 Ok(Some(Ready::Written)) => ui.notice = "Saved".into(),
                 Ok(Some(Ready::Loaded(raw))) => {
                     self.install_slot(h, &raw)?;
                     return Ok(busy);
                 }
-                Err(e) if ui.layout.is_none() => return Err(e),
+                Err(e) if !ui.paused() && ui.layout.is_none() => return Err(e),
                 Err(e) => ui.notice = format!("Slot unavailable: {e}").chars().take(35).collect(),
                 Ok(None) => unreachable!(),
             }
             ui.paint(self.id, h, s)?;
             return Ok(busy);
         }
-        if ui.layout.is_none() {
+        if !ui.paused() && ui.layout.is_none() {
             ui.prepare(self.id, h, &self.pool, s)?;
             return Ok(busy);
         }
@@ -745,7 +802,17 @@ impl Player {
         if dismiss {
             ui.notice.clear()
         }
-        let action = ui.input(s, input, keys, now, voice);
+        let action = if let Panel::Popup(bar) = ui.panel {
+            ui.poll_popup(self.id, h, s, bar, keys)?
+        } else if ui.paused() && ui.panel == Panel::Closed {
+            // An asynchronous save or a failed load has finished.
+            if !ui.notice.is_empty() && keys == 0 {
+                return Ok(wait);
+            }
+            Action::Stay
+        } else {
+            ui.input(s, input, keys, now, voice)
+        };
         if matches!(action, Action::Next) {
             ui.active = false;
             ui.paint(self.id, h, s)?;
@@ -762,6 +829,28 @@ impl Player {
             ui.paint(self.id, h, s)?
         }
         match action {
+            Action::Quit | Action::Title => {
+                Ok(Some(self.leave_classic(h, matches!(action, Action::Quit))?))
+            }
+            Action::Gain(channel) => {
+                let value = s.sound.gain(channel);
+                s.sound.set_gain(
+                    self.id,
+                    h,
+                    channel,
+                    if value >= 100 {
+                        0
+                    } else {
+                        (value + 10).min(100)
+                    },
+                )?;
+                ui.paint(self.id, h, s)?;
+                Ok(busy)
+            }
+            Action::Stay if ui.paused() && ui.panel == Panel::Closed => {
+                ui.resume(now, &mut self.state.vm, &mut self.state.until);
+                Ok(busy)
+            }
             Action::Voices => {
                 s.sound.open_options();
                 Ok(busy)
