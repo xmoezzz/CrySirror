@@ -89,6 +89,27 @@ pub struct Document {
     /// Asset paths known to exist (MalieSystem.isExistFile).
     pub files: BTreeSet<String>,
     listeners: Vec<(usize, String, u32)>,
+    animated: bool,
+    /// Counts the changes of `nodes`.
+    revision: u64,
+    /// What the last call of `changed` saw, and its clock.
+    drawn: Option<(Look, u64)>,
+}
+/// The state that decides, with the nodes and the animations, what a document
+/// draws.
+#[derive(Clone, PartialEq)]
+struct Look {
+    revision: u64,
+    focus: Option<String>,
+    hover: Option<String>,
+    checked: BTreeMap<String, bool>,
+    scroll: BTreeMap<String, f32>,
+    list_cursor: BTreeMap<String, usize>,
+    list_hover: Option<(String, usize)>,
+    texts: BTreeMap<String, String>,
+    images: BTreeMap<String, String>,
+    hidden: BTreeSet<String>,
+    disabled: BTreeSet<String>,
 }
 /// A `ui:richtext` element to draw with the owner's font: canvas rect,
 /// text, pixel size, colour and edge colour.
@@ -194,6 +215,9 @@ impl Document {
             }
         }
         Ok(Self {
+            animated: nodes.iter().any(|n| n.kind == "animate"),
+            revision: 0,
+            drawn: None,
             nodes,
             ids,
             templates,
@@ -253,6 +277,7 @@ impl Document {
                 let id = self.node(text(1)?)?;
                 let key = text(2)?.to_owned();
                 let v = args.get(3).context("Malie DOM attribute value")?;
+                self.revision += 1;
                 self.nodes[id].attrs.insert(
                     key,
                     v.as_str()
@@ -353,6 +378,7 @@ impl Document {
                     }
                     None => (self.node(text(1)?)?, usize::MAX),
                 };
+                self.revision += 1;
                 let children = &mut self.nodes[parent].children;
                 let at = at.min(children.len());
                 children.insert(at, new);
@@ -431,6 +457,7 @@ impl Document {
                     .transpose()?;
                 if delay == 0 && duration == 0 {
                     for (key, curve) in values {
+                        self.revision += 1;
                         self.nodes[node].values.insert(key, curve.end);
                     }
                     if let Some(reference) = callback {
@@ -503,6 +530,7 @@ impl Document {
                     }
                     tween.begun = true;
                 }
+                self.revision += 1;
                 for (key, curve) in &tween.values {
                     self.nodes[tween.node]
                         .values
@@ -865,6 +893,33 @@ impl Document {
         }
         walk(self, 0, [1., 1.], target, 0)
     }
+    /// True when `layers` gives another result than at the last call of this
+    /// function.
+    pub fn changed(&mut self) -> bool {
+        let look = Look {
+            revision: self.revision,
+            focus: self.focus.clone(),
+            hover: self.hover.clone(),
+            checked: self.checked.clone(),
+            scroll: self.scroll.clone(),
+            list_cursor: self.list_cursor.clone(),
+            list_hover: self.list_hover.clone(),
+            texts: self.texts.clone(),
+            images: self.images.clone(),
+            hidden: self.hidden.clone(),
+            disabled: self.disabled.clone(),
+        };
+        let still = self.drawn.as_ref().is_some_and(|(drawn, at)| *drawn == look && (*at == self.now || !self.animated));
+        self.drawn = Some((look, self.now));
+        !still
+    }
+    pub fn set_attribute(&mut self, node: usize, name: &str, value: String) {
+        let attrs = &mut self.nodes[node].attrs;
+        if attrs.get(name) != Some(&value) {
+            attrs.insert(name.into(), value);
+            self.revision += 1;
+        }
+    }
     pub fn layers(&mut self) -> Result<Vec<Value>> {
         let mut layers = Vec::new();
         self.clear_hits();
@@ -891,10 +946,15 @@ impl Document {
             .collect()
     }
 }
-/// Removal ops for `gone` layers, skipping those whose ancestor is also
-/// removed (the shared layer system removes subtrees).
+/// Removal ops for `gone` layers.
 pub fn removals(gone: &BTreeSet<u32>, parents: &BTreeMap<u32, Option<u32>>) -> Vec<Value> {
+    removed(gone, parents).map(|id| json!({"op":"remove","id":id})).collect()
+}
+/// The `gone` layers without those whose ancestor is also removed (the shared
+/// layer system removes subtrees).
+pub fn removed(gone: &BTreeSet<u32>, parents: &BTreeMap<u32, Option<u32>>) -> impl Iterator<Item = u32> {
     gone.iter()
+        .copied()
         .filter(|id| {
             let mut p = parents.get(id).copied().flatten();
             for _ in 0..256 {
@@ -906,8 +966,6 @@ pub fn removals(gone: &BTreeSet<u32>, parents: &BTreeMap<u32, Option<u32>>) -> V
             }
             true
         })
-        .map(|id| json!({"op":"remove","id":id}))
-        .collect()
 }
 const HOST: &str = r#"
 function print(text) { __host("print", text); }
@@ -1015,5 +1073,35 @@ impl Screen {
             )?;
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_document_is_drawn_again_only_after_a_change() {
+        let svg = "<svg width='800' height='600'><g id='base'><image id='a' width='10' height='10' xlink:href='./a.png'/></g></svg>";
+        let mut document = Document::parse(svg, "data/screen/title").unwrap();
+        assert!(document.changed());
+        document.now = 16;
+        assert!(!document.changed());
+        let base = document.ids["base"];
+        document.set_attribute(base, "opacity", "0.5".into());
+        assert!(document.changed());
+        document.set_attribute(base, "opacity", "0.5".into());
+        assert!(!document.changed());
+        document.hidden.insert("a".into());
+        assert!(document.changed());
+        assert!(!document.changed());
+    }
+    #[test]
+    fn an_animated_document_is_drawn_again_at_each_time() {
+        let svg = "<svg width='800' height='600'><image id='a' width='10' height='10' xlink:href='./a.png'>\
+            <animate attributeName='opacity' dur='1' values='0;1' repeatDur='indefinite'/></image></svg>";
+        let mut document = Document::parse(svg, "data/screen/title").unwrap();
+        assert!(document.changed());
+        assert!(!document.changed());
+        document.now = 16;
+        assert!(document.changed());
     }
 }

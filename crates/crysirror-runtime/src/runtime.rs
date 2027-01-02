@@ -2133,6 +2133,18 @@ impl HostServices for SharedHost {
         }
         let batch: crysirror_scene::ServiceBatch =
             serde_json::from_slice(data).map_err(|e| Error::Io(e.to_string()))?;
+        self.submit_engine_batch(client, &batch)
+    }
+    fn submit_engine_batch(
+        &mut self,
+        client: ClientId,
+        batch: &dyn std::any::Any,
+    ) -> crysirror_core::Result<()> {
+        if !self.clients.contains(&client) {
+            return Err(Error::NotFound);
+        }
+        let batch: &crysirror_scene::ServiceBatch =
+            batch.downcast_ref().ok_or(Error::Invalid("decoded engine batch"))?;
         // Font preparation joins the same atomic UI publication. Ordinary
         // batches retain the existing fast path without cloning the UI.
         let prepared = if batch
@@ -2156,7 +2168,7 @@ impl HostServices for SharedHost {
         let prior = prepared.map(|ui| std::mem::replace(&mut self.engine.ui, ui));
         let result = self
             .engine
-            .submit(client, &batch)
+            .submit(client, batch)
             .map_err(|e| Error::Io(format!("{e:#}")));
         if result.is_err() {
             if let Some(ui) = prior {

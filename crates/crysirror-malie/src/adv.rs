@@ -12,14 +12,18 @@
 //! `cutin` layers use canvas pixel coordinates (movie layers place
 //! `pos='512 300'` with their own centre to fill the 1024x600 canvas).
 use crate::{
+    layer::{FrameLayer, Layer, LayerPaint},
     message::{self, Token},
     picture::{self, Paint, Picture},
 };
 use anyhow::{bail, ensure, Context, Result};
-use crysirror_scene::layer::Easing;
+use crysirror_scene::layer::{Blend, Easing, LayerCommand, PositionedGlyph};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Native layer roots (50B880): `back`, `chara`, `cutin`, `front`, `ui`;
 /// any other parent selects the unnamed default root.
@@ -254,6 +258,33 @@ mod pairs {
         Ok(Vec::<(K, V)>::deserialize(d)?.into_iter().collect())
     }
 }
+/// The glyphs of the message page. They stay the same until the page, the font
+/// size or the colour changes.
+struct TextLayout {
+    tokens: Vec<Token>,
+    size: f32,
+    width: f32,
+    color: [u8; 4],
+    glyphs: Arc<Vec<PositionedGlyph>>,
+    /// Glyph count after each character of the text.
+    steps: Vec<usize>,
+}
+fn glyph(character: char, baseline: [f32; 2], size: Option<f32>, color: Option<[u8; 4]>) -> PositionedGlyph {
+    PositionedGlyph {
+        style: None,
+        font: None,
+        crop: None,
+        character,
+        baseline,
+        size,
+        color,
+        bold: None,
+        horizontal_scale: None,
+        font_width: None,
+        cell_width: None,
+        image: None,
+    }
+}
 pub struct Adv {
     /// The user-hidden message window (7DC458, shortcut `hide`, PSP_HIDE).
     pub window_hidden: bool,
@@ -266,14 +297,17 @@ pub struct Adv {
     pictures: BTreeMap<String, Option<Picture>>,
     ids: BTreeMap<String, u32>,
     next_id: u32,
-    sent: BTreeMap<u32, Value>,
+    /// The layer ids of a picture's elements, by the key of the picture.
+    element_ids: BTreeMap<String, Arc<[u32]>>,
+    sent: BTreeMap<u32, FrameLayer>,
+    text_layout: Option<TextLayout>,
     pub gaps: BTreeSet<String>,
     pub text_interval_ms: u64,
     pub font: String,
     pub font_size: f32,
     pub text_rect: [f32; 4],
     pub name_rect: [f32; 4],
-    pub frame_layers: Vec<Value>,
+    pub frame_layers: Vec<FrameLayer>,
     pub frame_present: bool,
     /// Movie streams the current frame draws: element key -> (asset, loop).
     pub movies_wanted: BTreeMap<String, (String, bool)>,
@@ -362,6 +396,8 @@ impl Adv {
             text_rect: [150., 434., 722., 114.],
             name_rect: [193., 407., 232., 19.],
             frame_layers: Vec::new(),
+            element_ids: BTreeMap::new(),
+            text_layout: None,
             frame_present: false,
             movies_wanted: BTreeMap::new(),
             emit_root: ROOT,
@@ -734,7 +770,7 @@ impl Adv {
     pub fn clear_emotion(&mut self, who: &str) {
         self.state.emotions.remove(who);
     }
-    fn emit_effect(&mut self, now: u64, out: &mut Vec<(u32, Value)>) -> Result<()> {
+    fn emit_effect(&mut self, now: u64, out: &mut Vec<FrameLayer>) -> Result<()> {
         let Some(e) = self.state.effect.clone() else { return Ok(()) };
         let t = now.saturating_sub(e.start);
         let mut v = BTreeMap::from([("alpha", 1f32), ("scale", 1.), ("x", 0.), ("y", 0.)]);
@@ -756,14 +792,16 @@ impl Adv {
         let id = self.id("effect")?;
         let [w, h] = self.canvas;
         let sc = v["scale"];
-        let blend = match e.blend.as_str() {
-            "add" => "add",
-            "inv" => "inverse_destination",
-            _ => "normal",
+        let mut layer = Layer::new(id, None, [v["x"], v["y"], w, h], LayerPaint::Backdrop, [37, 0]);
+        layer.blend = match e.blend.as_str() {
+            "add" => Blend::Add,
+            "inv" => Blend::InverseDestination,
+            _ => Blend::Normal,
         };
-        out.push((id, json!({"id":id,"rect":[v["x"],v["y"],w,h],"paint":{"kind":"backdrop"},"blend":blend,
-            "opacity":(gamma_alpha(v["alpha"])*255.).round() as u8,"order":[37,0],
-            "transform":{"scale_x":sc,"scale_y":sc,"pivot_x":w/2.,"pivot_y":h/2.}})));
+        layer.opacity = (gamma_alpha(v["alpha"]) * 255.).round() as u8;
+        layer.scale = [sc; 2];
+        layer.pivot = [w / 2., h / 2.];
+        out.push(layer.into());
         Ok(())
     }
     pub fn shake(&mut self, src: &str, now: u64) -> Result<()> {
@@ -858,26 +896,37 @@ impl Adv {
         opacity: u8,
         order: [i32; 2],
         t: u64,
-        out: &mut Vec<(u32, Value)>,
+        out: &mut Vec<FrameLayer>,
     ) -> Result<()> {
         let group = self.id(key)?;
-        out.push((group, json!({"id":group,"parent":parent,"rect":[0.,0.,1.,1.],"paint":{"kind":"group"},"opacity":opacity,"order":order})));
+        let mut layer = Layer::new(group, Some(parent), [0., 0., 1., 1.], LayerPaint::GROUP, order);
+        layer.opacity = opacity;
+        out.push(layer.into());
+        let count = picture.elements.len();
+        let ids = match self.element_ids.get(key).filter(|ids| ids.len() >= count) {
+            Some(ids) => ids.clone(),
+            None => {
+                let ids: Arc<[u32]> = (0..count).map(|n| self.id(&format!("{key}/{n}"))).collect::<Result<_>>()?;
+                self.element_ids.insert(key.to_owned(), ids.clone());
+                ids
+            }
+        };
         for (n, e) in picture.elements.iter().enumerate() {
-            let id = self.id(&format!("{key}/{n}"))?;
             let paint = match &e.paint {
-                Paint::Image(asset) => json!({"kind":"image","asset":asset}),
-                Paint::Solid(c) => json!({"kind":"solid","color":c}),
+                Paint::Image(asset) => LayerPaint::Image(asset.clone()),
+                Paint::Solid(c) => LayerPaint::Solid(*c),
                 Paint::Movie(asset, looping) => {
                     // The shared media service owns decoding and the clock;
                     // its frame surface appears once playback has started.
                     let element = format!("{key}/{n}");
                     self.movies_wanted.insert(element.clone(), (asset.clone(), *looping));
                     match self.movie_surfaces.get(&element) {
-                        Some((a, surface)) if a == asset => json!({"kind":"image","asset":surface}),
+                        Some((a, surface)) if a == asset => LayerPaint::Image(surface.as_str().into()),
                         _ => continue,
                     }
                 }
             };
+            let order = [order[0], order[1] * 64 + n as i32 + 1];
             let mut layer = match e.sample(t) {
                 Some((m, alpha)) => {
                     let det = m[0] * m[3] - m[1] * m[2];
@@ -885,20 +934,26 @@ impl Adv {
                     if alpha <= 0. || det.abs() < 1e-9 || size[0] <= 0. || size[1] <= 0. {
                         continue;
                     }
-                    let matrix = [m[0], m[1], 0., 0., m[2], m[3], 0., 0., 0., 0., 1., 0., m[4] - center[0], m[5] - center[1], 0., 1.];
-                    json!({"id":id,"parent":group,"rect":[0.,0.,size[0],size[1]],"paint":paint,"opacity":(gamma_alpha(alpha)*255.).round() as u8,
-                        "order":[order[0],order[1]*64+n as i32+1],"transform":{"local_matrix":matrix}})
+                    let mut layer = Layer::new(ids[n], Some(group), [0., 0., size[0], size[1]], paint, order);
+                    layer.opacity = (gamma_alpha(alpha) * 255.).round() as u8;
+                    layer.matrix = Some([m[0], m[1], 0., 0., m[2], m[3], 0., 0., 0., 0., 1., 0., m[4] - center[0], m[5] - center[1], 0., 1.]);
+                    layer
                 }
-                None => json!({"id":id,"parent":group,"rect":[e.rect[0]-center[0],e.rect[1]-center[1],e.rect[2].max(0.01),e.rect[3].max(0.01)],"paint":paint,"opacity":(gamma_alpha(e.opacity)*255.).round() as u8,"order":[order[0],order[1]*64+n as i32+1]}),
+                None => {
+                    let rect = [e.rect[0] - center[0], e.rect[1] - center[1], e.rect[2].max(0.01), e.rect[3].max(0.01)];
+                    let mut layer = Layer::new(ids[n], Some(group), rect, paint, order);
+                    layer.opacity = (gamma_alpha(e.opacity) * 255.).round() as u8;
+                    layer
+                }
             };
             if e.additive {
-                layer["blend"] = json!("add");
+                layer.blend = Blend::Add;
             }
-            out.push((id, layer));
+            out.push(layer.into());
         }
         Ok(())
     }
-    fn emit_visual(&mut self, key: &str, group: Group, v: &Visual, now: u64, minor: i32, out: &mut Vec<(u32, Value)>) -> Result<()> {
+    fn emit_visual(&mut self, key: &str, group: Group, v: &Visual, now: u64, minor: i32, out: &mut Vec<FrameLayer>) -> Result<()> {
         let Some((anchor, k, rot)) = self.place(group, v, now) else {
             return Ok(());
         };
@@ -918,15 +973,18 @@ impl Adv {
         };
         let spec = if v.filter.is_empty() { global } else { v.filter.clone() };
         let paint = match filter_tint(&spec) {
-            Ok(Some((tint, add))) => json!({"kind":"group","tint":tint,"add":add}),
-            Ok(None) => json!({"kind":"group"}),
+            Ok(Some((tint, add))) => LayerPaint::Group { tint, add },
+            Ok(None) => LayerPaint::GROUP,
             Err(e) => {
                 self.gap(format!("filter {spec:?}: {e:#}"));
-                json!({"kind":"group"})
+                LayerPaint::GROUP
             }
         };
-        out.push((id, json!({"id":id,"parent":self.emit_root,"rect":[anchor[0],anchor[1],1.,1.],"paint":paint,"opacity":opacity,
-            "order":[group.major(),minor*256],"transform":{"scale_x":k*s[0]*flip,"scale_y":k*s[1],"rotate":rot}})));
+        let mut layer = Layer::new(id, Some(self.emit_root), [anchor[0], anchor[1], 1., 1.], paint, [group.major(), minor * 256]);
+        layer.opacity = opacity;
+        layer.scale = [k * s[0] * flip, k * s[1]];
+        layer.rotate = rot;
+        out.push(layer.into());
         let center = v.center.at(now);
         let order = [group.major(), minor * 4];
         if let Some((old, start, dur)) = &v.previous {
@@ -947,11 +1005,11 @@ impl Adv {
         Ok(())
     }
     /// Retire completed fades and build the retained layer list.
-    pub fn render(&mut self, now: u64, advance: &Advance<'_>) -> Result<Vec<Value>> {
+    pub fn render(&mut self, now: u64, advance: &Advance<'_>) -> Result<Vec<LayerCommand>> {
         if self.frozen {
             return Ok(Vec::new());
         }
-        let mut out: Vec<(u32, Value)> = Vec::new();
+        let mut out: Vec<FrameLayer> = Vec::with_capacity(self.sent.len());
         self.movies_wanted.clear();
         // Shake offsets the whole ADV root.
         let mut offset = [0f32, 0f32];
@@ -964,7 +1022,9 @@ impl Adv {
                 offset = [((h & 0xff) as f32 / 127.5 - 1.) * s.amp, (((h >> 8) & 0xff) as f32 / 127.5 - 1.) * s.amp];
             }
         }
-        out.push((ROOT, json!({"id":ROOT,"rect":[offset[0],offset[1],1.,1.],"paint":{"kind":"group"},"order":[5,0],"opacity":if self.hidden { 0 } else { 255 }})));
+        let mut root = Layer::new(ROOT, None, [offset[0], offset[1], 1., 1.], LayerPaint::GROUP, [5, 0]);
+        root.opacity = if self.hidden { 0 } else { 255 };
+        out.push(root.into());
         // Retire finished fades.
         let now_ = now;
         self.state.layers.retain(|_, v| !(v.closing && !v.opacity.busy(now_)));
@@ -973,8 +1033,36 @@ impl Adv {
                 v.previous = None;
             }
         }
+        // The pictures stay in place while `self` hands out ids.
+        let layers = std::mem::take(&mut self.state.layers);
+        let emitted = self.emit_planes(&layers, now, &mut out);
+        self.state.layers = layers;
+        emitted?;
+        self.emit_effect(now, &mut out)?;
+        // Message window: frame document layers come from the adapter.
+        if self.state.frame.visible && !self.window_hidden && !self.frame_layers.is_empty() {
+            out.extend(self.frame_layers.iter().cloned());
+            self.emit_text(now, advance, &mut out)?;
+        }
+        self.emit_select(advance, &mut out)?;
+        // Diff against the last transmitted list.
+        let mut ops = Vec::new();
+        let mut live = BTreeMap::new();
+        for layer in out {
+            if !self.sent.get(&layer.id()).is_some_and(|sent| sent.same(&layer)) {
+                ops.push(layer.put());
+            }
+            live.insert(layer.id(), layer);
+        }
+        let gone = self.sent.keys().filter(|id| !live.contains_key(id)).copied().collect();
+        ops.extend(self.removals(&gone));
+        self.sent = live;
+        Ok(ops)
+    }
+    /// The planes of the scene with their pictures and the emotion icons.
+    fn emit_planes(&mut self, layers: &BTreeMap<(Group, String), Visual>, now: u64, out: &mut Vec<FrameLayer>) -> Result<()> {
         // Depth order inside a perspective group: far planes first.
-        let mut entries: Vec<_> = self.state.layers.iter().map(|((g, id), v)| (*g, id.clone(), v.clone())).collect();
+        let mut entries: Vec<_> = layers.iter().map(|((g, id), v)| (*g, id, v)).collect();
         entries.sort_by(|a, b| {
             a.0.cmp(&b.0)
                 .then_with(|| {
@@ -992,64 +1080,54 @@ impl Adv {
             for (n, side) in [(0u32, -1f32), (1, 1.)] {
                 let base = SPLIT + n * 3;
                 let clip = if side < 0. { [-8000., -8000., 16000., 8000.] } else { [-8000., 0., 16000., 8000.] };
-                out.push((base, json!({"id":base,"parent":ROOT,"rect":[sp.position[0],sp.position[1],1.,1.],"paint":{"kind":"group"},"clip":clip,"order":[9,n as i32],"transform":{"rotate":a}})));
-                out.push((base + 1, json!({"id":base+1,"parent":base,"rect":[0.,0.,1.,1.],"paint":{"kind":"group"},"order":[9,n as i32],"transform":{"rotate":-a}})));
-                out.push((base + 2, json!({"id":base+2,"parent":base+1,"rect":[-sp.position[0],-sp.position[1],1.,1.],"paint":{"kind":"group"},"order":[9,n as i32]})));
+                let mut side = Layer::new(base, Some(ROOT), [sp.position[0], sp.position[1], 1., 1.], LayerPaint::GROUP, [9, n as i32]);
+                side.clip = Some(clip);
+                side.rotate = a;
+                out.push(side.into());
+                let mut level = Layer::new(base + 1, Some(base), [0., 0., 1., 1.], LayerPaint::GROUP, [9, n as i32]);
+                level.rotate = -a;
+                out.push(level.into());
+                out.push(Layer::new(base + 2, Some(base + 1), [-sp.position[0], -sp.position[1], 1., 1.], LayerPaint::GROUP, [9, n as i32]).into());
             }
         }
         for (n, (g, id, v)) in entries.iter().enumerate() {
             if let (Some(sp), true) = (&split, g.perspective()) {
                 self.emit_root = SPLIT + 2;
-                self.emit_visual(&format!("L/{g:?}/{id}"), *g, v, now, n as i32, &mut out)?;
+                self.emit_visual(&format!("L/{g:?}/{id}"), *g, v, now, n as i32, out)?;
                 let main = std::mem::replace(&mut self.state.camera, sp.camera.clone());
                 self.emit_root = SPLIT + 5;
-                let r = self.emit_visual(&format!("S/{g:?}/{id}"), *g, v, now, n as i32, &mut out);
+                let r = self.emit_visual(&format!("S/{g:?}/{id}"), *g, v, now, n as i32, out);
                 self.state.camera = main;
                 self.emit_root = ROOT;
                 r?;
             } else {
-                self.emit_visual(&format!("L/{g:?}/{id}"), *g, v, now, n as i32, &mut out)?;
+                self.emit_visual(&format!("L/{g:?}/{id}"), *g, v, now, n as i32, out)?;
             }
         }
         // Emotion icons follow their character plane.
         for (who, (pic, off, shown)) in self.state.emotions.clone() {
-            let Some(v) = self.state.layers.get(&(Group::Chara, who.clone())).cloned() else { continue };
-            let Some((anchor, k, _)) = self.place(Group::Chara, &v, now) else { continue };
+            let Some(v) = layers.get(&(Group::Chara, who.clone())) else { continue };
+            let Some((anchor, k, _)) = self.place(Group::Chara, v, now) else { continue };
             let s = v.scale.at(now);
             let id = self.id(&format!("E/{who}"))?;
-            out.push((id, json!({"id":id,"parent":ROOT,"rect":[anchor[0]+off[0]*k*s[0],anchor[1]+off[1]*k*s[1],1.,1.],"paint":{"kind":"group"},"order":[Group::Chara.major(),200_000],"transform":{"scale_x":k*s[0],"scale_y":k*s[1]}})));
-            self.emit_picture(&format!("E/{who}#p"), id, &pic, [0.; 3], 255, [Group::Chara.major(), 200_001], now.saturating_sub(shown), &mut out)?;
+            let rect = [anchor[0] + off[0] * k * s[0], anchor[1] + off[1] * k * s[1], 1., 1.];
+            let mut layer = Layer::new(id, Some(ROOT), rect, LayerPaint::GROUP, [Group::Chara.major(), 200_000]);
+            layer.scale = [k * s[0], k * s[1]];
+            out.push(layer.into());
+            self.emit_picture(&format!("E/{who}#p"), id, &pic, [0.; 3], 255, [Group::Chara.major(), 200_001], now.saturating_sub(shown), out)?;
         }
-        self.emit_effect(now, &mut out)?;
-        // Message window: frame document layers come from the adapter.
-        if self.state.frame.visible && !self.window_hidden && !self.frame_layers.is_empty() {
-            for l in self.frame_layers.clone() {
-                let id = l["id"].as_u64().context("Malie frame layer id")? as u32;
-                out.push((id, l));
-            }
-            self.emit_text(now, advance, &mut out)?;
-        }
-        self.emit_select(advance, &mut out)?;
-        // Diff against the last transmitted list.
-        let mut ops = Vec::new();
-        let mut live = BTreeMap::new();
-        for (id, layer) in out {
-            if self.sent.get(&id) != Some(&layer) {
-                ops.push(json!({"op":"put","layer":layer}));
-            }
-            live.insert(id, layer);
-        }
-        let gone = self.sent.keys().filter(|id| !live.contains_key(id)).copied().collect();
-        ops.extend(crate::screen::removals(&gone, &self.parents()));
-        self.sent = live;
-        Ok(ops)
+        Ok(())
     }
-    fn parents(&self) -> BTreeMap<u32, Option<u32>> {
-        self.sent.iter().map(|(id, l)| (*id, l["parent"].as_u64().map(|v| v as u32))).collect()
+    fn removals(&self, gone: &BTreeSet<u32>) -> Vec<LayerCommand> {
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        let parents = self.sent.iter().map(|(id, l)| (*id, l.parent())).collect();
+        crate::screen::removed(gone, &parents).map(|id| LayerCommand::Remove { id }).collect()
     }
-    pub fn forget(&mut self) -> Vec<Value> {
+    pub fn forget(&mut self) -> Vec<LayerCommand> {
         let gone = self.sent.keys().copied().collect();
-        let ops = crate::screen::removals(&gone, &self.parents());
+        let ops = self.removals(&gone);
         self.sent.clear();
         ops
     }
@@ -1070,7 +1148,7 @@ impl Adv {
             .map(|i| [(self.canvas[0] - w) / 2., top + pitch * i as f32 + (pitch - h) / 2., w, h])
             .collect()
     }
-    fn emit_select(&mut self, advance: &Advance<'_>, out: &mut Vec<(u32, Value)>) -> Result<()> {
+    fn emit_select(&mut self, advance: &Advance<'_>, out: &mut Vec<FrameLayer>) -> Result<()> {
         let rects = self.select_rects();
         let Some(sel) = self.state.select.clone() else { return Ok(()) };
         let size = 16.;
@@ -1078,32 +1156,36 @@ impl Adv {
             let focused = sel.focus == Some(i);
             let id = self.id(&format!("select/{i}"))?;
             let asset = if focused { "data/screen/select/focus.dzi" } else { "data/screen/select/normal.dzi" };
-            out.push((id, json!({"id":id,"rect":r,"paint":{"kind":"image","asset":asset},"order":[47,i as i32*2]})));
+            out.push(Layer::new(id, None, r, LayerPaint::Image(asset.into()), [47, i as i32 * 2]).into());
             let width: f32 = text.chars().map(|c| advance(c, size)).sum();
             let mut x = (r[2] - width) / 2.;
             let mut glyphs = Vec::new();
             for c in text.chars() {
-                glyphs.push(json!({"character":c,"baseline":[x,size]}));
+                glyphs.push(glyph(c, [x, size], None, None));
                 x += advance(c, size);
             }
             let tid = self.id(&format!("select/{i}/text"))?;
             let color = if focused { [255, 64, 64, 255] } else { [255, 255, 255, 255] };
-            out.push((tid, json!({"id":tid,"rect":[r[0],r[1]+(r[3]-size*1.4)/2.,r[2],size*1.6],"paint":{"kind":"glyph_run","font":self.font,"size":size,"color":color,"glyphs":glyphs,"outline":{"radius":2,"color":[0,0,0,255],"kernel":"disk"}},"order":[47,i as i32*2+1]})));
+            let rect = [r[0], r[1] + (r[3] - size * 1.4) / 2., r[2], size * 1.6];
+            let paint = LayerPaint::Glyphs { visible: glyphs.len(), glyphs: Arc::new(glyphs), font: self.font.clone(), size, color };
+            out.push(Layer::new(tid, None, rect, paint, [47, i as i32 * 2 + 1]).into());
         }
         Ok(())
     }
-    fn emit_text(&mut self, now: u64, advance: &Advance<'_>, out: &mut Vec<(u32, Value)>) -> Result<()> {
-        let size = self.font_size;
-        let [x0, y0, w, _] = self.text_rect;
+    /// Place the glyphs of the page again after a change.
+    fn layout_text(&mut self, advance: &Advance<'_>) {
+        let (size, w) = (self.font_size, self.text_rect[2]);
+        let tokens = &self.state.page.tokens;
+        if self.text_layout.as_ref().is_some_and(|l| l.size == size && l.width == w && l.color == self.text_color && l.tokens == *tokens) {
+            return;
+        }
         let line = (size * 1.6).round();
         let ruby_size = (size * 0.5).round();
         let mut glyphs = Vec::new();
         let (mut x, mut y) = (0f32, ruby_size + size);
         let mut color = self.text_color;
-        let mut count = 0usize;
         let mut steps = Vec::new();
-        let tokens = self.state.page.tokens.clone();
-        for t in &tokens {
+        for t in tokens {
             match t {
                 Token::Newline => {
                     x = 0.;
@@ -1115,9 +1197,8 @@ impl Adv {
                         x = 0.;
                         y += line;
                     }
-                    glyphs.push(json!({"character":c,"baseline":[x,y],"color":color}));
+                    glyphs.push(glyph(*c, [x, y], None, Some(color)));
                     x += a;
-                    count += 1;
                     steps.push(glyphs.len());
                 }
                 Token::Ruby { base, reading } => {
@@ -1130,16 +1211,13 @@ impl Adv {
                     let n = reading.chars().count().max(1) as f32;
                     let gap = if rw < bw { (bw - rw) / n } else { 0. };
                     let mut rx = x + (bw - rw - gap * (n - 1.)) / 2.;
-                    let start = glyphs.len();
                     for c in reading.chars() {
-                        glyphs.push(json!({"character":c,"baseline":[rx,y-size*0.95],"size":ruby_size,"color":color}));
+                        glyphs.push(glyph(c, [rx, y - size * 0.95], Some(ruby_size), Some(color)));
                         rx += advance(c, ruby_size) + gap;
                     }
-                    let _ = start;
                     for c in base.chars() {
-                        glyphs.push(json!({"character":c,"baseline":[x,y],"color":color}));
+                        glyphs.push(glyph(c, [x, y], None, Some(color)));
                         x += advance(c, size);
-                        count += 1;
                         steps.push(glyphs.len());
                     }
                 }
@@ -1147,10 +1225,17 @@ impl Adv {
                 Token::Size(_) | Token::Voice(_) | Token::VoiceEnd => {}
             }
         }
-        let _ = count;
+        self.text_layout = Some(TextLayout { tokens: tokens.clone(), size, width: w, color: self.text_color, glyphs: Arc::new(glyphs), steps });
+    }
+    fn emit_text(&mut self, now: u64, advance: &Advance<'_>, out: &mut Vec<FrameLayer>) -> Result<()> {
+        let size = self.font_size;
+        let [x0, y0, w, h] = self.text_rect;
+        self.layout_text(advance);
+        let TextLayout { glyphs, steps, .. } = self.text_layout.as_ref().unwrap();
         let page = &self.state.page;
         let shown_glyphs = if page.shown == 0 { 0 } else { steps.get(page.shown - 1).copied().unwrap_or(glyphs.len()) };
-        let pending: Vec<usize> = steps.iter().copied().filter(|s| *s > shown_glyphs).collect();
+        // The steps increase, so the shown ones come first.
+        let pending = &steps[steps.partition_point(|s| *s <= shown_glyphs)..];
         let elapsed = now.saturating_sub(page.reveal_start);
         let complete = page.complete || elapsed >= pending.len() as u64 * self.text_interval_ms;
         let visible = if complete {
@@ -1159,22 +1244,25 @@ impl Adv {
             let n = (elapsed / self.text_interval_ms.max(1)) as usize;
             if n == 0 { shown_glyphs } else { pending.get(n - 1).copied().unwrap_or(glyphs.len()) }
         };
-        let id = self.id("text/body")?;
-        let outline = json!({"radius":2,"color":[0,0,0,255],"kernel":"disk"});
-        let visible_glyphs: Vec<_> = glyphs.into_iter().take(visible).collect();
-        if !visible_glyphs.is_empty() {
-            out.push((id, json!({"id":id,"rect":[x0,y0,w+size*2.,self.text_rect[3]+size*4.],"paint":{"kind":"glyph_run","font":self.font,"size":size,"color":[255,255,255,255],"glyphs":visible_glyphs,"outline":outline},"order":[45,10]})));
+        let glyphs = glyphs.clone();
+        let white = [255; 4];
+        if visible > 0 {
+            let id = self.id("text/body")?;
+            let paint = LayerPaint::Glyphs { glyphs, visible, font: self.font.clone(), size, color: white };
+            out.push(Layer::new(id, None, [x0, y0, w + size * 2., h + size * 4.], paint, [45, 10]).into());
         }
         if !self.state.name.is_empty() {
             let mut glyphs = Vec::new();
             let mut x = 0.;
             for c in self.state.name.chars() {
-                glyphs.push(json!({"character":c,"baseline":[x,size]}));
+                glyphs.push(glyph(c, [x, size], None, None));
                 x += advance(c, size);
             }
             let nid = self.id("text/name")?;
             let [nx, ny, nw, nh] = self.name_rect;
-            out.push((nid, json!({"id":nid,"rect":[nx+(nw-x).max(0.)/2.,ny+(nh-size).max(0.)/2.-2.,x.max(1.),size*1.5],"paint":{"kind":"glyph_run","font":self.font,"size":size,"color":[255,255,255,255],"glyphs":glyphs,"outline":outline},"order":[45,11]})));
+            let rect = [nx + (nw - x).max(0.) / 2., ny + (nh - size).max(0.) / 2. - 2., x.max(1.), size * 1.5];
+            let paint = LayerPaint::Glyphs { visible: glyphs.len(), glyphs: Arc::new(glyphs), font: self.font.clone(), size, color: white };
+            out.push(Layer::new(nid, None, rect, paint, [45, 11]).into());
         }
         Ok(())
     }

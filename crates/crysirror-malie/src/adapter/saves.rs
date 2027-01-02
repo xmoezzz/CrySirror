@@ -223,7 +223,7 @@ impl MalieVm {
         adv.state = r.adv;
         // Restart transitions, tweens and movie clocks from the load time.
         adv.rebase(h.now_ms());
-        self.submit(h, ops, Vec::new())?;
+        self.submit_layers(h, ops)?;
         self.tags = r.tags;
         self.backlog = r.backlog;
         self.label = r.label;

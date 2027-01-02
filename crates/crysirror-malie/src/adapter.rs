@@ -6,6 +6,7 @@
 //! its callback 62CF80 is the message table implemented in [`MalieVm::system`].
 use crate::{
     adv::{self, Adv, Attrs},
+    layer::FrameLayer,
     message,
     program::Program,
     screen::{Action, Document, Screen},
@@ -23,6 +24,7 @@ use crysirror_core::{
     vm::{VmAdapter, VmYield},
     Error,
 };
+use crysirror_scene::layer::{LayerCommand, LayerSpec};
 use crysirror_tasks::{Task, TaskPool};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -560,6 +562,17 @@ impl MalieVm {
         }
         Ok(self.machine.is_some() && self.font_ready)
     }
+    fn submit_layers(&mut self, h: &mut dyn HostServices, layers: Vec<LayerCommand>) -> Result<()> {
+        if layers.is_empty() {
+            return Ok(());
+        }
+        let batch = crysirror_scene::ServiceBatch { layers, ..Default::default() };
+        match h.submit_engine_batch(self.client, &batch) {
+            Err(crysirror_core::Error::Unsupported(_)) => h.submit_engine(self.client, 1, &serde_json::to_vec(&batch)?)?,
+            result => result?,
+        }
+        Ok(())
+    }
     fn submit(&mut self, h: &mut dyn HostServices, layers: Vec<Value>, ui: Vec<Value>) -> Result<()> {
         if layers.is_empty() && ui.is_empty() {
             return Ok(());
@@ -569,6 +582,9 @@ impl MalieVm {
     }
     fn publish_screen(&mut self, h: &mut dyn HostServices) -> Result<()> {
         if let Some(screen) = &mut self.screen {
+            if !screen.document.borrow_mut().changed() {
+                return Ok(());
+            }
             let mut layers = screen.document.borrow_mut().layers()?;
             let mut parents = BTreeMap::new();
             for op in &layers {
@@ -631,7 +647,7 @@ impl MalieVm {
         // The title is drawn without the ADV scene beneath it.
         if let Some(adv) = &mut self.adv {
             let ops = adv.forget();
-            self.submit(h, ops, Vec::new())?;
+            self.submit_layers(h, ops)?;
         }
         self.screen = Some(Screen::new(
             document,
@@ -712,19 +728,20 @@ impl MalieVm {
             }
         }
         if let Some(&base) = doc.ids.get("base") {
-            doc.nodes[base].attrs.insert("opacity".into(), opacity.to_string());
+            doc.set_attribute(base, "opacity", opacity.to_string());
         }
-        let layers: Vec<Value> = doc
+        if !doc.changed() && !self.adv.as_ref().unwrap().frame_layers.is_empty() {
+            return Ok(());
+        }
+        let layers = doc
             .layers()?
             .into_iter()
-            .map(|op| {
-                let mut l = op["layer"].clone();
-                if l["parent"].is_null() {
-                    l["parent"] = json!(adv::ROOT);
-                }
-                l
+            .map(|mut op| {
+                let mut layer: LayerSpec = serde_json::from_value(op["layer"].take())?;
+                layer.parent.get_or_insert(adv::ROOT);
+                Ok(FrameLayer::Document(Arc::new(layer)))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         self.adv.as_mut().unwrap().frame_layers = layers;
         Ok(())
     }
@@ -799,9 +816,9 @@ impl MalieVm {
         let mut ops = self.adv.as_mut().unwrap().render(now, &advance)?;
         self.sync_movies(h)?;
         if let Some((t, _)) = self.transition.take() {
-            ops.insert(0, t);
+            ops.insert(0, serde_json::from_value(t)?);
         }
-        self.submit(h, ops, Vec::new())
+        self.submit_layers(h, ops)
     }
     /// Start shared-media players for newly drawn movie elements and release
     /// those no longer drawn. Pictures are decoded on media workers.

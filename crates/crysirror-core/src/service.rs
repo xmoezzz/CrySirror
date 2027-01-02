@@ -2720,6 +2720,12 @@ pub trait HostServices: FileSystem {
     fn submit_engine(&mut self, _client: ClientId, _schema: u32, _data: &[u8]) -> Result<()> {
         Err(crate::Error::Unsupported("engine services"))
     }
+    /// The schema 1 batch of `submit_engine` (`crysirror_scene::ServiceBatch`)
+    /// without encoding, for engines that move many layers in every frame.
+    /// The same validation applies. Hosts without it return `Unsupported`.
+    fn submit_engine_batch(&mut self, _client: ClientId, _batch: &dyn core::any::Any) -> Result<()> {
+        Err(crate::Error::Unsupported("decoded engine batch"))
+    }
     /// Publish an already-completed immutable ImageResource on the owner.
     /// No pixel algorithm/encoding/copy; returned path is a new generation.
     fn publish_image_resource(

@@ -8,6 +8,7 @@ pub mod vm;
 
 pub mod adapter;
 pub mod adv;
+pub mod layer;
 pub mod message;
 pub mod picture;
 pub mod screen;

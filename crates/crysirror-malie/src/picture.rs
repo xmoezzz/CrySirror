@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Paint {
-    Image(String),
+    Image(std::sync::Arc<str>),
     Solid([u8; 4]),
     /// Asset path and whether the stream loops. Decoding WebM/VP8 is not yet
     /// a shared capability; the adapter records the gap and draws nothing.
@@ -277,7 +277,7 @@ pub fn parse(name: &str, dir: &str, text: &str, params: &BTreeMap<String, String
                 let additive = attrs.get("filter").is_some_and(|f| f.contains("Add"));
                 let own = attrs.get("transform").map(|t| transform(t)).transpose()?.unwrap_or(IDENTITY);
                 let paint = match kind.as_str() {
-                    "image" => Some(Paint::Image(resolve(dir, attrs.get("xlink:href").context("Malie picture image href")?, params)?)),
+                    "image" => Some(Paint::Image(resolve(dir, attrs.get("xlink:href").context("Malie picture image href")?, params)?.into())),
                     "rect" => Some(Paint::Solid(color(attrs.get("fill").map_or("black", String::as_str))?)),
                     "m:movie" => {
                         let href = attrs.get("xlink:href").context("Malie picture movie href")?;
